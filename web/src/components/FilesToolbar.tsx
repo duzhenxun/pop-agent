@@ -24,6 +24,7 @@ import type { FileSearch } from "../use-file-search.ts";
 import type { GitBranchControl } from "../use-git-branch.ts";
 import type { FileSearchEntry } from "../use-file-search.ts";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
+import { useFlash } from "../use-flash.ts";
 import { useT } from "../use-language.ts";
 import { formatCombo, isMacPlatform } from "../shortcuts.ts";
 import { useShortcuts } from "../use-shortcuts.ts";
@@ -66,6 +67,8 @@ export function GitBranchTag({ git }: { git: GitBranchControl }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+	// 分支名不是在这里改的（终端 / 智能体切的）也要看得出来：跟上时闪一下（见 use-flash.ts）
+	const flash = useFlash(git.changedAt);
 	if (!git.isRepo) return null;
 	const name = git.branch ?? "detached";
 	return (
@@ -73,7 +76,7 @@ export function GitBranchTag({ git }: { git: GitBranchControl }) {
 			<button
 				type="button"
 				ref={setAnchor}
-				className={`files-branch${open ? " files-branch-open" : ""}`}
+				className={`files-branch${open ? " files-branch-open" : ""}${flash ? " files-branch-flash" : ""}`}
 				title={t(`当前 git 分支：${name}（点开切换）`, `Current git branch: ${name} (click to switch)`)}
 				aria-haspopup="menu"
 				aria-expanded={open}
@@ -274,12 +277,7 @@ export function FilesToolbar({
 								strokeWidth="1.15"
 							/>
 							<path d="M8 3v10" stroke="currentColor" strokeWidth="1" opacity="0.45" />
-							<path
-								d="M3.4 6.1h3.1M3.4 9.3h2.2"
-								stroke="currentColor"
-								strokeWidth="1.2"
-								strokeLinecap="round"
-							/>
+							<path d="M3.4 6.1h3.1M3.4 9.3h2.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
 							<path
 								d="M9.5 6.1h2.9M10.95 4.65v2.9M9.5 9.3h2.9"
 								stroke="currentColor"

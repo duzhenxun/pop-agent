@@ -14,7 +14,7 @@ import { resolveTarget } from "./path-resolve.js";
 import { applyFileResponseHeaders, filenameOf } from "../http/file-headers.js";
 import { searchFiles } from "./file-search.js";
 import { searchFileContents } from "./content-search.js";
-import { checkoutBranch, readFileDiff, readFileStatuses, readGitBranches } from "./git-info.js";
+import { checkoutBranch, readBranchOnly, readFileDiff, readFileStatuses, readGitBranches } from "./git-info.js";
 
 export function registerFileRoutes(app: Express, options: { workspaceOf: () => string | null }): void {
 	app.get("/api/files/list", async (request, response) => {
@@ -138,6 +138,21 @@ export function registerFileRoutes(app: Express, options: { workspaceOf: () => s
 			return;
 		}
 		response.json(result);
+	});
+
+	/**
+	 * 只要当前分支名（不列清单、不起 git 进程）。
+	 *
+	 * 分支标签每隔几秒轮一次这个接口：在终端里 `git checkout` 了、或者智能体切了分支，
+	 * 界面上的「⎇ main」得自己变成新的那个（并闪一下提示）。完整清单仍走 `/api/files/git`。
+	 */
+	app.get("/api/files/branch", async (request, response) => {
+		const root = rootOf(request.query.root, options.workspaceOf());
+		if (!root) {
+			response.json({ isRepo: false, branch: null });
+			return;
+		}
+		response.json(await readBranchOnly(root));
 	});
 
 	/** 当前项目的 git 信息（分支名 + 本地分支清单；不是仓库就 isRepo=false） */

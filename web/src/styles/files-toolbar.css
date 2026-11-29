@@ -176,6 +176,34 @@
 	color: var(--text-faint);
 }
 
+/* 分支名是**别人**换掉的（终端里 checkout、智能体切的）：闪一下再定住。
+   不闪的话，用户看到的就是「这行字自己变了」，会以为点错了或界面串了。
+   用颜色脉冲而不是位移：它长在工具栏一行里，缩放会顶得旁边的下拉框也跳。 */
+.files-branch-flash {
+	animation: files-branch-flash 1.5s ease-out 1;
+}
+
+@keyframes files-branch-flash {
+	0%,
+	40% {
+		background: color-mix(in srgb, var(--accent) 20%, transparent);
+		border-color: var(--accent);
+		color: var(--text);
+	}
+	100% {
+		background: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.files-branch-flash {
+		animation: none;
+		/* 不动也能看出「刚切过」：留 1.5 秒的高亮，由 JS 那边把类名去掉 */
+		border-color: var(--accent);
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+}
+
 /* ---- 分支菜单（点分支标签弹出的那个下拉）---- */
 .files-branch-menu {
 	width: 240px;

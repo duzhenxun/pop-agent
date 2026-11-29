@@ -132,6 +132,17 @@ export async function listRepoFiles(root: string, max = 20000): Promise<{ repo: 
 	return { repo, files };
 }
 
+/**
+ * 只读当前分支（读 `.git/HEAD`，不起进程）。
+ *
+ * 给界面轮询用：分支标签得跟着**项目**走 —— 在终端 / 别的编辑器里 `git checkout` 了，
+ * 界面上那枚「⎇ main」不能一直挂着旧名字。完整的分支清单要 spawn `git branch`，
+ * 只在点开菜单 / 切完分支时才拉，这里只要一个名字。
+ */
+export async function readBranchOnly(root: string): Promise<{ isRepo: boolean; branch: string | null }> {
+	return readGitInfo(root);
+}
+
 type GitBranches = {
 	isRepo: boolean;
 	/** 当前分支（detached 时是短 hash） */

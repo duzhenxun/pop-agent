@@ -50,6 +50,31 @@
 	color: var(--text);
 }
 
+/* 分支被**别人**换掉了（终端 checkout / 智能体切的）：这颗胶囊闪一下再定住。
+   跟文件区那枚 `.files-branch-flash` 一个意思（两个位置各闪各的，用户在哪看都能看到）。 */
+.new-scope-chip-flash {
+	animation: new-scope-chip-flash 1.5s ease-out 1;
+}
+
+@keyframes new-scope-chip-flash {
+	0%,
+	40% {
+		border-color: var(--accent);
+		background: color-mix(in srgb, var(--accent) 18%, transparent);
+	}
+	100% {
+		border-color: var(--border-strong);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.new-scope-chip-flash {
+		animation: none;
+		border-color: var(--accent);
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+}
+
 /* 还没选项目（「不在项目中工作」）：淡一点，说明它是「空着的」而不是选好了某个项目 */
 .new-scope-chip-muted {
 	color: var(--text-dim);

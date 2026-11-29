@@ -111,7 +111,7 @@ export function SidebarFiles({
 	 * 就是几毫秒、而且只在「换分支 / 点刷新 / 一轮跑完」时发生，不值得为此把树的
 	 * git 状态一路提升上来（那要改 FileTree 的 props 与所有取用点）。
 	 */
-	const gitStatus = useGitStatus(root, `${git.branch ?? ""}:${refreshSeq}`, running);
+	const gitStatus = useGitStatus(root, `${git.branch ?? ""}:${refreshSeq}`, running, open);
 	const changedCount = Object.keys(gitStatus.entries).length;
 
 	/**
@@ -154,16 +154,16 @@ export function SidebarFiles({
 				 * 三角跟上面「项目」用同一个类、同一个位置（都在**文字左边**）：两块标题的箭头尺寸、
 				 * 旋转与间距一致；文字侧栏拉窄时走省略号，三角不被挤掉。 */}
 				{panel ? null : (
-				<button
-					type="button"
-					className="side-files-title"
-					onClick={onToggle}
-					title={open ? t("收起文件", "Collapse files") : t("展开文件", "Expand files")}
-					aria-expanded={open}
-				>
-					<span className={`sidebar-title-caret${open ? " sidebar-title-caret-open" : ""}`} aria-hidden="true" />
-					<span className="sidebar-title-label">{t("文件", "Files")}</span>
-				</button>
+					<button
+						type="button"
+						className="side-files-title"
+						onClick={onToggle}
+						title={open ? t("收起文件", "Collapse files") : t("展开文件", "Expand files")}
+						aria-expanded={open}
+					>
+						<span className={`sidebar-title-caret${open ? " sidebar-title-caret-open" : ""}`} aria-hidden="true" />
+						<span className="sidebar-title-label">{t("文件", "Files")}</span>
+					</button>
 				)}
 				<FilesToolbar
 					root={root}
@@ -222,6 +222,7 @@ export function SidebarFiles({
 								showHidden={showHidden}
 								statusRevision={`${git.branch ?? ""}:${refreshSeq}`}
 								running={running}
+								live={open}
 								activePath={activePath ?? null}
 								revealSeq={revealSeq ?? 0}
 								revealPath={revealPath ?? null}

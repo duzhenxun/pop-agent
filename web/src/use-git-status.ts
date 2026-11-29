@@ -6,6 +6,7 @@
  * 往上卷一层（`web/src/a.ts` → `web`、`web/src` 都算有改动），目录行据此染色 + 打点。
  */
 import { useEffect, useState } from "react";
+import { useFilesPulse } from "./use-files-pulse.ts";
 
 export type FileStatusKind = "modified" | "added" | "deleted" | "untracked" | "renamed" | "conflicted";
 
@@ -52,8 +53,11 @@ export function foldStatusToDirs(entries: Record<string, FileStatusEntry>): Map<
 /**
  * 拉一次状态表。`revision` 变化（换项目 / 换分支 / 点刷新）就重拉；
  * `running` 从「在跑」变成「空闲」也重拉一次 —— 智能体刚改完文件，树上的 M 得跟着出现。
+ *
+ * 另外还吃一口「文件心跳」（`useFilesPulse`）：在集成终端里新建 / 删除、别的编辑器存盘，
+ * 界面上也得自己跟上，不必等一轮对话跑完或手点 ↻。`live=false`（例如文件区收起）时不轮。
  */
-export function useGitStatus(root: string | null, revision: string, running: boolean): GitStatusMap {
+export function useGitStatus(root: string | null, revision: string, running: boolean, live = true): GitStatusMap {
 	const [status, setStatus] = useState<GitStatusMap>({ isRepo: false, entries: {} });
 	const [finishedAt, setFinishedAt] = useState(0);
 	// 回合结束（true → false）时记一笔，作为重新拉取的触发条件之一
@@ -62,6 +66,8 @@ export function useGitStatus(root: string | null, revision: string, running: boo
 		setWasRunning(running);
 		if (wasRunning) setFinishedAt((value) => value + 1);
 	}
+	/** 文件心跳：每拍重拉一次（多个消费者共享同一个定时器，见 use-files-pulse.ts） */
+	const pulse = useFilesPulse(root, live);
 
 	useEffect(() => {
 		if (!root) {
@@ -88,7 +94,7 @@ export function useGitStatus(root: string | null, revision: string, running: boo
 		return () => {
 			cancelled = true;
 		};
-	}, [root, revision, finishedAt]);
+	}, [root, revision, finishedAt, pulse]);
 
 	return status;
 }

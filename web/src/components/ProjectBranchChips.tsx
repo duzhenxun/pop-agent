@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { basename } from "../path-utils.ts";
 import { useGitBranch } from "../use-git-branch.ts";
+import { useFlash } from "../use-flash.ts";
 import { BranchIcon } from "./BranchIcon.tsx";
 import { FolderIcon } from "./FolderIcon.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
@@ -30,6 +31,8 @@ export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
 	const git = useGitBranch(projectRoot);
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
 	const [open, setOpen] = useState(false);
+	// 在终端 / 别的编辑器里切了分支：这颗胶囊会自己跟上，跟上时闪一下告诉用户“切了”
+	const flash = useFlash(git.changedAt);
 	const name = basename(projectRoot) || projectRoot;
 	return (
 		<>
@@ -44,7 +47,7 @@ export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
 				<button
 					type="button"
 					ref={setAnchor}
-					className="new-scope-chip"
+					className={`new-scope-chip${flash ? " new-scope-chip-flash" : ""}`}
 					title={t(`当前分支：${git.branch}（点一下切换）`, `Current branch: ${git.branch} (click to switch)`)}
 					aria-haspopup="menu"
 					aria-expanded={open}

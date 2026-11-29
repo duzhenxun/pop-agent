@@ -245,7 +245,7 @@ The files area sits at the bottom of the sidebar and also works as a tab in the 
 | Preview | markdown (tables / code highlighting / mermaid), source with line numbers, images, PDF, audio and video streams; multiple tabs, drag to reorder, right-click to close left / right / all, and it can be spread over the full width |
 | Line references | Select lines → "Add to conversation" writes `@path:line`; a text selection can also be "copy selected text" |
 | Reveal in Finder | macOS `open -R`, Windows `explorer.exe /select,`, Linux opens the parent directory |
-| Uncommitted changes | Status dots in the file tree, plus `M` / `U` / `D` after the filename |
+| Uncommitted changes | Status dots in the file tree, plus `M` / `U` / `D` after the filename; refreshed every 3 s on its own (the agent writing files, `mkdir`/`rm` in the terminal, a save in another editor all show up without pressing refresh) |
 
 ### Diff
 
@@ -256,6 +256,8 @@ The "diff" toggle at the top of the preview is a comparison against `HEAD`: a `+
 ### git
 
 The branch chip at the top of the files area lists local branches and switches them (a dirty working tree asks first). It only shells out to `git` for reads and branch switches — it never commits. Committing stays with the agent, or with you in a terminal.
+
+**The branch name keeps up on its own**: `git checkout` in a terminal, another editor or by the agent reaches both chips (files area and above the composer) within 3 seconds, and they flash so you notice the switch.
 
 ### Content search
 

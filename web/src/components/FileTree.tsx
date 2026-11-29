@@ -8,6 +8,7 @@ import { basename, dirname } from "../path-utils.ts";
 import { FileTreeMenu } from "./FileTreeMenu.tsx";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { STATUS_LETTER, foldStatusToDirs, useGitStatus } from "../use-git-status.ts";
+import { useFilesPulse } from "../use-files-pulse.ts";
 import { useT } from "../use-language.ts";
 
 type FileEntry = { name: string; path: string; isDir: boolean };
@@ -49,6 +50,7 @@ export function FileTree({
 	showHidden = false,
 	statusRevision = "",
 	running = false,
+	live = true,
 	activePath = null,
 	revealSeq = 0,
 	revealPath = null,
@@ -67,6 +69,8 @@ export function FileTree({
 	statusRevision?: string;
 	/** 当前会话在跑：跑完会自动再拉一次状态（智能体刚改的文件要变色） */
 	running?: boolean;
+	/** 要不要吃「文件心跳」（见 use-files-pulse.ts）：默认吃，只有在完全没必要的地方才关 */
+	live?: boolean;
 	/** 右侧面板里正在看的那个文件：那一行加个底色，一眼知道「这个已经开着了" */
 	activePath?: string | null;
 	/**
@@ -112,7 +116,7 @@ export function FileTree({
 		});
 	};
 	/** git 改动状态：文件行染色 + 右侧 M/A/U，目录行按「底下有没有改动」聚合 */
-	const gitStatus = useGitStatus(root, statusRevision, running);
+	const gitStatus = useGitStatus(root, statusRevision, running, live);
 	const dirtyDirs = useMemo(() => foldStatusToDirs(gitStatus.entries), [gitStatus.entries]);
 	const [nodes, setNodes] = useState<Node[]>([]);
 	const [error, setError] = useState<string | null>(null);
@@ -157,6 +161,69 @@ export function FileTree({
 			cancelled = true;
 		};
 	}, [root, showHidden]);
+
+	/**
+	 * 文件心跳（用户 2026-11-29：「文件发生变化时，也要换成最新的」）。
+	 *
+	 * 每拍把**根目录 + 已展开的那几层**重新列一遍，按路径重组成同一棵扁平行：
+	 * 展开状态保住、滚动位置基本不动（行是按 `entry.path` 做 key 的，同一条路径只改内容不重建）。
+	 * 不能拿 `key` 重挂整棵树 —— 那会把用户展开的目录全收起来。
+	 */
+	const pulse = useFilesPulse(root, live);
+	/** 正在跑的那一次（还没回来就不再发）：心跳很密，慢盘上别叠 3 层请求 */
+	const reloading = useRef(false);
+	/** 心跳回来的结果得确认“还是同一个 root”再写回（切项目 / 换分支期间很容易错位） */
+	const latestRoot = useRef(root);
+	latestRoot.current = root;
+
+	/** 把已展开的层级重拉一遍（不重挂树）；目录列表没拿到就不动那一层 */
+	const reloadExpanded = async () => {
+		const startedWith = root;
+		if (!startedWith || reloading.current) return;
+		reloading.current = true;
+		try {
+			const expanded = nodesRef.current.filter((item) => item.expanded).map((item) => item.entry.path);
+			const lists = new Map<string, FileEntry[]>();
+			const results = await Promise.all(
+				["", ...expanded].map(
+					async (path) => [path, (await fetchList(path, startedWith, showHidden)).entries] as const,
+				),
+			);
+			// 期间换了项目 / 隐藏文件开关：这次结果作废（另一个 effect 会重列）
+			if (latestRoot.current !== startedWith) return;
+			for (const [path, entries] of results) if (entries) lists.set(path, entries);
+			const top = lists.get("");
+			// 根目录都没列出来（没权限 / 服务端在重启）就别拿空数组把整棵树摸掉
+			if (!top) return;
+			const keepOpen = new Set(expanded.filter((path) => lists.has(path)));
+			const rows: Node[] = [];
+			const walk = (entries: FileEntry[], depth: number) => {
+				for (const entry of entries) {
+					const children = entry.isDir && keepOpen.has(entry.path) ? (lists.get(entry.path) ?? null) : null;
+					rows.push({ entry, depth, expanded: children !== null, loading: false, children, error: null });
+					if (children) walk(children, depth + 1);
+				}
+			};
+			walk(top, 0);
+			// 跟现在完全一样就不写：心跳每 3 秒一次，没必要因为“什么都没变”也重渲一遍
+			const current = nodesRef.current;
+			const same =
+				current.length === rows.length &&
+				rows.every(
+					(row, index) =>
+						current[index].entry.path === row.entry.path && current[index].entry.isDir === row.entry.isDir,
+				);
+			if (!same) setTree(() => rows);
+		} finally {
+			reloading.current = false;
+		}
+	};
+
+	useEffect(() => {
+		if (pulse === 0) return; // 第一拍不算变化（订阅时对齐的初始值）
+		void reloadExpanded();
+		// reloadExpanded 每帧都是新的闭包，只跟心跳走
+	}, [pulse]);
 
 	/** 展开一个目录（已展开就什么也不做）：列表拉回来后按**路径**插它自己的孩子 */
 	const expandDir = async (path: string) => {
@@ -330,90 +397,90 @@ export function FileTree({
 	return (
 		<div className="filetree" ref={treeRef}>
 			{error ? <div className="filetree-error">{error}</div> : null}
-			{changesOnly ? renderChanges() : nodes.map((node, index) => {
-				// 文件取自己的状态；目录取「底下有没有改动」的聚合结果
-				const fileStatus = gitStatus.entries[node.entry.path];
-				const dirStatus = dirtyDirs.get(node.entry.path);
-				const rowStatus = node.entry.isDir ? dirStatus : fileStatus?.status;
-				const fileType = node.entry.isDir ? null : fileTypeOf(node.entry.name);
-				const rowTitle = node.entry.isDir
-					? node.entry.path
-					: fileStatus
-						? `${node.entry.path}\n${STATUS_LETTER[fileStatus.status]}${
-								fileStatus.added || fileStatus.removed ? ` · +${fileStatus.added} −${fileStatus.removed}` : ""
-							}`
-						: node.entry.path;
-				return (
-					<div className="filetree-item" key={node.entry.path || index}>
-						<button
-							type="button"
-							data-path={node.entry.path}
-							className={`filetree-row filetree-${node.entry.isDir ? "dir" : "file"}${
-								rowStatus ? ` filetree-${rowStatus}` : ""
-							}${!node.entry.isDir && node.entry.path === activePath ? " filetree-row-on" : ""}`}
-							style={{ paddingLeft: 8 + node.depth * 14 }}
-							onClick={() => (node.entry.isDir ? void toggleDir(node.entry.path) : onOpenFile(node.entry.path))}
-							title={rowTitle}
-							onContextMenu={(event) => {
-								event.preventDefault();
-								setMenu({ entry: node.entry, point: { x: event.clientX, y: event.clientY } });
-							}}
-						>
-							<span className="filetree-icon" aria-hidden="true">
-								{node.entry.isDir ? (node.expanded ? "▾" : "▸") : null}
-							</span>
-							{node.entry.isDir ? (
-								/* 目录：**开着 / 合着两种文件夹图标**（已换成线条 SVG，不再用 emoji），
-								 * 配合左边的三角，一眼看出是不是展开着的 */
-								<FolderIcon
-									open={node.expanded}
-									className={`filetree-folder${node.expanded ? " filetree-folder-open" : ""}`}
-								/>
-							) : (
-								/* 文件：类型小标（GO / {} / PY …），认不出的给一个通用文档图标 */
-								<span className={`filetree-type${fileType ? ` filetype-${fileType.tone}` : ""}`} aria-hidden="true">
-									{fileType ? fileType.label : "▤"}
-								</span>
-							)}
-							<span className="filetree-name">{node.entry.name}</span>
-							{node.loading ? <span className="filetree-hint">…</span> : null}
-							{/* 右侧：git 改动标记（M / A / U …）—— 目录只在有改动时打一个点 */}
-							{node.entry.isDir ? (
-								rowStatus ? (
-									<span
-										className={`filetree-status filetree-status-${rowStatus} filetree-status-dot`}
-										aria-hidden="true"
-									/>
-								) : null
-							) : rowStatus ? (
-								<span className={`filetree-status filetree-status-${rowStatus}`} aria-hidden="true">
-									{STATUS_LETTER[rowStatus]}
-								</span>
-							) : null}
-						</button>
-						{/* 悬浮出现「@ 提及」：把 @path 引用直接塞进输入框（不打开预览，一步到位） */}
-						{node.entry.isDir ? null : (
-							<button
-								type="button"
-								className="filetree-mention"
-								title={t(`把 @${node.entry.path} 加到对话`, `Add @${node.entry.path} to the conversation`)}
-								onClick={() => setDraft(`${referenceFor(node.entry.path, null)} `)}
-							>
-								@ {t("提及", "mention")}
-							</button>
-						)}
-						{node.error ? <div className="filetree-error">{node.error}</div> : null}
-					</div>
-				);
-			})}
+			{changesOnly
+				? renderChanges()
+				: nodes.map((node, index) => {
+						// 文件取自己的状态；目录取「底下有没有改动」的聚合结果
+						const fileStatus = gitStatus.entries[node.entry.path];
+						const dirStatus = dirtyDirs.get(node.entry.path);
+						const rowStatus = node.entry.isDir ? dirStatus : fileStatus?.status;
+						const fileType = node.entry.isDir ? null : fileTypeOf(node.entry.name);
+						const rowTitle = node.entry.isDir
+							? node.entry.path
+							: fileStatus
+								? `${node.entry.path}\n${STATUS_LETTER[fileStatus.status]}${
+										fileStatus.added || fileStatus.removed ? ` · +${fileStatus.added} −${fileStatus.removed}` : ""
+									}`
+								: node.entry.path;
+						return (
+							<div className="filetree-item" key={node.entry.path || index}>
+								<button
+									type="button"
+									data-path={node.entry.path}
+									className={`filetree-row filetree-${node.entry.isDir ? "dir" : "file"}${
+										rowStatus ? ` filetree-${rowStatus}` : ""
+									}${!node.entry.isDir && node.entry.path === activePath ? " filetree-row-on" : ""}`}
+									style={{ paddingLeft: 8 + node.depth * 14 }}
+									onClick={() => (node.entry.isDir ? void toggleDir(node.entry.path) : onOpenFile(node.entry.path))}
+									title={rowTitle}
+									onContextMenu={(event) => {
+										event.preventDefault();
+										setMenu({ entry: node.entry, point: { x: event.clientX, y: event.clientY } });
+									}}
+								>
+									<span className="filetree-icon" aria-hidden="true">
+										{node.entry.isDir ? (node.expanded ? "▾" : "▸") : null}
+									</span>
+									{node.entry.isDir ? (
+										/* 目录：**开着 / 合着两种文件夹图标**（已换成线条 SVG，不再用 emoji），
+										 * 配合左边的三角，一眼看出是不是展开着的 */
+										<FolderIcon
+											open={node.expanded}
+											className={`filetree-folder${node.expanded ? " filetree-folder-open" : ""}`}
+										/>
+									) : (
+										/* 文件：类型小标（GO / {} / PY …），认不出的给一个通用文档图标 */
+										<span className={`filetree-type${fileType ? ` filetype-${fileType.tone}` : ""}`} aria-hidden="true">
+											{fileType ? fileType.label : "▤"}
+										</span>
+									)}
+									<span className="filetree-name">{node.entry.name}</span>
+									{node.loading ? <span className="filetree-hint">…</span> : null}
+									{/* 右侧：git 改动标记（M / A / U …）—— 目录只在有改动时打一个点 */}
+									{node.entry.isDir ? (
+										rowStatus ? (
+											<span
+												className={`filetree-status filetree-status-${rowStatus} filetree-status-dot`}
+												aria-hidden="true"
+											/>
+										) : null
+									) : rowStatus ? (
+										<span className={`filetree-status filetree-status-${rowStatus}`} aria-hidden="true">
+											{STATUS_LETTER[rowStatus]}
+										</span>
+									) : null}
+								</button>
+								{/* 悬浮出现「@ 提及」：把 @path 引用直接塞进输入框（不打开预览，一步到位） */}
+								{node.entry.isDir ? null : (
+									<button
+										type="button"
+										className="filetree-mention"
+										title={t(`把 @${node.entry.path} 加到对话`, `Add @${node.entry.path} to the conversation`)}
+										onClick={() => setDraft(`${referenceFor(node.entry.path, null)} `)}
+									>
+										@ {t("提及", "mention")}
+									</button>
+								)}
+								{node.error ? <div className="filetree-error">{node.error}</div> : null}
+							</div>
+						);
+					})}
 			{menu ? (
 				<FileTreeMenu
 					point={menu.point}
 					isDir={menu.entry.isDir}
 					onReveal={() => revealEntry(menu.entry.path)}
-					onTerminal={
-						onOpenTerminalAt && menu.entry.isDir ? () => onOpenTerminalAt(absOf(menu.entry.path)) : undefined
-					}
+					onTerminal={onOpenTerminalAt && menu.entry.isDir ? () => onOpenTerminalAt(absOf(menu.entry.path)) : undefined}
 					onAddToConversation={() => setDraft(`${referenceFor(menu.entry.path, null)} `)}
 					onFind={
 						onFindInFolder
