@@ -66,6 +66,32 @@ export function insertReference(text: string, caret: number, path: string): { te
 	return spliceReference(text, at, at, path);
 }
 
+/**
+ * 把一条 `@路径` **接在草稿末尾**（文件树的「@ 提及」与右键「添加到对话」）。
+ *
+ * 以前这两个入口是直接 `setDraft("@path ")` 的 —— 等于把用户已经写了一半的句子
+ * **整段冲掉**（用户 2026-11-29：「不要清掉输入框中已有文案，需要在后面追加」）。
+ */
+export function appendReference(draft: string, path: string): string {
+	return appendReferenceText(draft, `@${path}`);
+}
+
+/**
+ * 同上的通用版：`reference` 已经是完整的引用串（`@path`、`@path:3-7`）。
+ *
+ * 分隔符只补一个空格，不是引用块那种空行：`@path` 是夹在句子里说的
+ * （「看看 @src/app.ts 这段」），空行会把它和这句话断开。
+ * 末尾是换行时不补空格 —— 用户已经在另起一行，引用就该落在行首
+ * （行首的 `@` 才能被输入框识别成提及，见本文件开头第 1 条规则）。
+ */
+export function appendReferenceText(draft: string, reference: string): string {
+	// 只剪行尾的**空格 / 制表符**，不碰换行：那是用户排版的一部分
+	const body = draft.replace(/[ \t]+$/, "");
+	const head = body === "" || body.endsWith("\n") ? body : `${body} `;
+	// 末尾补空格、后面已有空白不重复补 —— 这套规则只在 `spliceReference` 里写一份
+	return insertReference(head, head.length, reference.replace(/^@/, "")).text;
+}
+
 /** 把 `[start, end)` 换成 `@路径 `，返回新文本与应当落下的光标位置 */
 function spliceReference(text: string, start: number, end: number, path: string): { text: string; caret: number } {
 	const reference = `@${path}`;

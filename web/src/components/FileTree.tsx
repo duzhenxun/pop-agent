@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { referenceFor } from "../file-preview.ts";
+import { appendReference } from "../at-mentions.ts";
 import { FolderIcon } from "./FolderIcon.tsx";
 import { fileTypeOf } from "../file-type.ts";
 import { collapseAt, ancestorDirs, hiddenAncestor } from "../file-tree-model.ts";
-import { setDraft } from "../store.ts";
+import { getAppState, setDraft } from "../store.ts";
+import { focusComposer } from "../composer-focus.ts";
 import { basename, dirname } from "../path-utils.ts";
 import { FileTreeMenu } from "./FileTreeMenu.tsx";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
@@ -114,6 +115,18 @@ export function FileTree({
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ cwd: absOf(rel) }),
 		});
+	};
+	/**
+	 * 「@ 提及」/ 右键「添加到对话」：把 `@路径` **接在已有草稿后面**，不清掉已经写的字。
+	 *
+	 * 以前是 `setDraft("@path ")` —— 直接把草稿替换掉，用户写了一半的句子就没了
+	 * （用户 2026-11-29：「不要清掉输入框中已有文案，需要在后面追加」）。
+	 * 接完把光标送回输入框末尾：点这个入口就是要接着写要求，不然还得再点一下输入框。
+	 */
+	const addMention = (path: string) => {
+		setDraft(appendReference(getAppState().draft, path));
+		// 等 React 把新草稿写进 textarea 再放光标（否则 `value.length` 还是旧的那份）
+		window.setTimeout(focusComposer, 0);
 	};
 	/** git 改动状态：文件行染色 + 右侧 M/A/U，目录行按「底下有没有改动」聚合 */
 	const gitStatus = useGitStatus(root, statusRevision, running, live);
@@ -466,7 +479,7 @@ export function FileTree({
 										type="button"
 										className="filetree-mention"
 										title={t(`把 @${node.entry.path} 加到对话`, `Add @${node.entry.path} to the conversation`)}
-										onClick={() => setDraft(`${referenceFor(node.entry.path, null)} `)}
+										onClick={() => addMention(node.entry.path)}
 									>
 										@ {t("提及", "mention")}
 									</button>
@@ -481,7 +494,7 @@ export function FileTree({
 					isDir={menu.entry.isDir}
 					onReveal={() => revealEntry(menu.entry.path)}
 					onTerminal={onOpenTerminalAt && menu.entry.isDir ? () => onOpenTerminalAt(absOf(menu.entry.path)) : undefined}
-					onAddToConversation={() => setDraft(`${referenceFor(menu.entry.path, null)} `)}
+					onAddToConversation={() => addMention(menu.entry.path)}
 					onFind={
 						onFindInFolder
 							? () => onFindInFolder(menu.entry.isDir ? menu.entry.path : dirname(menu.entry.path))

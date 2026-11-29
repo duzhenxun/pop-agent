@@ -32,6 +32,7 @@ import {
 } from "../file-preview.ts";
 import { useProgressiveHighlight } from "../progressive-highlight.ts";
 import { getAppState, setDraft } from "../store.ts";
+import { appendReferenceText } from "../at-mentions.ts";
 import { draggedSelection } from "../file-selection-dom.ts";
 import { useLineSelection } from "../use-line-selection.ts";
 import { useStoredBool } from "../use-stored-bool.ts";
@@ -422,11 +423,9 @@ export function FileViewer({
 		setFindIndex(0);
 	}, [path]);
 
-	/** 追加引用到输入框：**接在已有草稿后面**（不清空用户已经打的字） */
+	/** 追加引用到输入框：**接在已有草稿后面**（不清空用户已经打的字，分隔规则见 appendReferenceText） */
 	const appendReference = (reference: string) => {
-		const current = getAppState().draft;
-		const glue = current === "" || current.endsWith(" ") ? "" : " ";
-		setDraft(`${current}${glue}${reference} `);
+		setDraft(appendReferenceText(getAppState().draft, reference));
 	};
 
 	/**
