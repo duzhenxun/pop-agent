@@ -294,6 +294,12 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 					),
 				);
 				return;
+			case "canvas_undo":
+				deps.reply(socket, request.id, deps.runtime.canvasUndo(request.payload.conversationId));
+				return;
+			case "canvas_redo":
+				deps.reply(socket, request.id, deps.runtime.canvasRedo(request.payload.conversationId));
+				return;
 			case "cancel_queued":
 				deps.reply(socket, request.id, deps.runtime.cancelQueued(request.payload.queueId));
 				return;

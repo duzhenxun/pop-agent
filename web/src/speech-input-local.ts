@@ -91,6 +91,14 @@ export function startLocalSpeechInput(options: {
 	onText: (text: string) => void;
 	onError: (kind: SpeechInputErrorKind, detail?: string, state?: string) => void;
 	onEnd: () => void;
+	/**
+	 * 这次用哪条链路，原样传给服务端（`?engine=`）。
+	 *
+	 * 为什么必须传：服务端光看 `stt.json` 有没有云端配置 → 配过千问就一律走云端，
+	 * 面板上选「本地（macOS 离线）」等于白选（用户 2026-11-27：「用本地的就要本地，就不能用千问」）。
+	 * 传了就不会：不传 = 「随便」，可能落到云端。
+	 */
+	engine?: "auto" | "local" | "cloud";
 	/** 近讲灵敏度（dB）：0 = 关闭门限（同时放开 AGC，回到旧行为）；不传就用默认 12 */
 	nearTalkDb?: number;
 	/** AudioContext 的实际状态（诊断用：`suspended` 意味着采音不会回调） */
@@ -124,6 +132,8 @@ export function startLocalSpeechInput(options: {
 	/** 门限余量：设置里可调；0 就是关掉（旧行为） */
 	const gateMarginDb = Math.max(0, Math.min(30, options.nearTalkDb ?? GATE_MARGIN_DB));
 	const gating = gateMarginDb > 0;
+	/** 每一条 `/api/asr/*` 都带上这次选定的链路（见 options.engine 的说明） */
+	const engineQuery = options.engine ? encodeURIComponent(options.engine) : "";
 	// 同步拿（此刻还在点击回调里），后面 await 再多也不会丢手势
 	const context = ensureContext();
 	let stream: MediaStream | null = null;
@@ -149,7 +159,7 @@ export function startLocalSpeechInput(options: {
 	let silence: Float32Array | null = null;
 
 	const post = async (path: string, body?: ArrayBuffer): Promise<Response> =>
-		await fetch(path, {
+		await fetch(engineQuery ? `${path}?engine=${engineQuery}` : path, {
 			method: "POST",
 			headers: body ? { "content-type": "application/octet-stream" } : undefined,
 			body,

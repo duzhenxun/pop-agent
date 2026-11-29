@@ -750,6 +750,16 @@ export function canvasUpdateNode(
 	});
 }
 
+/** 画布：撤回一档（栈在服务端存储层，见 server/session/canvas-store.ts） */
+export function canvasUndo(conversationId: string): void {
+	send({ id: `req-${++seq}`, type: "canvas_undo", payload: { conversationId } });
+}
+
+/** 画布：前进一档（`canvasUndo` 的反向） */
+export function canvasRedo(conversationId: string): void {
+	send({ id: `req-${++seq}`, type: "canvas_redo", payload: { conversationId } });
+}
+
 /** 画布：手改一个节点的状态（待办 / 正在做 / 已完成 / 卡住） */
 export function canvasSetStatus(
 	conversationId: string,

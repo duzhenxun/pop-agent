@@ -36,6 +36,8 @@ export const REQUEST_TYPES = [
 	"canvas_curve",
 	"canvas_start_node",
 	"canvas_update_node",
+	"canvas_undo",
+	"canvas_redo",
 	"canvas_suggest",
 	"set_settings",
 	"set_model",
@@ -490,6 +492,21 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 				...(parent.parent === undefined ? {} : { parent: parent.parent }),
 			},
 		};
+	}
+
+	/**
+	 * 画布撤回 / 前进：只要一个会话 id。
+	 *
+	 * 这两个类型一直在 `CLIENT_REQUEST_TYPES` 白名单里，但**这里漏了分支**，于是每条请求都
+	 * 掉到末尾返回 null，服务端回 `protocol.bad_payload` —— 撤回按钮和 ⌘Z 从来没通过过
+	 * （用户 2026-11-27 报的「回放功能不好用」，控制台就是这个错）。
+	 */
+	if (type === "canvas_undo" || type === "canvas_redo") {
+		const conversationId = payload.conversationId;
+		if (!nonEmptyString(conversationId)) return null;
+		return type === "canvas_undo"
+			? { id, type: "canvas_undo", payload: { conversationId: conversationId.trim() } }
+			: { id, type: "canvas_redo", payload: { conversationId: conversationId.trim() } };
 	}
 
 	if (type === "set_engine") {

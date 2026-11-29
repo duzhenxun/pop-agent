@@ -18,11 +18,20 @@ const KINDS: readonly CanvasNodeKind[] = ["task", "milestone", "risk", "doc", "d
 export type CanvasStore = {
 	/** 读一份（第一次会读盘）；没有就 null */
 	ensure(conversationId: string | null): CanvasDoc | null;
-	/** 写回一份（落盘 + 进缓存） */
+	/** 写回一份（落盘 + 进缓存），并把上一份压进撤销栈 */
 	save(conversationId: string, doc: CanvasDoc): void;
+	/** 撤回一档：把被撒掉的那份写回，并把它移到重做栈；null = 没得撒 */
+	undo(conversationId: string): CanvasDoc | null;
+	/** 前进一档：`undo` 的完全对称面；null = 没得前进 */
+	redo(conversationId: string): CanvasDoc | null;
+	/** 还能撒 / 还能前进几步（快照里用来置灰按钮） */
+	history(conversationId: string | null): { undo: number; redo: number };
 	/** 会话被删时清掉 */
 	forget(conversationId: string): void;
 };
+
+/** 撤销栈最多存这么多步（一份 doc 最大 40 节点，50 步也就几百 KB） */
+const HISTORY_LIMIT = 50;
 
 /** 会话 id 是 UUID 那类；只留安全字符，防止 `../` 这种把文件写到目录外 */
 function fileNameOf(conversationId: string): string {
@@ -109,38 +118,111 @@ function parseDoc(raw: string): CanvasDoc | null {
 export function createCanvasStore(dataDir: string): CanvasStore {
 	const dir = join(dataDir, "canvas");
 	const cache = new Map<string, CanvasDoc | null>();
+	/**
+	 * 撤销 / 重做栈（一条会话一对）。
+	 *
+	 * 为什么放在存储层而不是前端：画布的改动有两条路——用户手改（状态 / 拖动 / 删节点 /
+	 * 画线）和 agent 重排（canvas 工具整份写），两条最后都落到 `save()`。存整份快照的好处是
+	 * 不必给每个动作再写一个「反操作」（删节点就很难反），而且刷新页面 / 另一个标签页也有。
+	 */
+	const historyByConversation = new Map<string, { undo: CanvasDoc[]; redo: CanvasDoc[] }>();
+
+	const historyOf = (conversationId: string) => {
+		let entry = historyByConversation.get(conversationId);
+		if (entry === undefined) {
+			entry = { undo: [], redo: [] };
+			historyByConversation.set(conversationId, entry);
+		}
+		return entry;
+	};
+
+	/** 读盘（不进缓存）：`ensure` 没跑过时，`save` / `undo` 也得知道「上一份是什么」 */
+	const load = (conversationId: string): CanvasDoc | null => {
+		try {
+			return parseDoc(readFileSync(join(dir, fileNameOf(conversationId)), "utf8"));
+		} catch {
+			// 没这个文件是最常见的情况（这条会话还没画过），不是错误
+			return null;
+		}
+	};
+
+	const cached = (conversationId: string): CanvasDoc | null =>
+		cache.has(conversationId) ? (cache.get(conversationId) ?? null) : load(conversationId);
+
+	/** 只落盘 + 进缓存，不碰撤销栈（`save` 与 `undo` / `redo` 共用） */
+	const persist = (conversationId: string, doc: CanvasDoc): void => {
+		cache.set(conversationId, doc);
+		try {
+			mkdirSync(dir, { recursive: true });
+			const target = join(dir, fileNameOf(conversationId));
+			const temp = `${target}.tmp`;
+			writeFileSync(temp, JSON.stringify(doc, null, "\t"), "utf8");
+			// rename 是原子的：进程半路挂了也只会留下一个 .tmp，不会留下半截正文
+			renameSync(temp, target);
+		} catch {
+			// 落盘失败不影响本次使用（内存里这份还是对的），下次读盘才会回到旧值
+		}
+	};
+
+	/** 内容一模一样就不算一步（否则连点两下同一个状态，得撒两次才看得出变化） */
+	const sameDoc = (a: CanvasDoc, b: CanvasDoc): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 	return {
 		ensure(conversationId) {
 			if (conversationId === null) return null;
 			if (cache.has(conversationId)) return cache.get(conversationId) ?? null;
-			let doc: CanvasDoc | null = null;
-			try {
-				doc = parseDoc(readFileSync(join(dir, fileNameOf(conversationId)), "utf8"));
-			} catch {
-				// 没这个文件是最常见的情况（这条会话还没画过），不是错误
-				doc = null;
-			}
+			const doc = load(conversationId);
 			cache.set(conversationId, doc);
 			return doc;
 		},
 
 		save(conversationId, doc) {
-			cache.set(conversationId, doc);
-			try {
-				mkdirSync(dir, { recursive: true });
-				const target = join(dir, fileNameOf(conversationId));
-				const temp = `${target}.tmp`;
-				writeFileSync(temp, JSON.stringify(doc, null, "\t"), "utf8");
-				// rename 是原子的：进程半路挂了也只会留下一个 .tmp，不会留下半截正文
-				renameSync(temp, target);
-			} catch {
-				// 落盘失败不影响本次使用（内存里这份还是对的），下次读盘才会回到旧值
+			const previous = cached(conversationId);
+			if (previous !== null && !sameDoc(previous, doc)) {
+				const entry = historyOf(conversationId);
+				entry.undo.push(previous);
+				if (entry.undo.length > HISTORY_LIMIT) entry.undo.shift();
+				// 新的改动一发生，之前撒掉的那些就不能再「前进」回去了（和编辑器一样）
+				entry.redo.length = 0;
 			}
+			persist(conversationId, doc);
+		},
+
+		undo(conversationId) {
+			const entry = historyOf(conversationId);
+			const target = entry.undo.pop();
+			if (target === undefined) return null;
+			const current = cached(conversationId);
+			if (current !== null) {
+				entry.redo.push(current);
+				if (entry.redo.length > HISTORY_LIMIT) entry.redo.shift();
+			}
+			persist(conversationId, target);
+			return target;
+		},
+
+		redo(conversationId) {
+			const entry = historyOf(conversationId);
+			const target = entry.redo.pop();
+			if (target === undefined) return null;
+			const current = cached(conversationId);
+			if (current !== null) {
+				entry.undo.push(current);
+				if (entry.undo.length > HISTORY_LIMIT) entry.undo.shift();
+			}
+			persist(conversationId, target);
+			return target;
+		},
+
+		history(conversationId) {
+			if (conversationId === null) return { undo: 0, redo: 0 };
+			const entry = historyByConversation.get(conversationId);
+			return { undo: entry?.undo.length ?? 0, redo: entry?.redo.length ?? 0 };
 		},
 
 		forget(conversationId) {
 			cache.delete(conversationId);
+			historyByConversation.delete(conversationId);
 			try {
 				rmSync(join(dir, fileNameOf(conversationId)), { force: true });
 			} catch {

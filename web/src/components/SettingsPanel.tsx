@@ -77,6 +77,7 @@ import {
 	type LoginActivityEntry,
 } from "../access-password.ts";
 import { ShortcutsPane } from "./ShortcutsPane.tsx";
+import { TotpSettings } from "./TotpSettings.tsx";
 
 /** 上面那串占位示例的英文（三行示例，分行和中文那串一一对应） */
 
@@ -202,6 +203,8 @@ function RemoteSettings() {
 	const host = typeof location === "undefined" ? "" : location.host;
 	/** null = 还没问到（本机才问） */
 	const [passwordSet, setPasswordSet] = useState<boolean | null>(null);
+	/** 身份验证器（二次验证）开没开：服务端说的，绑定/关闭之后跟着更新 */
+	const [totpOn, setTotpOn] = useState(false);
 	const [statusError, setStatusError] = useState("");
 	const [draft, setDraft] = useState("");
 	/** 远程改密码时要先输入的「当前密码」（本机不用） */
@@ -237,6 +240,7 @@ function RemoteSettings() {
 			if (result.ok) {
 				setPasswordSet(result.set);
 				setGuard(result.guard);
+				setTotpOn(result.totp);
 				setStatusError("");
 				return;
 			}
@@ -379,6 +383,8 @@ function RemoteSettings() {
 						"Stored in the data directory's password file (default ~/.pop-agent/password). It applies immediately — no restart. Forgot it? Delete that file and restart, or start with pop -P <new password> (that is saved too).",
 					)}
 				</div>
+				{/* 身份验证器：密码之后的第二把钥匙（用户 2026-11-27：「在密码下面加一个身份验证器」） */}
+				<TotpSettings enabled={totpOn} local={!remote} onChange={setTotpOn} onToast={(text) => showToast({ text })} />
 				{/* 登录保护：堵在线爆破。默认 3 次 / 30 分钟，锁的时长与阀值都存服务端（重启后锁还在） */}
 				<div className="settings-row">
 					<span className="settings-field">{t("登录保护", "Login protection")}</span>

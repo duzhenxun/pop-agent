@@ -28,6 +28,8 @@ type Device = {
 	host: string;
 	name: string;
 	createdAt: number;
+	/** 是否接收默认推送（回合结束这类自动通知）；测试推送不看它 */
+	pushEnabled: boolean;
 	lastSentAt: number | null;
 	lastStatus: string | null;
 };
@@ -275,7 +277,8 @@ export function PushPanel() {
 	const load = async () => {
 		const response = await fetch("/api/push/subscriptions");
 		const body = (await response.json()) as { devices?: Device[] };
-		setDevices(body.devices ?? []);
+		// 服务端没给这个字段（老版本 / 老订阅）就按**开**算，与发送端的判断保持一致
+		setDevices((body.devices ?? []).map((device) => ({ ...device, pushEnabled: device.pushEnabled !== false })));
 		setSelected(
 			(current) => new Set([...current].filter((item) => (body.devices ?? []).some((d) => d.endpoint === item))),
 		);
@@ -304,6 +307,24 @@ export function PushPanel() {
 			else next.add(endpoint);
 			return next;
 		});
+
+	/**
+	 * 勾 / 取消勾「默认推送」。
+	 *
+	 * 注册了不等于要被打扰：只有勾选的设备才会收到回合结束这类自动推送，
+	 * 没勾选的仍留在清单里（可手动「仅推它」、可改名、可删除）。
+	 */
+	const setEnabled = async (device: Device, enabled: boolean) => {
+		await act("/api/push/enabled", { body: JSON.stringify({ endpoint: device.endpoint, enabled }) });
+		setMessage(
+			enabled
+				? t(`「${device.name}」已开启默认推送`, `Default push turned on for “${device.name}”`)
+				: t(
+						`「${device.name}」已关闭默认推送（仍可手动「仅推它」）`,
+						`Default push turned off for “${device.name}” (you can still use “Push to this one”)`,
+					),
+		);
+	};
 
 	const supported = pushSupported();
 	const permission = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
@@ -486,10 +507,22 @@ export function PushPanel() {
 					</div>
 				) : null}
 
+				<div className="side-panel-hint">
+					{t(
+						"只有勾选「默认推送」的设备会收到回合结束这类自动通知；注册了没勾的不推（测试推送 / 仅推它仍可手动发）。",
+						"Only devices with “Default push” checked receive automatic notifications such as finished turns; registered devices without it stay silent (test pushes and “Push to this one” still work).",
+					)}
+				</div>
+
 				<div className="push-list">
 					{devices.map((device) => (
 						<div className={`push-row${selected.has(device.endpoint) ? " push-row-on" : ""}`} key={device.endpoint}>
-							<input type="checkbox" checked={selected.has(device.endpoint)} onChange={() => toggle(device.endpoint)} />
+							<input
+								type="checkbox"
+								checked={selected.has(device.endpoint)}
+								title={t("选中（用于测试推送）", "Selected (for test push)")}
+								onChange={() => toggle(device.endpoint)}
+							/>
 							<div className="push-row-main">
 								<div className="push-row-name">{device.name}</div>
 								{/* 推送 endpoint 完整留着（排查、对照服务端日志都要用），单独一行、可选中复制；
@@ -505,6 +538,21 @@ export function PushPanel() {
 										: ""}
 								</div>
 							</div>
+							<label
+								className={`push-row-toggle${device.pushEnabled ? " push-row-toggle-on" : ""}`}
+								title={t(
+									"勾选后，这个设备才会收到回合结束这类自动推送",
+									"When checked, this device receives automatic notifications such as finished turns",
+								)}
+							>
+								<input
+									type="checkbox"
+									checked={device.pushEnabled}
+									disabled={busy}
+									onChange={() => void setEnabled(device, !device.pushEnabled)}
+								/>
+								<span>{t("默认推送", "Default push")}</span>
+							</label>
 							<button
 								type="button"
 								className="msg-action"

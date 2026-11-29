@@ -61,6 +61,14 @@ type PushSubscriptionView = {
 	/** 设备别名（界面上可改） */
 	name?: string;
 	/**
+	 * 这台设备是否接收**默认推送**（回合结束这类自动通知）。
+	 *
+	 * 没这个字段 = 老订阅（升级上来的），**按开处理** —— 升级不能让所有人突然收不到；
+	 * 只有用户在设备清单里明确取消勾选，才存 `false`。
+	 * 「测试推送 / 仅推它」是明确点名的，不看这个开关。
+	 */
+	pushEnabled?: boolean;
+	/**
 	 * 这台设备上「顶栏自称」的名字（设置 → 外观 改名，默认 = `BRAND_NAME`）。
 	 *
 	 * 为什么存在订阅上：名字是本机偏好（localStorage），服务端本来看不到；
@@ -97,6 +105,8 @@ export type PushStore = {
 	/** 换一对新密钥：**所有旧订阅都会失效**，这里顺手清空，调用方提示各设备重订 */
 	regenerateKeys: () => Promise<PushConfigResult & { cleared?: number }>;
 	rename: (endpoint: string, name: string) => Promise<{ ok: true; total: number }>;
+	/** 勾 / 取消勾「默认推送」：**只有勾选的设备**才收回合结束这类广播 */
+	setEnabled: (endpoint: string, enabled: boolean) => Promise<{ ok: true; total: number }>;
 	/** 改这台设备的界面自称（空串 = 改回产品默认名） */
 	setBrandName: (endpoint: string, brandName: string) => Promise<{ ok: true; total: number }>;
 	removeOne: (endpoint: string) => Promise<{ ok: true; total: number }>;
@@ -201,6 +211,8 @@ export function createPushStore(options: {
 				...subscription,
 				...(previous?.name ? { name: previous.name } : {}),
 				...(subscription.brandName === undefined && previous?.brandName ? { brandName: previous.brandName } : {}),
+				// 新订阅默认**开**；重订阅沿用用户上次的勾选（不能把人家关掉的又打开）
+				pushEnabled: subscription.pushEnabled ?? previous?.pushEnabled ?? true,
 			};
 			if (merged.brandName === "") delete merged.brandName;
 			const next = [...list.filter((item) => item.endpoint !== subscription.endpoint), merged];
@@ -214,6 +226,11 @@ export function createPushStore(options: {
 		},
 		async count() {
 			return (await read()).length;
+		},
+		async setEnabled(endpoint, enabled) {
+			const list = await read();
+			await write(list.map((item) => (item.endpoint === endpoint ? { ...item, pushEnabled: enabled } : item)));
+			return { ok: true, total: list.length };
 		},
 		async rename(endpoint, name) {
 			const list = await read();
@@ -242,9 +259,25 @@ export function createPushStore(options: {
 		},
 		async send(payload, endpoints) {
 			// 先把密钥准备好：setVapidDetails 没调过就发，web-push 会直接抛「没配 VAPID」
-			await vapid();
+			const { subject } = await vapid();
+			// subject 不合法时网关只会回一句 `403 BadJwtToken`，光看那个永远猜不到是联系方式的问题
+			// （兜底 subject 就是故意不合法的，见 vapid-config.ts）。这里先把病因写进日志。
+			if (vapidSubjectProblem(subject.subject) !== null) {
+				options.log?.(
+					"VAPID subject 不合法，Apple / Chrome 会拒收推送（403 BadJwtToken）：去设置的推送面板里填邮箱或站点地址",
+					{
+						subject: subject.subject,
+						source: subject.source,
+					},
+				);
+			}
 			const all = await read();
-			const list = endpoints ? all.filter((item) => endpoints.includes(item.endpoint)) : all;
+			// 两种发法语义不同：**点名**（测试推送 / 仅推它）照名单发，不看开关；
+			// **广播**（回合结束等自动通知）只发勾了「默认推送」的设备 ——
+			// 注册了但没勾选的设备留在清单里（还能手动推、还能改名），但平时不打扰。
+			const list = endpoints
+				? all.filter((item) => endpoints.includes(item.endpoint))
+				: all.filter((item) => item.pushEnabled !== false);
 			let sent = 0;
 			let failed = 0;
 			const dead: string[] = [];
@@ -335,10 +368,18 @@ export function notifyTurnFinished(
 	const mark = info.failed === true ? "❌ " : info.interrupted === true ? "⏹ " : "";
 	// 标题仍以项目名为主（锁屏上「哪个项目的哪个会话」最有信息量）；
 	// 只有拿不到项目名时才用**这台设备自己起的名字**兜底
-	void store.send((subscription) => ({
-		title: projectNameOf(info.workspace, brandNameOf(subscription)),
-		body: `${mark}${info.title.trim() || "会话"}`,
-		url: `/?session=${encodeURIComponent(info.conversationId)}`,
-		tag: `turn-${info.conversationId}`,
-	}));
+	//
+	// 这里必须自己吞掉 reject：`send` 会在 `await vapid()` 里读盘 / 设 VAPID，失败时是**整条 promise 被拒**
+	// （不是循环里每条订阅各自的失败）。没有 catch 就是一次 unhandled rejection —— Node 默认按
+	// 未捕获异常处理，等于每个回合结束都可能把服务带下去。推送是附带的事，绝不能反过来搞挂对话。
+	void store
+		.send((subscription) => ({
+			title: projectNameOf(info.workspace, brandNameOf(subscription)),
+			body: `${mark}${info.title.trim() || "会话"}`,
+			url: `/?session=${encodeURIComponent(info.conversationId)}`,
+			tag: `turn-${info.conversationId}`,
+		}))
+		.catch(() => {
+			// 具体原因已经在 store 内部记过了，这里只保证不冒泡
+		});
 }

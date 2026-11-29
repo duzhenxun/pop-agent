@@ -606,6 +606,8 @@ export type Snapshot = {
 	 * 节点据此显示实时进度（正在跑什么工具、跑了多久）；`null` = 没有节点在跑。
 	 */
 	canvasRunningNodeId: string | null;
+	/** 画布撤销 / 重做还剩几步（按钮据此置灰）；没接画布存储时为 null */
+	canvasHistory: { undo: number; redo: number } | null;
 	/** 建议操作（ADR-0022）：新一轮开始时清空 */
 	actions: ActionItem[];
 	conversations: ConversationMeta[];
@@ -897,6 +899,25 @@ export type CanvasStartNodeRequest = {
 	payload: { conversationId: string; nodeId: string; parent?: string };
 };
 
+/**
+ * 画布：撤销 / 重做一档。
+ *
+ * 栈在服务端存储层（`session/canvas-store.ts`）——用户手改和 agent 重排都会进同一栈，
+ * 所以刷新页面、换一个标签页接着敲 Cmd+Z 也还是对的。不需要 `parent`：
+ * 快照是整份 doc，子计划里的改动一并回退。
+ */
+export type CanvasUndoRequest = {
+	id: string;
+	type: "canvas_undo";
+	payload: { conversationId: string };
+};
+
+export type CanvasRedoRequest = {
+	id: string;
+	type: "canvas_redo";
+	payload: { conversationId: string };
+};
+
 export type ClientRequest =
 	| SetEngineRequest
 	| RefreshResourcesRequest
@@ -937,6 +958,8 @@ export type ClientRequest =
 	| CanvasCurveRequest
 	| CanvasStartNodeRequest
 	| CanvasUpdateNodeRequest
+	| CanvasUndoRequest
+	| CanvasRedoRequest
 	| CanvasSuggestRequest;
 
 /** 新建会话（ADR-0021 §2 起可指定项目：不传 = 继承当前会话的工作区） */

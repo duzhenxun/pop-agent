@@ -26,6 +26,9 @@
 .push-row {
 	display: flex;
 	align-items: center;
+	/* 多了一个「默认推送」开关，窄屏上按钮组会挤出边界：允许换行，别把按钮裁掉 */
+	flex-wrap: wrap;
+	row-gap: 6px;
 	gap: 10px;
 	padding: 10px 12px;
 	border: 1px solid var(--border);
@@ -35,6 +38,23 @@
 
 .push-row-on {
 	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+/* 「默认推送」开关：每台设备一条（左那个勾是「选中，用于测试推送」，两个勾各管各的，
+   所以要带文字标签，不能光给个方框）。没勾的设备整行不置灰 —— 它仍然能收手动推送。 */
+.push-row-toggle {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 13px;
+	color: var(--text-faint);
+	white-space: nowrap;
+	cursor: pointer;
+	user-select: none;
+}
+
+.push-row-toggle-on {
+	color: var(--text);
 }
 
 .push-row-main {

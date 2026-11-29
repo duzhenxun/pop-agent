@@ -349,8 +349,13 @@
 	width: calc(100vw - 32px);
 	max-width: calc(100vw - 32px);
 	height: auto;
-	max-height: calc(100vh - var(--appbar-h, 46px) - 16px);
-	max-height: calc(100dvh - var(--appbar-h, 46px) - 16px);
+	/* 上限 = **可视化视口** 减顶栏、减底部状态栏、再留上下各 8px 的边。
+	 * 两处都跟 backdrop 的 padding 同口径（见下面 `.modal-backdrop` 那条）：
+	 *   - 用 `--vvh` 而不是 `100dvh`：手机浏览器底部还有一条工具栏，`dvh` 量到的那一屏
+	 *     比真正看得见的高，弹窗下半截就被切掉了（用户 2026-11-04「手机底部有的看不见了」，
+	 *     设置面板滚到底也够不着最下面那几块）；
+	 *   - 减 `--statusbar-h`：手机上应用自己还有一条底部状态栏，弹窗压在它下面等于白给。 */
+	max-height: calc(var(--vvh, 100dvh) - var(--appbar-h, 46px) - var(--statusbar-h, 32px) - 16px);
 	border-radius: 14px;
 	/* 遮罩是 flex 居中：auto 外边距让它稳稳落在正中，两边留白一样宽 */
 	margin: 0 auto;
@@ -634,7 +639,10 @@
 	inset: var(--vvtop, 0) 0 auto 0;
 	height: var(--vvh, 100dvh);
 	padding-top: calc(var(--appbar-h, 46px) + 8px);
-	padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+	/* 底部让开的是**应用自己的状态栏**（高度见 statusbar.css 的 `--statusbar-h`，
+	 * 里面已经含 iPhone 的安全区），不是只有安全区 —— 只让安全区时弹窗会压在状态栏底下，
+	 * 滚到底也看不见最后一块内容。 */
+	padding-bottom: calc(var(--statusbar-h, 32px) + 8px);
 	align-items: flex-start;
 }
 

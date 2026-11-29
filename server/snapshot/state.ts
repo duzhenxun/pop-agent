@@ -326,6 +326,8 @@ type BuildSnapshotOptions = {
 	canvasOf?: (conversationId: string | null) => CanvasDoc | null;
 	/** 取「这一轮在干画布上的哪个节点」；不给就是 null（没有节点在跑） */
 	canvasRunningNodeOf?: (conversationId: string | null) => string | null;
+	/** 画布还能撒 / 还能前进几步（置灰按钮用；不给就是 null） */
+	canvasHistoryOf?: (conversationId: string | null) => { undo: number; redo: number };
 };
 
 /**
@@ -459,5 +461,6 @@ export function buildSnapshot(
 		// 画布跟着**这个客户端正在看的那条会话**走（同上：activeId 是按客户端覆盖的）
 		canvas: options.canvasOf?.(activeId) ?? null,
 		canvasRunningNodeId: options.canvasRunningNodeOf?.(activeId) ?? null,
+		canvasHistory: options.canvasHistoryOf?.(activeId) ?? null,
 	};
 }

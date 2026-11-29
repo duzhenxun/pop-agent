@@ -352,6 +352,8 @@ pop-agent -H 0.0.0.0 -P 'my-pass'             # 直接带密码起，远程用 I
 
 **推送**：Web Push（VAPID）订阅，回合结束推一条 —— 标题=项目名、正文=会话名，失败 ❌ / 中断 ⏹ 带前缀；多设备管理、测试推送、一键清空。需要 https 或 localhost。
 
+**注册了 ≠ 要被打扰**：设备清单里每台设备有个「默认推送」勾选框，**只有勾选的才收到回合结束这类自动通知**；没勾的照旧留在清单里（可重命名、可手动「仅推它」、可删除），平时不推。新注册默认勾上，老订阅也按勾上算；「测试推送 / 仅推它」是明确点名的，不受勾选影响。
+
 VAPID 密钥与联系方式都在面板里管：密钥首次启动自动生成到 `<dataDir>/vapid-keys.json`（0600，可用 `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` 覆盖），联系方式（subject）存 `<dataDir>/push-config.json`（可用 `VAPID_SUBJECT` 覆盖）。
 **subject 得填真实邮箱或 https 站点**：默认值 `mailto:noreply@localhost` 会被 Apple 判 `403 BadJwtToken`（Chrome/FCM 不看这个，所以常见症状是「电脑能收、iPhone 收不到」）。换密钥会让所有已订阅设备失效（面板会顺手清空订阅，各设备重按一次「注册推送」）；改联系方式不影响任何订阅。
 

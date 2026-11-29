@@ -189,6 +189,12 @@ export type Runtime = {
 		nodeIds: readonly string[],
 		parent?: string | null,
 	): Promise<{ ok: true; result: { suggestions: string[] } }>;
+	/**
+	 * 画布：撤回 / 前进一档（栈在存储层：`session/canvas-store.ts`）。
+	 * 不需要 `parent`：快照是整份 doc，子计划里的改动一并回退。
+	 */
+	canvasUndo(conversationId: string): Result;
+	canvasRedo(conversationId: string): Result;
 	/** 改节点的标题 / 说明 */
 	canvasUpdateNode(
 		conversationId: string,
@@ -240,6 +246,14 @@ export type RuntimeOptions = {
 	 * 不给 = 画布只读（工具和手改都不生效）。
 	 */
 	canvasWrite?: (conversationId: string, doc: CanvasDoc) => Promise<void> | void;
+	/**
+	 * 画布撤回 / 前进（栈在存储层，见 `session/canvas-store.ts` 的 `undo` / `redo`）。
+	 * 返回要写回的那份 doc；null = 栈空了（调用方据此报「没得撒」）。
+	 */
+	canvasUndo?: (conversationId: string) => CanvasDoc | null;
+	canvasRedo?: (conversationId: string) => CanvasDoc | null;
+	/** 还能撒 / 还能前进几步（快照带给界面，按钮据此置灰） */
+	canvasHistoryOf?: (conversationId: string | null) => { undo: number; redo: number };
 	/** 审批规则落盘（ADR-0006）：「总是允许这类」跨重启生效 */
 	rules: RuleStore;
 	/** 回合看门狗超时（ADR-0023）；不给就用默认 20 分钟 */

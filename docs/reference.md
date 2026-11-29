@@ -354,6 +354,8 @@ A subagent's session file is archived next to the parent session (`<parent sessi
 
 **Push**: Web Push (VAPID) subscriptions, one notification per finished turn — title is the project, body is the session, with a ❌ / ⏹ prefix for failures and interrupts. Multiple devices, a test push, and a one-click clear-all. Needs https or localhost.
 
+**Registered does not mean notified**: each device in the list has a “Default push” checkbox, and **only checked devices receive automatic notifications such as finished turns**. Unchecked devices stay in the list (rename, “Push to this one”, delete), they just stay quiet. New registrations start checked and older subscriptions count as checked; test pushes and “Push to this one” name devices explicitly and ignore the checkbox.
+
 The VAPID key pair and the contact (subject) are managed in the same panel: the pair is generated on first start into `<dataDir>/vapid-keys.json` (0600, overridable with `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`), the contact is stored in `<dataDir>/push-config.json` (overridable with `VAPID_SUBJECT`).
 **The subject must be a real email or an https site**: the default `mailto:noreply@localhost` is rejected by Apple with `403 BadJwtToken` (Chrome/FCM ignores it, so the usual symptom is “works on the desktop, silent on the iPhone”). Replacing the key pair invalidates every subscription (the panel clears them; re-register each device). Changing the contact invalidates nothing.
 

@@ -26,6 +26,16 @@ import type { SttConfig, SttSession } from "../stt/types.js";
 
 export type AsrState = "missing" | "idle" | "starting" | "authorizing" | "ready" | "error";
 
+/**
+ * 前端这一次要用哪条链路 —— 就是面板上「识别引擎」那一栏的三档
+ * （`web/src/voice-input.ts` 的 `engineToStart`，语义必须和那里一致）：
+ *
+ *   - `local`：**只**走 helper 的离线识别，不连网；
+ *   - `auto`：本地优先（前端的算法就是这样：本地确认用不了才退 Chrome，**从不退云端**）；
+ *   - `cloud`：**只**走厂商 API（`stt.json` 里配的那家）。
+ */
+export type AsrEngine = "auto" | "local" | "cloud";
+
 export type AsrStatus = {
 	state: AsrState;
 	/** 给人看的一句话（missing / error 时必填；authorizing 时说明要等什么） */
@@ -103,6 +113,18 @@ export class AsrService {
 	private cloudSession: SttSession | null = null;
 	/** 面板切换引擎时要写回 stt.json，所以得记住数据目录 */
 	private readonly dataDir: string | undefined;
+	/**
+	 * 用户在面板上选的链路，由前端在 `/api/asr/*` 上用 `engine` 参数带下来。
+	 *
+	 * 为什么要传（用户 2026-11-27：「走本地了就不要显示千问 Omni 实时…云端 这些文案」）：
+	 * 以前服务端**只看 `stt.json` 里有没有云端配置** —— 一旦配过千问，面板上选「本地（macOS 离线）」
+	 * 也照样把音频发给云端，状态那一行还一直写「就绪（千问 Omni 实时，云端）」，
+	 * 两行自相矛盾，而且用户以为的离线、带标点根本没发生。
+	 *
+	 * 现在只有**明确选了云端**才走厂商 API，`local` / `auto` 一律走 helper 的离线识别
+	 * —— 跟面板上「自动 = 先本地，带标点」的说明对齐。
+	 */
+	private requested: AsrEngine = "auto";
 
 	constructor(options: { log: Logger; dataDir?: string }) {
 		this.log = options.log;
@@ -254,15 +276,31 @@ export class AsrService {
 		return existsSync(socketPath());
 	}
 
-	current(): AsrStatus {
+	/** 记下前端这次的意图；缺省 / 非法值不动它（沿用上一次，chunk 请求没带参数时才有意义） */
+	setEngine(engine: AsrEngine | undefined): void {
+		if (engine === "auto" || engine === "local" || engine === "cloud") this.requested = engine;
+	}
+
+	/**
+	 * 这一次该用哪份云端配置：**只有明确选了云端**、而且配置齐了才给（否则 null = 走本地）。
+	 *
+	 * 返回配置本身而不是布尔：`this.cloudConfig` 是可变字段，用方法内部就窄化不了，
+	 * 拿局部变量 TS 才知道它非空。
+	 */
+	private cloudFor(engine?: AsrEngine): SttConfig | null {
+		return (engine ?? this.requested) === "cloud" ? this.cloudConfig : null;
+	}
+
+	current(engine?: AsrEngine): AsrStatus {
 		// 云端模式：不需要 helper、也不需要本地授权，直接算就绪
-		if (this.cloudConfig) {
+		const cloud = this.cloudFor(engine);
+		if (cloud) {
 			return {
 				state: "ready",
-				locale: this.cloudConfig.language ?? "zh-CN",
+				locale: cloud.language ?? "zh-CN",
 				onDevice: false,
-				provider: this.cloudConfig.provider,
-				providerLabel: sttProviderLabel(this.cloudConfig.provider),
+				provider: cloud.provider,
+				providerLabel: sttProviderLabel(cloud.provider),
 			};
 		}
 		// missing 不是终态：用户可能刚装好、刚把 helper 打开。以前这里直接返回缓存的
@@ -289,8 +327,8 @@ export class AsrService {
 	 * **不要 await 到 ready**：首次授权要等用户在系统弹框里点一下，可能几十秒，
 	 * HTTP 请求不该挂在那儿 —— 前端轮询状态即可。
 	 */
-	ensureStarted(): AsrStatus {
-		if (this.cloudConfig) return this.current();
+	ensureStarted(engine?: AsrEngine): AsrStatus {
+		if (this.cloudFor(engine)) return this.current(engine);
 		if (this.client) return this.status;
 		if (this.connecting) return this.status;
 		this.connecting = true;
@@ -374,14 +412,18 @@ export class AsrService {
 	}
 
 	/** 开一段新的听写（清掉上一句的残留文字，并让 helper 丢弃上一句） */
-	startUtterance(): void {
+	startUtterance(engine?: AsrEngine): void {
 		this.text = "";
 		this.audioBytes = 0;
-		if (this.cloudConfig) {
+		if (this.cloudFor(engine)) {
 			this.cloudSession?.cancel();
 			this.cloudSession = null;
 			return;
 		}
+		// 上一句是云端、这一句改成本地了：把那条会话也收掉，
+		// 否则它手里还攒着音频，下一句一不小心又会被发去厂商 API。
+		this.cloudSession?.cancel();
+		this.cloudSession = null;
 		const client = this.client;
 		if (!client) return;
 		this.chain = this.chain
@@ -391,11 +433,12 @@ export class AsrService {
 	}
 
 	/** 送一段 16k 单声道 int16 PCM；返回当前 partial（到这块为止识别出的文字） */
-	async pushAudio(pcm: Buffer): Promise<string> {
-		if (this.cloudConfig) {
+	async pushAudio(pcm: Buffer, engine?: AsrEngine): Promise<string> {
+		const cloud = this.cloudFor(engine);
+		if (cloud) {
 			if (this.audioBytes + pcm.length > MAX_UTTERANCE_BYTES) return this.text;
 			this.audioBytes += pcm.length;
-			this.cloudSession ??= createSttSession(this.cloudConfig, this.log);
+			this.cloudSession ??= createSttSession(cloud, this.log);
 			this.cloudSession.push(pcm);
 			// 整段识别的 provider 在 end() 之前拿不到文字，所以这里一直是空串
 			return this.cloudSession.text;
@@ -419,8 +462,8 @@ export class AsrService {
 	}
 
 	/** 说完：让 helper `endAudio()`，等 final（超时就用已经识别到的部分） */
-	async endUtterance(timeoutMs = 8000): Promise<string> {
-		if (this.cloudConfig) {
+	async endUtterance(timeoutMs = 8000, engine?: AsrEngine): Promise<string> {
+		if (this.cloudFor(engine)) {
 			const session = this.cloudSession;
 			this.cloudSession = null;
 			if (!session) return this.text;

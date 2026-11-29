@@ -159,6 +159,30 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	};
 
 	/**
+	 * 画布撤回 / 前进的公共壳。
+	 *
+	 * 真正动栈的是存储层（`canvas-store.ts`：每次 `save` 把上一份压栈）：这里只负责
+	 * 把结果写回快照，并在栈空时给一句人话 —— 按钮点了没反应比报错更让人懵逼。
+	 */
+	const stepCanvasHistory = (conversationId: string, direction: "undo" | "redo"): Result => {
+		const step = direction === "undo" ? options.canvasUndo : options.canvasRedo;
+		if (!step) return { ok: false, error: { code: "canvas.unavailable", message: "画布没接上（宿主没提供画布存储）" } };
+		const restored = step(conversationId);
+		if (restored === null) {
+			return {
+				ok: false,
+				error: {
+					code: "canvas.no_history",
+					message: direction === "undo" ? "已经到最早一步了，没得撤回" : "已经是最新的一步了，没得前进",
+				},
+			};
+		}
+		// 写回已经落盘了（存储层干的），这里只推一帧，让界面上的图跟着换
+		pushSnapshot();
+		return { ok: true };
+	};
+
+	/**
 	 * 会话 → 这一轮正在做的画布节点。
 	 *
 	 * 为什么要宿主自己记：模型不会每次都老老实实去调 `canvas` 工具标状态，
@@ -705,6 +729,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			// 画布节点上的实时进度靠它：客户端据此知道"这一轮在干哪一步"
 			canvasRunningNodeOf: (conversationId) =>
 				conversationId === null ? null : (canvasRunningNode.get(conversationId)?.nodeId ?? null),
+			// 撤回 / 前进按钮的置灰靠它：栈在存储层，这里只把“还能撒几步”带给界面
+			...(options.canvasHistoryOf ? { canvasHistoryOf: options.canvasHistoryOf } : {}),
 		}),
 		clientView,
 		state: () => state,
@@ -835,6 +861,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		canvasUpdateNode(conversationId, nodeId, patch, parent = null) {
 			return editCanvas(conversationId, (doc) => updateNode(doc, nodeId, patch, parent));
+		},
+
+		/** 画布撤回：把上一份 doc 写回（子计划里的改动一并回退） */
+		canvasUndo(conversationId) {
+			return stepCanvasHistory(conversationId, "undo");
+		},
+		canvasRedo(conversationId) {
+			return stepCanvasHistory(conversationId, "redo");
 		},
 
 		async canvasStartNode(conversationId, nodeId, parent = null) {

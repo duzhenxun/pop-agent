@@ -191,3 +191,110 @@
 		flex-wrap: wrap;
 	}
 }
+
+/* ---------------------------------------------------------------------------
+ * 身份验证器（设置 → 远程 → 密码下面那一块）
+ *
+ * 布局：左边二维码、右边三步说明。窄屏（手机 / 侧栏很窄时）自动落成一列 ——
+ * 二维码固定 132px 见方，两列挤在 320px 里会把密钥挤成两三行。
+ * ------------------------------------------------------------------------- */
+.totp-setup {
+	display: flex;
+	gap: 14px;
+	align-items: flex-start;
+	margin: 4px 0 8px;
+	padding: 12px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg);
+}
+
+.totp-qr {
+	flex: none;
+	width: 132px;
+	height: 132px;
+	padding: 6px;
+	border-radius: 8px;
+	/* 二维码必须白底深块：暗色主题里也跟着变的话扫不出来 */
+	background: #fff;
+	box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.totp-qr svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.totp-steps {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	font-size: 12.5px;
+	color: var(--text-dim);
+	line-height: 1.5;
+}
+
+.totp-step {
+	display: flex;
+	gap: 7px;
+	align-items: baseline;
+}
+
+/* 步骤序号：小圆点里的数字，比「1. 2. 3.」省地方 */
+.totp-step-index {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	border: 1px solid var(--border-strong);
+	font-size: 10.5px;
+	color: var(--text-faint);
+	line-height: 1;
+}
+
+.totp-secret {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.totp-secret code {
+	font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+	font-size: 13px;
+	letter-spacing: 0.06em;
+	padding: 3px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev);
+	color: var(--text);
+	/* 密钥要能手抄：选中时别被整段复制走别的字 */
+	user-select: all;
+	word-break: break-all;
+}
+
+.totp-confirm {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+/* 六位码输入：定宽 + 等宽字体，数字不会左右跳 */
+.totp-code-input {
+	width: 110px;
+	font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+	letter-spacing: 0.14em;
+	text-align: center;
+}
+
+@media (max-width: 560px) {
+	.totp-setup {
+		flex-direction: column;
+		align-items: flex-start;
+	}
+}

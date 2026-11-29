@@ -104,6 +104,7 @@ const SCRIPT = `
 (function () {
 	var form = document.getElementById("form");
 	var input = document.getElementById("password");
+	var codeInput = document.getElementById("code");
 	var button = document.getElementById("submit");
 	var error = document.getElementById("error");
 	if (!form || !input || !button || !error) return;
@@ -128,12 +129,21 @@ const SCRIPT = `
 			input.focus();
 			return;
 		}
+		// 这段会原样塞进浏览器的 <script>：模板字符串会吃掉一个反斜杠，
+		// 所以这里**不用带反斜杠的正则**，改成逐字符判断数字（怎么写都不会被吃掉）
+		var code = codeInput ? codeInput.value.split(" ").join("").split("\u00a0").join("") : "";
+		var digitsOnly = code.split("").every(function (ch) { return ch >= "0" && ch <= "9"; });
+		if (codeInput && (code.length !== 6 || !digitsOnly)) {
+			showError("请输入验证器上的 6 位数字");
+			codeInput.focus();
+			return;
+		}
 		error.hidden = true;
 		button.disabled = true;
 		fetch("/api/auth/login", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ password: password }),
+			body: JSON.stringify(code ? { password: password, code: code } : { password: password }),
 			credentials: "same-origin",
 		})
 			.then(function (response) {
@@ -160,9 +170,27 @@ const SCRIPT = `
 })();
 `;
 
-export function renderLoginPage(options: { brandName?: string; error?: string } = {}): string {
+export function renderLoginPage(options: { brandName?: string; error?: string; totp?: boolean } = {}): string {
 	const brand = escapeHtml(options.brandName ?? BRAND_NAME);
 	const error = options.error ? escapeHtml(options.error) : "";
+	/**
+	 * 开了身份验证器：密码框下面多一个六位码。
+	 * 只有**开启之后**才渲染这一格 —— 没开时多摆一个框会让人以为"必须要验证码"。
+	 */
+	const code = options.totp
+		? `
+				<input
+					id="code"
+					name="code"
+					type="text"
+					inputmode="numeric"
+					pattern="[0-9 ]*"
+					maxlength="7"
+					placeholder="身份验证器 6 位码"
+					autocomplete="one-time-code"
+					aria-label="身份验证器验证码"
+				/>`
+		: "";
 	return `<!doctype html>
 <html lang="zh-CN">
 	<head>
@@ -195,7 +223,7 @@ export function renderLoginPage(options: { brandName?: string; error?: string } 
 					aria-label="访问密码"
 					autofocus
 					required
-				/>
+				/>${code}
 				<button type="submit" id="submit"><span class="arrow" aria-hidden="true">→</span>登录</button>
 			</form>
 			<p class="error" id="error" role="alert"${error ? "" : " hidden"}>${error}</p>

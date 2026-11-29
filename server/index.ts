@@ -2,7 +2,7 @@
  * 入口：一个 HTTP 端口 + 实时通道（WS 或 SSE/RPC，ADR-0032）。
  */
 import { defaultSkillsDir } from "./skills/skill-store.js";
-import { homedir, networkInterfaces } from "node:os";
+import { homedir, hostname, networkInterfaces } from "node:os";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +77,7 @@ import { createPasswordStore } from "./http/password-store.js";
 import { registerAuthRoutes } from "./http/auth-routes.js";
 import { createLoginGuard } from "./http/login-guard.js";
 import { createLoginActivity } from "./http/login-activity.js";
+import { createTotpStore } from "./http/totp-store.js";
 import { BRAND_NAME } from "./brand.js";
 import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
 import { registerClientLogRoutes } from "./http/client-log-routes.js";
@@ -400,9 +401,7 @@ const completeText = createTextCompleter({
  * 为什么不在 runtime 里加钩子：runtime 已经通过 `onTurnFinished` 把这件事广播出来了，
  * 这里只是多一个进程内的旁听者，改动面最小。
  */
-const turnEndListeners = new Set<
-	(info: { conversationId: string; failed: boolean; interrupted: boolean }) => void
->();
+const turnEndListeners = new Set<(info: { conversationId: string; failed: boolean; interrupted: boolean }) => void>();
 
 const runtime = createRuntime({
 	engine,
@@ -423,6 +422,10 @@ const runtime = createRuntime({
 	canvasWrite: async (conversationId, doc) => {
 		await canvasPort?.write(conversationId, doc);
 	},
+	// 画布撤回 / 前进：栈就在存储层，每次 save 会把上一份压进去
+	canvasUndo: (conversationId) => canvasStore.undo(conversationId),
+	canvasRedo: (conversationId) => canvasStore.redo(conversationId),
+	canvasHistoryOf: (conversationId) => canvasStore.history(conversationId),
 	// 切会话的分段耗时也进日志：手机上「切会话慢」只能靠这几行数字定位
 	log: (message, ctx) => logger.info(message, ctx),
 	workspace: config.workspace,
@@ -468,8 +471,7 @@ canvasPort = {
  *     SettingsStore 落盘 settings.json + `pushSnapshot()`，浏览器收到快照自己应用。
  *     所以不需要新接口，也不需要轮询。
  */
-const appearanceOf = (): AppearanceView =>
-	runtime.state().settings.appearance ?? { ...DEFAULT_APPEARANCE };
+const appearanceOf = (): AppearanceView => runtime.state().settings.appearance ?? { ...DEFAULT_APPEARANCE };
 
 appearancePort = {
 	// 从来没设过时按默认 14 报（工具因此能说清「现在是默认值」）
@@ -554,11 +556,19 @@ const passwordStore = createPasswordStore(config.password, join(config.dataDir, 
 const loginGuard = createLoginGuard({ file: join(config.dataDir, "login-guard.json") });
 /** 登录活动（谁试过 / 成功了）：落盘保留最近 200 条，重启后还在 */
 const loginActivity = createLoginActivity({ file: join(config.dataDir, "login-activity.json") });
+/**
+ * 身份验证器（二次验证）：`<dataDir>/totp.json`，权限 0600。
+ * 和密码分开存：密码是"谁都能读的一行明文"（同机多账户共享），密钥不行。
+ */
+const totpStore = createTotpStore(join(config.dataDir, "totp.json"));
 registerAuthRoutes(app, {
 	getPassword: () => passwordStore.get(),
 	setPassword: (password) => passwordStore.set(password),
 	guard: loginGuard,
 	activity: loginActivity,
+	totp: totpStore,
+	issuer: BRAND_NAME,
+	account: `pop-agent@${hostname()}`,
 	brandName: BRAND_NAME,
 });
 // 鉴权其次：本机放行，其它来源必须过密码；页面请求给登录页，接口请求给 401
@@ -566,6 +576,7 @@ app.use(
 	authMiddleware({
 		getPassword: () => passwordStore.get(),
 		brandName: BRAND_NAME,
+		totpEnabled: () => totpStore.status().enabled,
 		originPolicy: policy,
 	}),
 );
@@ -645,10 +656,15 @@ const cron = createCronService({
 		const [patterns, targets] = await Promise.all([enabledStore.read(), listOneShotTargets()]);
 		signal.throwIfAborted();
 		const supported = new Set([
-			"openai-completions", "openai-responses", "openai-codex-responses",
-			"anthropic-messages", "google-generative-ai",
+			"openai-completions",
+			"openai-responses",
+			"openai-codex-responses",
+			"anthropic-messages",
+			"google-generative-ai",
 		]);
-		const target = targets.find((item) => supported.has(item.api) && isModelEnabled(patterns, item.provider, item.model));
+		const target = targets.find(
+			(item) => supported.has(item.api) && isModelEnabled(patterns, item.provider, item.model),
+		);
 		if (!target) throw new Error("没有可用的直连模型，请在「模型」中启用并配置一个支持文本补全的模型");
 		const result = await completeOnce({
 			api: target.api,
@@ -657,7 +673,8 @@ const cron = createCronService({
 			credential: target.credential,
 			accountId: target.accountId,
 			headers: target.headers,
-			system: "你正在执行无人值守的定时文本任务。只根据提示词生成文本，不声称读取过文件、访问过网络或执行过外部操作。缺少信息时明确说明。",
+			system:
+				"你正在执行无人值守的定时文本任务。只根据提示词生成文本，不声称读取过文件、访问过网络或执行过外部操作。缺少信息时明确说明。",
 			prompt: job.prompt,
 			signal,
 		});
@@ -681,10 +698,7 @@ app.use(
 		// 编辑器里的「会话 / 模型」选择器：读当前引擎的内存清单（不需要扫盘，量也小）
 		options: () => {
 			const state = runtime.state();
-			const sessions = new Map<
-				string,
-				{ id: string; title: string; workspace: string; model: string | null }
-			>();
+			const sessions = new Map<string, { id: string; title: string; workspace: string; model: string | null }>();
 			// 已打开的会话：标题 / 模型都以内存里的为准（刚改过名也能看到新名字）
 			for (const item of state.conversations) {
 				if (item.ephemeral === true) continue;
@@ -820,7 +834,8 @@ const auxRoutes = registerAuxRoutes(app, {
 	generateTemplatePrompt: (input, conversationId) =>
 		runtime.generateTemplatePrompt(input, conversationId ?? runtime.state().activeId),
 	// 定时任务表单的「AI 生成」：按任务标题写任务描述；同样回退到当前会话挑模型
-	generateCronPrompt: (name, conversationId) => runtime.generateCronPrompt(name, conversationId ?? runtime.state().activeId),
+	generateCronPrompt: (name, conversationId) =>
+		runtime.generateCronPrompt(name, conversationId ?? runtime.state().activeId),
 	// 引擎当前报上来的模型：逐模型测试碰到「工作台没凭证」时靠它判断能不能交给引擎自己跑
 	engineModels: () => runtime.state().models,
 	// 插件 / MCP：按当前引擎分发（见上面 pluginStores / mcpStores 的注释）

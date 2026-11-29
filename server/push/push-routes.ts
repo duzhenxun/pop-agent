@@ -8,6 +8,7 @@
  *   POST /api/push/subscribe       存订阅
  *   POST /api/push/unsubscribe     删订阅
  *   POST /api/push/brand           存这台设备的界面自称（设置 → 外观 改名后同步过来）
+ *   POST /api/push/enabled         勾 / 取消勾「默认推送」（只有勾选的才收回合结束这类广播）
  *   POST /api/push/test            给自己推一条测试通知
  */
 import type { Express } from "express";
@@ -139,6 +140,8 @@ export function registerPushRoutes(app: Express, options: { store: PushStore }):
 					// 这台设备的界面自称（没改过 = null，界面显示默认名即可）
 					brandName: item.brandName ?? null,
 					createdAt: item.createdAt,
+					// 默认推送开关：没存过（老订阅）按开算，与发送端的判断保持一致
+					pushEnabled: item.pushEnabled !== false,
 					lastSentAt: item.lastSentAt ?? null,
 					lastStatus: item.lastStatus ?? null,
 					clientId: item.clientId ?? null,
@@ -156,6 +159,22 @@ export function registerPushRoutes(app: Express, options: { store: PushStore }):
 		}
 		// 空串是合法的：改名改回默认就是「清掉这台设备的名字」
 		response.json(await options.store.setBrandName(endpoint, sanitizeBrand(String(body.brandName))));
+	});
+
+	/**
+	 * 勾 / 取消勾「默认推送」。
+	 *
+	 * 这是**每台设备**的偏好（存订阅上），广播类通知只看它：注册了不等于要被打扰，
+	 * 手机上那台只用来排查的浏览器就可以关着，测试推送照样能推。
+	 */
+	app.post("/api/push/enabled", async (request, response) => {
+		const body = request.body as { endpoint?: unknown; enabled?: unknown } | undefined;
+		const endpoint = typeof body?.endpoint === "string" ? body.endpoint : "";
+		if (endpoint === "" || typeof body?.enabled !== "boolean") {
+			response.status(400).json({ error: { code: "push.bad_request", message: "缺少 endpoint 或 enabled" } });
+			return;
+		}
+		response.json(await options.store.setEnabled(endpoint, body.enabled));
 	});
 
 	app.post("/api/push/test", async (request, response) => {

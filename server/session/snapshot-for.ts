@@ -17,14 +17,17 @@ type SnapshotForDeps = {
 	canvasOf?: (conversationId: string | null) => CanvasDoc | null;
 	/** 取「这一轮在干画布上的哪个节点」（节点据此显示实时进度） */
 	canvasRunningNodeOf?: (conversationId: string | null) => string | null;
+	/** 画布撤回 / 前进还剩几步（按钮置灰） */
+	canvasHistoryOf?: (conversationId: string | null) => { undo: number; redo: number };
 };
 
 export function createSnapshotFor(deps: SnapshotForDeps): (clientId: string | undefined) => Snapshot {
-	const { state, clientView, now, canvasOf, canvasRunningNodeOf } = deps;
+	const { state, clientView, now, canvasOf, canvasRunningNodeOf, canvasHistoryOf } = deps;
 	return (clientId) =>
 		buildSnapshot(state, undefined, clientView.activeFor(clientId, state.activeId), {
 			includeProjects: clientView.needsProjects(clientId, state.piProjectsVersion, now()),
 			...(canvasOf ? { canvasOf } : {}),
 			...(canvasRunningNodeOf ? { canvasRunningNodeOf } : {}),
+			...(canvasHistoryOf ? { canvasHistoryOf } : {}),
 		});
 }

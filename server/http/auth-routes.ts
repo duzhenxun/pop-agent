@@ -15,7 +15,7 @@
  * `/setup` 只管“第一个密码”，已经有密码时 409；而用户要的是“本机随时能改”。
  * 密码落盘在 `<dataDir>/password`（`~/.pop-agent/password`），改完立即生效、不用重启。
  */
-import express, { type Express, type Request } from "express";
+import express, { type Express, type Request, type Response } from "express";
 import { BRAND_NAME } from "../brand.js";
 import { isLoopbackHostHeader, isSameOrigin } from "../util/origin.js";
 import {
@@ -29,6 +29,8 @@ import {
 import { renderLoginPage, renderSetupPage } from "./login-page.js";
 import { DEFAULT_LOGIN_GUARD, describeLockout, type LoginGuard } from "./login-guard.js";
 import type { LoginActivity } from "./login-activity.js";
+import { formatSecret } from "./totp.js";
+import type { TotpStore } from "./totp-store.js";
 
 /** 密码长度上下限：设密码时挡一下手滑（登录只比对，不做长度限制） */
 const MIN_PASSWORD_CHARS = 4;
@@ -107,12 +109,20 @@ export function registerAuthRoutes(
 		guard?: LoginGuard;
 		/** 登录活动（设置 → 远程 里那一列）：不传就不记 */
 		activity?: LoginActivity;
+		/** 身份验证器（TOTP）：不传 = 这个版本没有二次验证 */
+		totp?: TotpStore;
+		/** 验证器 App 里显示的发证方 / 账号名（otpauth:// 的两个参数） */
+		issuer?: string;
+		account?: string;
 		brandName?: string;
 	},
 ): void {
 	const brandName = options.brandName ?? BRAND_NAME;
 	const guard = options.guard;
 	const activity = options.activity;
+	const totp = options.totp;
+	/** 登录页要不要渲染那一格六位码 */
+	const totpOn = () => totp?.status().enabled === true;
 	/** 「改密码 / 设密码」自己的计数（与登录锁无关，见文件头的说明） */
 	const attempts = new Map<string, Attempt>();
 
@@ -146,7 +156,7 @@ export function registerAuthRoutes(
 		response.setHeader("Content-Type", "text/html; charset=utf-8");
 		response.setHeader("Cache-Control", "no-store");
 		if (password) {
-			response.status(200).end(renderLoginPage({ brandName }));
+			response.status(200).end(renderLoginPage({ brandName, totp: totpOn() }));
 			return;
 		}
 		const host = request.headers.host;
@@ -252,6 +262,43 @@ export function registerAuthRoutes(
 				response.setHeader("Content-Type", "application/json; charset=utf-8");
 				response.status(lockout ? 429 : 401).end(JSON.stringify({ ok: false, error }));
 				return;
+			}
+			/**
+			 * 第二把钥匙：密码对了以后还要过验证码（开了才要）。
+			 * 验证码错**照样计入登录锁** —— 否则"密码已知 + 暴力猜 6 位"就有 100 万次机会了。
+			 */
+			if (totpOn()) {
+				const codeRaw = (request.body as { code?: unknown } | undefined)?.code;
+				const code = typeof codeRaw === "string" ? codeRaw : "";
+				if (code.trim() === "" || totp?.verify(code) !== true) {
+					const after = guard?.noteFailure(address);
+					const lockout = after?.locked === true;
+					const error = lockout
+						? describeLockout(after)
+						: after && after.remainingAttempts > 0
+							? `验证码不正确（还可以试 ${after.remainingAttempts} 次）`
+							: "验证码不正确";
+					if (lockout) response.setHeader("Retry-After", String(after.retryAfterSeconds));
+					if (lockout && after) {
+						activity?.record({
+							address,
+							kind: "locked",
+							attempts: after.failures,
+							lockMinutes: guard?.policy().lockMinutes ?? DEFAULT_LOGIN_GUARD.lockMinutes,
+						});
+					} else {
+						activity?.record({ address, kind: "failure", attempts: after?.failures ?? 1 });
+					}
+					response.setHeader("Cache-Control", "no-store");
+					if (html) {
+						response.setHeader("Content-Type", "text/html; charset=utf-8");
+						response.status(lockout ? 429 : 401).end(renderLoginPage({ brandName, error, totp: true }));
+						return;
+					}
+					response.setHeader("Content-Type", "application/json; charset=utf-8");
+					response.status(lockout ? 429 : 401).end(JSON.stringify({ ok: false, error }));
+					return;
+				}
 			}
 			guard?.clear(address);
 			// 登录成功也记一笔：以后看到「凌晨 3 点陌生 IP 登录成功」才知道要改密码
@@ -367,8 +414,83 @@ export function registerAuthRoutes(
 				set: Boolean(options.getPassword()),
 				maxFailures: policy.maxFailures,
 				lockMinutes: policy.lockMinutes,
+				// 二次验证开着没有：设置 → 远程 那一页拿它决定显示「绑定」还是「已开启」
+				totp: totp?.status().enabled === true,
 			}),
 		);
+	});
+
+	/**
+	 * 身份验证器（二次验证）：「设置 → 远程」里密码下面那一块。
+	 *
+	 * 三条端点**都只认本机**，和改密码同一条规矩 —— 验证器是用来防"密码被别人知道了"的，
+	 * 如果远程也能绑定 / 关闭，那就等于给了对方一个绕过验证的按钮。
+	 *
+	 *   GET  /api/auth/totp          状态（开没开）
+	 *   POST /api/auth/totp/setup    生成待绑定的密钥 → `{ secret, secretFormatted, otpauthUrl }`
+	 *   POST /api/auth/totp/enable   用一次验证码确认绑定 `{ code }`
+	 *   POST /api/auth/totp/disable  关掉（本机不需要再验码：能坐在键盘前就说明是主人）
+	 */
+	const totpJson = (response: Response, status: number, body: unknown) => {
+		response.setHeader("Content-Type", "application/json; charset=utf-8");
+		response.setHeader("Cache-Control", "no-store");
+		response.status(status).end(JSON.stringify(body));
+	};
+	const issuer = options.issuer ?? brandName;
+	const account = options.account ?? "pop-agent";
+
+	app.get("/api/auth/totp", (request, response) => {
+		if (!isLocalRequest(request)) {
+			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
+			return;
+		}
+		totpJson(response, 200, { ok: true, ...(totp?.status() ?? { enabled: false, pending: false }) });
+	});
+
+	app.post("/api/auth/totp/setup", (request, response) => {
+		if (!isLocalRequest(request)) {
+			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
+			return;
+		}
+		if (!totp) {
+			totpJson(response, 501, { ok: false, error: "这个版本没有二次验证" });
+			return;
+		}
+		const started = totp.beginSetup({ issuer, account });
+		totpJson(response, 200, {
+			ok: true,
+			secret: started.secret,
+			secretFormatted: formatSecret(started.secret),
+			otpauthUrl: started.otpauthUrl,
+		});
+	});
+
+	app.post("/api/auth/totp/enable", express.json({ limit: "2kb" }), (request, response) => {
+		if (!isLocalRequest(request)) {
+			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
+			return;
+		}
+		if (!totp) {
+			totpJson(response, 501, { ok: false, error: "这个版本没有二次验证" });
+			return;
+		}
+		const codeRaw = (request.body as { code?: unknown } | undefined)?.code;
+		const code = typeof codeRaw === "string" ? codeRaw : "";
+		if (!totp.enable(code)) {
+			// 校验失败**不丢**待绑定的密钥：用户可能只是输错了一位，二维码还在
+			totpJson(response, 400, { ok: false, error: "验证码不对：确认验证器里的 6 位数字（注意还有几秒就换码）" });
+			return;
+		}
+		totpJson(response, 200, { ok: true, enabled: true });
+	});
+
+	app.post("/api/auth/totp/disable", (request, response) => {
+		if (!isLocalRequest(request)) {
+			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上关闭" });
+			return;
+		}
+		totp?.disable();
+		totpJson(response, 200, { ok: true, enabled: false });
 	});
 
 	/**

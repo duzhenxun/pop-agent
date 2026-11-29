@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PopAgent · 产品分享</title>
+<style>
+  :root{
+    --bg:#070C16;--bg2:#0B1220;--panel:#0F1728;
+    --line:rgba(148,163,184,.16);--line2:rgba(96,165,250,.30);
+    --text:#E9EFFA;--muted:#9AAABF;--dim:#6B7E96;
+    --blue:#60A5FA;--blue2:#3B82F6;--amber:#FBBF24;--green:#34D399;--violet:#A78BFA;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:var(--bg2);color:var(--text);
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,sans-serif;
+    -webkit-font-smoothing:antialiased;overflow:hidden;
+  }
+  /* 背景画在最底层、铺满整个视口：窗口不是 16:9 时左右两边的空白也同一套背景，没有接缝 */
+  .backdrop{
+    position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:
+      radial-gradient(1100px 620px at 10% -12%, rgba(59,130,246,.16), transparent 70%),
+      radial-gradient(900px 560px at 106% 6%, rgba(167,139,250,.12), transparent 70%),
+      radial-gradient(1000px 700px at 50% 116%, rgba(52,211,153,.07), transparent 70%),
+      var(--bg2);
+  }
+  .backdrop::before{
+    content:"";position:absolute;inset:0;
+    background-image:radial-gradient(rgba(148,163,184,.15) 1px, transparent 1px);
+    background-size:34px 34px;opacity:.45;
+    mask-image:radial-gradient(120% 90% at 50% 45%, #000 20%, transparent 82%);
+  }
+  .stage{position:fixed;inset:0;overflow:hidden;z-index:1}
+  /* 幻灯片本身透明，背景统一由底层 .backdrop 铺满视口 */
+  .deck{
+    /* overflow 必须可见：否则装饰光斑会在 1600px 边界被切出一条竖直色带 */
+    width:1600px;height:900px;position:absolute;left:50%;top:50%;overflow:visible;
+    transform:translate(-50%,-50%) scale(var(--s,1));transform-origin:center center;
+    background:transparent;
+  }
+  .slide{
+    position:absolute;inset:0;padding:64px 84px 78px;
+    display:flex;flex-direction:column;
+    opacity:0;visibility:hidden;transform:translateY(10px);
+    transition:opacity .32s ease, transform .32s ease, visibility .32s;
+  }
+  .slide.active{opacity:1;visibility:visible;transform:none}
+  /* 内容统一从顶部起排：各页标题落在同一水平线上，底部的余白交给留白本身 */
+  .slide.vcenter{justify-content:flex-start}
+
+  .kicker{display:flex;align-items:center;gap:12px;font-size:18px;letter-spacing:.16em;color:var(--blue);font-weight:600}
+  .kicker .num{font-family:ui-monospace,Menlo,monospace;color:var(--dim);letter-spacing:0;font-size:16px}
+  .kicker .bar{width:48px;height:2px;background:linear-gradient(90deg,var(--blue),transparent);border-radius:2px}
+  h2{font-size:58px;line-height:1.14;letter-spacing:-.02em;font-weight:800;margin-top:16px}
+  h2 em{font-style:normal;color:var(--blue)}
+  .lead{margin-top:16px;font-size:26px;color:var(--muted);line-height:1.5;max-width:1200px}
+  .lead b{color:#DCE8F8;font-weight:600}
+
+  .footer{
+    position:absolute;left:84px;right:84px;bottom:28px;
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:15px;color:var(--dim);
+  }
+  .footer .t{font-family:ui-monospace,Menlo,monospace;color:#5C7089}
+
+  /* 卡片 */
+  .grid{display:grid;gap:18px}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .card{
+    background:linear-gradient(180deg,rgba(19,30,51,.92),rgba(15,23,40,.9));
+    border:1px solid var(--line);border-radius:16px;padding:26px;position:relative;overflow:hidden;
+  }
+  .card::after{content:"";position:absolute;left:0;top:0;height:2px;width:100%;
+    background:linear-gradient(90deg,rgba(96,165,250,.5),transparent 62%)}
+  .card .idx{font-family:ui-monospace,Menlo,monospace;font-size:14px;color:var(--blue);letter-spacing:.1em}
+  .card h3{font-size:28px;font-weight:750;margin-top:10px;letter-spacing:-.01em}
+  .card p{font-size:19px;line-height:1.6;color:var(--muted);margin-top:10px}
+  .card p.want{color:#8FA9C6;margin-top:12px}
+  .card.warn::after{background:linear-gradient(90deg,rgba(251,191,36,.65),transparent 62%)}
+  .card.warn .idx{color:var(--amber)}
+
+  /* 结论条 */
+  .concl{
+    display:flex;align-items:center;gap:18px;
+    border:1px solid var(--line2);border-radius:14px;
+    background:linear-gradient(90deg,rgba(59,130,246,.14),rgba(59,130,246,.03));
+    padding:22px 28px;font-size:24px;line-height:1.45;
+  }
+  .concl .lbl{flex:none;font-size:15px;letter-spacing:.16em;color:var(--blue);font-weight:700}
+  .concl b{color:#fff}
+
+  /* 封面 */
+  .cover{padding:0;flex-direction:row;align-items:center}
+  /* 文案整体略偏左上，避免视觉重心下沉 */
+  .cover-left{width:770px;padding-left:72px;padding-bottom:186px;
+    display:flex;flex-direction:column;justify-content:center;height:100%}
+  .badge-row{display:flex;gap:10px;margin-bottom:28px}
+  .badge{font-size:16px;padding:7px 14px;border-radius:999px;border:1px solid var(--line2);color:#BFD7FA;background:rgba(59,130,246,.1)}
+  .cover h1{font-size:112px;letter-spacing:-.045em;font-weight:800;line-height:1;
+    background:linear-gradient(180deg,#FFFFFF,#9EC5FF 78%,#60A5FA);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .cover .sub-en{margin-top:14px;font-size:19px;color:var(--dim);letter-spacing:.34em}
+  .cover .lead{font-size:42px;color:var(--text);font-weight:700;margin-top:36px;line-height:1.34;letter-spacing:-.02em;max-width:660px}
+  .cover .lead em{font-style:normal;color:var(--blue)}
+  .cover-meta{margin-top:54px;display:flex;align-items:center;gap:14px;font-size:18px;color:var(--dim)}
+  .cover-meta .dot{width:4px;height:4px;border-radius:50%;background:var(--dim)}
+  .cover-meta code{font-family:ui-monospace,Menlo,monospace;color:#9DB4D0}
+  .cover-visual{position:relative;flex:1;height:100%;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;padding:0 52px 186px 0}
+  .cover-visual .glow{position:absolute;width:600px;height:600px;border-radius:50%;filter:blur(90px);background:rgba(59,130,246,.26);right:-130px}
+  /* 16:9 以外的窗口也不能被裁：做成完整圆角卡片，四周留出安全边距 */
+  .shot-frame{position:relative;border-radius:16px;overflow:hidden;
+    width:100%;max-width:788px;aspect-ratio:1800/968;
+    border:1px solid rgba(96,165,250,.32);
+    box-shadow:0 40px 90px -32px rgba(0,0,0,.9), 0 0 0 6px rgba(96,165,250,.05)}
+  .shot-frame img{width:100%;height:100%;object-fit:cover;object-position:center}
+  .shot-frame::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,rgba(7,12,22,.88),rgba(7,12,22,.2) 44%,transparent 72%)}
+  .float-tag{margin-top:16px;display:flex;align-items:center;gap:9px;font-size:16px;color:#8FA9C6}
+  .float-tag .dot{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+
+  /* 能力列表 */
+  .cap-row{display:flex;gap:16px;padding:16px 0;border-bottom:1px dashed rgba(148,163,184,.14)}
+  .cap-row:last-child{border-bottom:none}
+  .cap-row .no{
+    flex:none;width:34px;height:34px;border-radius:9px;display:grid;place-items:center;
+    background:rgba(96,165,250,.14);border:1px solid rgba(96,165,250,.28);
+    font-family:ui-monospace,Menlo,monospace;font-size:15px;color:#9EC5FF;margin-top:2px;
+  }
+  .cap-row h3{font-size:26px;font-weight:750;letter-spacing:-.01em}
+  .cap-row p{font-size:18px;color:var(--muted);margin-top:6px;line-height:1.5}
+  .chip-row{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
+  .chip{font-size:16px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(19,30,51,.7);color:#B4C6DC}
+
+  .shot{border-radius:14px;overflow:hidden;border:1px solid var(--line2);position:relative;background:#0B1220;
+    box-shadow:0 26px 60px -28px rgba(0,0,0,.85)}
+  .shot img{display:block;width:100%;height:100%;object-fit:cover}
+  .shot .cap-txt{position:absolute;left:0;right:0;bottom:0;padding:12px 16px;font-size:15px;color:#C7D8EF;
+    background:linear-gradient(0deg,rgba(7,12,22,.92),transparent)}
+
+  /* 架构 */
+  .layers{display:flex;flex-direction:column;gap:14px;margin-top:26px}
+  .layer{display:grid;grid-template-columns:190px 1fr;gap:26px;align-items:center;
+    border:1px solid var(--line);border-radius:14px;padding:22px 26px;
+    background:linear-gradient(90deg,rgba(59,130,246,.10),rgba(15,23,40,.7) 46%)}
+  .layer .name{font-size:22px;font-weight:750}
+  .layer .name small{display:block;font-size:13px;color:var(--dim);font-weight:500;margin-top:6px;letter-spacing:.1em}
+  .layer .desc{font-size:19px;color:var(--muted);line-height:1.55}
+  .layer .desc b{color:var(--text);font-weight:600}
+  .layer.l2{background:linear-gradient(90deg,rgba(167,139,250,.10),rgba(15,23,40,.7) 46%)}
+  .layer.l3{background:linear-gradient(90deg,rgba(52,211,153,.10),rgba(15,23,40,.7) 46%)}
+
+  /* Demo */
+  .demo-list{display:flex;flex-direction:column;gap:14px;margin-top:28px}
+  .demo-item{display:grid;grid-template-columns:48px 1fr 270px;gap:20px;align-items:center;
+    border:1px solid var(--line);border-radius:14px;padding:20px 24px;background:rgba(19,30,51,.62)}
+  .demo-item .no{font-family:ui-monospace,Menlo,monospace;font-size:24px;color:var(--blue);opacity:.85}
+  .demo-item h3{font-size:25px;font-weight:750}
+  .demo-item p{font-size:18px;color:var(--muted);margin-top:6px;line-height:1.45}
+  .demo-item .watch{font-size:16px;color:#8FA9C6;text-align:right;line-height:1.45}
+  .demo-item.star{border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.06)}
+  .demo-item.star .no{color:var(--amber)}
+  .demo-item.star .watch{color:#FCD9A0}
+
+  /* 价值 */
+  .value-col h3{font-size:22px;font-weight:750;display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .value-col h3 .tag{font-size:13px;padding:4px 10px;border-radius:999px;background:rgba(96,165,250,.16);color:#9EC5FF;font-weight:600;letter-spacing:.05em}
+  .value-row{display:flex;gap:12px;padding:13px 0;border-bottom:1px dashed rgba(148,163,184,.14);font-size:19px;line-height:1.5}
+  .value-row:last-child{border-bottom:none}
+  .value-row .p{flex:1;color:var(--muted)}
+  .value-row .arrow{color:#4E678A;flex:none}
+  .value-row .r{flex:1.1;color:var(--text)}
+  .value-row .r b{color:var(--blue);font-weight:600}
+
+  /* 路线 */
+  .road{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:28px}
+  .road .col{border:1px solid var(--line);border-radius:16px;padding:26px;background:linear-gradient(180deg,rgba(19,30,51,.85),rgba(15,23,40,.7))}
+  .road .when{font-size:14px;letter-spacing:.16em;color:var(--dim);font-family:ui-monospace,Menlo,monospace}
+  .road h3{font-size:27px;margin-top:10px;font-weight:750}
+  .road ul{margin-top:16px;display:flex;flex-direction:column;gap:11px}
+  .road li{list-style:none;font-size:18px;color:var(--muted);line-height:1.5;padding-left:18px;position:relative}
+  .road li::before{content:"";position:absolute;left:0;top:8px;width:7px;height:7px;border-radius:2px;background:rgba(96,165,250,.5)}
+  .road li b{color:#DCE8F8;font-weight:600}
+  .road .col.now{border-color:rgba(96,165,250,.45);box-shadow:0 20px 60px -40px rgba(96,165,250,.9)}
+  .road .col.now .when{color:var(--blue)}
+  .road .col.now li::before{background:var(--blue)}
+
+  /* 收尾：和其余页面同样顶部起排，标题基线保持统一 */
+  .end{justify-content:flex-start}
+  .end h2{font-size:64px;line-height:1.24;max-width:1200px;margin-top:26px;padding-top:4px}
+  .end .links{display:flex;gap:14px;margin-top:44px;flex-wrap:wrap}
+  .end .links a{color:#CFE1F8;text-decoration:none;font-size:18px;padding:13px 20px;border-radius:12px;
+    border:1px solid var(--line2);background:rgba(59,130,246,.08);font-family:ui-monospace,Menlo,monospace}
+  .end .thanks{margin-top:38px;font-size:22px;color:var(--muted)}
+
+  .hud{position:fixed;left:0;right:0;bottom:0;height:3px;background:rgba(148,163,184,.12);z-index:30}
+  .hud .fill{height:100%;width:0;background:linear-gradient(90deg,var(--blue2),var(--blue));transition:width .3s ease}
+  .hint{position:fixed;right:16px;top:12px;font-size:12px;color:#465873;z-index:30;font-family:ui-monospace,Menlo,monospace}
+
+  @media print{
+    @page{size:1600px 900px;margin:0}
+    body{overflow:visible;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .stage{position:static;display:block}
+    /* 打印时每页固定 1600x900，光斑要重新裁在页内，避免串到下一页 */
+    .deck{position:relative;left:auto;top:auto;transform:none;width:1600px;height:auto;overflow:hidden}
+    .deck::before{display:none}
+    /* 打印时渐变文字会翻成色块，改成纯色；大光斑也去掉 */
+    .cover h1{background:none;color:#F2F7FF;-webkit-text-fill-color:#F2F7FF}
+    .cover-visual .glow,.cover-visual .float-tag{display:none}
+    .slide{position:relative;opacity:1;visibility:visible;transform:none;page-break-after:always;width:1600px;height:900px}
+    .hud,.hint{display:none!important}
+  }
+</style>
+</head>
+<body>
+<div class="backdrop"></div>
+<div class="stage">
+<div class="deck" id="deck">
+
+<!-- 1 · 封面 -->
+<section class="slide cover active" data-sec="开场" data-time="0:30">
+  <div class="cover-left">
+    <div class="badge-row">
+      <span class="badge">开源 · MIT</span>
+      <span class="badge">本地优先</span>
+      <span class="badge">多引擎</span>
+    </div>
+    <h1>PopAgent</h1>
+    <div class="sub-en">MULTI-AGENT WORKBENCH</div>
+    <p class="lead">给本地 AI Agent<br/>配一个<em>增强操作台</em></p>
+    <div class="cover-meta">
+      <span>杜振训</span><span class="dot"></span>
+      <code>github.com/duzhenxun/pop-agent</code>
+    </div>
+  </div>
+  <div class="cover-visual">
+    <div class="glow"></div>
+    <div class="shot-frame"><img src="{{chat}}" alt="PopAgent 工作台界面" /></div>
+    <div class="float-tag"><span class="dot"></span>同一份会话：中间对话，右边画布，上面「想想」</div>
+  </div>
+</section>
+
+<!-- 2 · 立项背景 -->
+<section class="slide vcenter" data-sec="立项背景" data-time="2:30">
+  <div class="kicker"><span class="num">01</span><span class="bar"></span>BACKGROUND</div>
+  <h2>真实卡点，<em>把我逼着动手</em></h2>
+  <p class="lead">不是模型不够强，是<b>它在干活，我不在它旁边</b>。</p>
+  <div class="grid g4" style="margin-top:34px">
+    <div class="card warn">
+      <div class="idx">01</div>
+      <h3>任务失联</h3>
+      <p>跑完、卡住、报错，人离开工位就不知道。</p>
+      <p class="want">要：手机收到推送，点开接着处理。</p>
+    </div>
+    <div class="card warn">
+      <div class="idx">02</div>
+      <h3>重复打字</h3>
+      <p>「继续」「OK」「提交 MR」每天手打几十遍。</p>
+      <p class="want">要：模板和快捷指令，一键调用。</p>
+    </div>
+    <div class="card warn">
+      <div class="idx">03</div>
+      <h3>不知下一步</h3>
+      <p>每次都要先想「接下来让它干什么」。</p>
+      <p class="want">要：AI 给几条可选，点一下执行。</p>
+    </div>
+    <div class="card warn">
+      <div class="idx">04</div>
+      <h3>多步改不动</h3>
+      <p>步骤写成一段文字，顺序难调、无法深挖。</p>
+      <p class="want">要：一张能拖能改的图。</p>
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:32px">
+    <span style="font-size:19px;color:var(--muted)">这几个 Agent 我平时都在用：</span>
+    <span class="chip" style="font-size:15px;padding:6px 12px">Pi</span>
+    <span class="chip" style="font-size:15px;padding:6px 12px">Codex</span>
+    <span class="chip" style="font-size:15px;padding:6px 12px">Claude Code</span>
+    <span class="chip" style="font-size:15px;padding:6px 12px">DeepSeek Harness</span>
+    <span class="chip" style="font-size:15px;padding:6px 12px">opencode</span>
+    <span style="font-size:18px;color:var(--dim)">执行都很强，缺的是「用起来那一层」</span>
+  </div>
+  <div class="concl" style="margin-top:22px">
+    <span class="lbl">所 以</span>
+    <span>不改引擎，做一层<b>可视化增强操作台</b>——补齐原生引擎缺的交互、编排与多端。</span>
+  </div>
+  <div class="footer"><span>立项背景</span><span class="t">≈ 2:30</span></div>
+</section>
+
+<!-- 3 · 核心思路 & 四大能力 -->
+<section class="slide" data-sec="核心思路 & 产品能力" data-time="3:30">
+  <div class="kicker"><span class="num">02</span><span class="bar"></span>WHAT IT DOES</div>
+  <h2>引擎不动，只补<em>配套能力</em></h2>
+  <p class="lead">保留各引擎原生的全部能力，只在<b>怎么问、谁跟进、怎么编排</b>这三层做增强。</p>
+  <div style="display:grid;grid-template-columns:1.06fr 1fr;gap:44px;margin-top:26px;align-items:center">
+    <div>
+      <div class="cap-row">
+        <div class="no">01</div>
+        <div><h3>想想</h3><p>一轮隐藏推理给出 1–5 条「下一句说什么」，点即发，可换一批。</p></div>
+      </div>
+      <div class="cap-row">
+        <div class="no">02</div>
+        <div><h3>模板 + 快捷指令</h3><p>12 个内置模板点一下填充；快捷指令点即发送，Shift 只填空。</p></div>
+      </div>
+      <div class="cap-row">
+        <div class="no">03</div>
+        <div><h3>推送 + 远程访问</h3><p>每轮结束推到手机（Web Push），点通知直接接续同一会话。</p></div>
+      </div>
+      <div class="cap-row">
+        <div class="no">04</div>
+        <div><h3>计划画布</h3><p>任务画成节点 + 依赖边，拖拽调序，选中单点深挖成子计划。</p></div>
+      </div>
+      <div class="chip-row">
+        <span class="chip">进阶：实时语音</span>
+        <span class="chip">定时任务</span>
+        <span class="chip">电脑控制</span>
+        <span class="chip">同一进程 · 同一份会话</span>
+      </div>
+    </div>
+    <div>
+      <div class="shot">
+        <img src="{{canvas}}" alt="计划画布" style="height:auto" />
+      </div>
+      <div style="margin-top:14px;font-size:16px;color:#8FA9C6;line-height:1.5">
+        一句话规划，右边长出 7 个节点 / 7 条依赖，跑完的自动变「已完成」
+      </div>
+    </div>
+  </div>
+  <div class="footer"><span>核心思路 &amp; 产品能力</span><span class="t">≈ 3:30</span></div>
+</section>
+
+<!-- 4 · 架构 -->
+<section class="slide vcenter" data-sec="落地实现路径" data-time="2:30">
+  <div class="kicker"><span class="num">03</span><span class="bar"></span>ARCHITECTURE</div>
+  <h2>三层解耦，<em>换掉一层不影响另外两层</em></h2>
+  <div class="layers">
+    <div class="layer">
+      <div class="name">引擎适配层<small>ENGINE ADAPTER</small></div>
+      <div class="desc">统一适配器对接 <b>Pi / Codex / Claude Code / DeepSeek Harness / opencode</b>，完全保留原生工具与扩展逻辑，<b>不改引擎本身</b>。</div>
+    </div>
+    <div class="layer l2">
+      <div class="name">Web 工作台<small>WORKBENCH</small></div>
+      <div class="desc">对话、想想、模板库、计划画布、语音、推送与远程管理。<b>桌面端和手机端是同一份前端</b>。</div>
+    </div>
+    <div class="layer l3">
+      <div class="name">本地 Helper<small>PROCESS ISOLATED</small></div>
+      <div class="desc">独立进程承载<b>高权限的电脑控制</b>，需要系统授权，<b>进程隔离</b>规避安全风险。</div>
+    </div>
+  </div>
+  <div class="grid g3" style="margin-top:26px">
+    <div class="card" style="padding:20px 22px">
+      <div class="idx">PRINCIPLE 01</div>
+      <h3 style="font-size:22px;margin-top:8px">本地优先</h3>
+      <p style="font-size:17px">会话是引擎自己的 JSONL，<b style="color:#DCE8F8">不出本机</b>，没有数据库。</p>
+    </div>
+    <div class="card" style="padding:20px 22px">
+      <div class="idx">PRINCIPLE 02</div>
+      <h3 style="font-size:22px;margin-top:8px">安全可控</h3>
+      <p style="font-size:17px">默认只听 <b style="color:#DCE8F8">127.0.0.1</b>，远程密码必须在本机设。</p>
+    </div>
+    <div class="card" style="padding:20px 22px">
+      <div class="idx">PRINCIPLE 03</div>
+      <h3 style="font-size:22px;margin-top:8px">不假装能力</h3>
+      <p style="font-size:17px">引擎没有的能力，<b style="color:#DCE8F8">界面里不出现</b>（能力矩阵）。</p>
+    </div>
+  </div>
+  <div class="footer"><span>落地实现路径 · MIT 开源</span><span class="t">≈ 2:30</span></div>
+</section>
+
+<!-- 5 · Demo -->
+<section class="slide vcenter" data-sec="产品演示" data-time="7:30">
+  <div class="kicker"><span class="num">04</span><span class="bar"></span>LIVE DEMO</div>
+  <h2>现场演示：<em>四个点击</em></h2>
+  <p class="lead">我操作，不念稿。请看一件事：<b>原来要打字的地方，现在变成了什么</b>。</p>
+  <div class="demo-list">
+    <div class="demo-item">
+      <div class="no">01</div>
+      <div><h3>想想 · 换一批</h3><p>跑一轮 → 看它给几条下一步 → 点一条直接发 → 再换一批</p></div>
+      <div class="watch">给的是「可执行的一句话」</div>
+    </div>
+    <div class="demo-item">
+      <div class="no">02</div>
+      <div><h3>模板 + 快捷指令</h3><p>点模板填进输入框（不发）· 点快捷指令直接发 · Shift 只填空</p></div>
+      <div class="watch">「填」和「发」是两种语义</div>
+    </div>
+    <div class="demo-item star">
+      <div class="no">03</div>
+      <div><h3>计划画布（重头戏）</h3><p>生成节点 → 拖拽调序 → 选中一步深挖成子计划 → 标记已完成</p></div>
+      <div class="watch">图是能干活的，不是示意图</div>
+    </div>
+    <div class="demo-item">
+      <div class="no">04</div>
+      <div><h3>推送 / 远程 / 语音 / 电脑控制</h3><p>快速过一遍配置面板与真机推送效果</p></div>
+      <div class="watch">四个能力共享同一份会话</div>
+    </div>
+  </div>
+  <div class="footer"><span>产品演示</span><span class="t">≈ 7:30</span></div>
+</section>
+
+<!-- 6 · 价值 -->
+<section class="slide vcenter" data-sec="商业&业务价值" data-time="2:30">
+  <div class="kicker"><span class="num">05</span><span class="bar"></span>VALUE</div>
+  <h2>价值：<em>省时间</em>，也省脑力</h2>
+  <p class="lead">四个痛点对应的四笔账，都落在「重度 Agent 使用者」每天重复发生的事上。</p>
+  <div style="margin-top:34px">
+    <div class="value-row"><span class="p">任务失联：跑完 / 卡住 / 报错，全靠回来翻窗口</span><span class="arrow">→</span><span class="r">推送直达手机，<b>等待时间变成并行时间</b></span></div>
+    <div class="value-row"><span class="p">提示词每天手敲几十遍</span><span class="arrow">→</span><span class="r">一次沉淀，<b>长期复用</b></span></div>
+    <div class="value-row"><span class="p">不知道下一步，就得停下来想</span><span class="arrow">→</span><span class="r">想想给方案，<b>决策成本降到一次点击</b></span></div>
+    <div class="value-row"><span class="p">复杂任务难编排、难深挖</span><span class="arrow">→</span><span class="r">画布梳理，<b>按需修改、分步深挖</b></span></div>
+  </div>
+  <div style="display:flex;gap:16px;margin-top:30px">
+    <div class="card" style="flex:1;padding:20px 24px">
+      <p style="margin:0;font-size:19px"><b style="color:#E9EFFA">再叠加定时、语音与电脑控制</b>：通勤路上能推进、手上忙时能说话、离开电脑它也能自己动手。</p>
+    </div>
+    <div class="card" style="flex:1;padding:20px 24px">
+      <p style="margin:0;font-size:19px"><b style="color:#E9EFFA">这些加在一起</b>：把 Agent 从「会用」变成「顺手」，这是原生引擎给不了的。</p>
+    </div>
+  </div>
+  <div class="concl" style="margin-top:26px">
+    <span class="lbl">商业路径</span>
+    <span>开源 · 基础版永久免费 → 定制适配 / 技术支持 → 垂直场景<b>自动化方案</b></span>
+  </div>
+  <div class="footer"><span>商业 &amp; 业务价值</span><span class="t">≈ 2:30</span></div>
+</section>
+
+<!-- 7 · 路线 -->
+<section class="slide vcenter" data-sec="后续迭代计划" data-time="1:30">
+  <div class="kicker"><span class="num">06</span><span class="bar"></span>ROADMAP</div>
+  <h2>往后三步：<em>补平台 · 补质量 · 补生态</em></h2>
+  <div class="road">
+    <div class="col now">
+      <div class="when">SHORT TERM</div>
+      <h3>补平台</h3>
+      <ul>
+        <li>完成 <b>Windows UIA 控件树</b>适配，精准电脑控制上 Windows</li>
+        <li>五个引擎的能力矩阵同版本同步更新</li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="when">MID TERM</div>
+      <h3>补质量</h3>
+      <ul>
+        <li>优化「想想」推荐质量，更贴上下文</li>
+        <li>扩充模板库，支持团队模板导入导出</li>
+        <li>优化画布：<b>更大的任务图</b>也流畅，拖拽与子计划层级更顺</li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="when">LONG TERM</div>
+      <h3>补生态</h3>
+      <ul>
+        <li>开放<b>插件生态</b></li>
+        <li>探索多人协作看板</li>
+      </ul>
+    </div>
+  </div>
+  <div class="concl" style="margin-top:32px">
+    <span class="lbl">判断标准</span>
+    <span>新功能必须让<b>「人在不在电脑旁边」这件事变得不重要</b>，否则不做。</span>
+  </div>
+  <div class="footer"><span>后续迭代计划</span><span class="t">≈ 1:30</span></div>
+</section>
+
+<!-- 8 · 收尾 -->
+<section class="slide end" data-sec="收尾" data-time="0:30">
+  <div style="display:grid;grid-template-columns:1.35fr .65fr;gap:56px;align-items:start;width:100%">
+    <div>
+      <div class="kicker"><span class="num">07</span><span class="bar"></span>SUMMARY</div>
+      <h2>不造新的 Agent 引擎，<br/>给它们<em>补齐配套能力</em>。</h2>
+      <p class="lead" style="font-size:28px;margin-top:30px">让 Agent 不光能执行指令，还好用、好规划、好调整。</p>
+      <div class="links">
+        <a href="https://github.com/duzhenxun/pop-agent">github.com/duzhenxun/pop-agent</a>
+        <a href="https://pop.xs25.cn/zh">pop.xs25.cn</a>
+        <a href="https://www.npmjs.com/package/pop-agent">npm -g install pop-agent</a>
+      </div>
+      <div class="thanks">我的分享到此结束，欢迎大家体验交流，谢谢。</div>
+    </div>
+    <div style="position:relative;margin-top:46px">
+      <div style="position:absolute;inset:-40px;background:radial-gradient(closest-side,rgba(59,130,246,.28),transparent 72%);filter:blur(30px)"></div>
+      <div style="position:relative;border:1px solid var(--line2);border-radius:18px;padding:34px 30px;background:linear-gradient(180deg,rgba(19,30,51,.9),rgba(15,23,40,.8))">
+        <div style="font-size:34px;line-height:1.45;font-weight:750;letter-spacing:-.01em">
+          引擎干活，<br/><span style="color:var(--blue)">操作台管节奏。</span>
+        </div>
+        <div style="margin-top:20px;font-size:18px;color:var(--muted);line-height:1.6">
+          五个引擎原生循环不动，<br/>交互、编排、多端交给工作台。
+        </div>
+        <div style="margin-top:24px;display:flex;gap:8px;flex-wrap:wrap">
+          <span class="chip" style="font-size:14px;padding:6px 12px">MIT 开源</span>
+          <span class="chip" style="font-size:14px;padding:6px 12px">本地优先</span>
+          <span class="chip" style="font-size:14px;padding:6px 12px">macOS / Windows</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</div>
+
+<div class="hud"><div class="fill" id="fill"></div></div>
+<div class="hint" id="hint">← → 翻页 · F 全屏</div>
+
+<script>
+(function(){
+  var slides = [].slice.call(document.querySelectorAll('.slide'));
+  var deck = document.getElementById('deck'), fill = document.getElementById('fill');
+  var hint = document.getElementById('hint');
+  var i = 0;
+  function scale(){ deck.style.setProperty('--s', Math.min(innerWidth/1600, innerHeight/900)); }
+  function render(){
+    slides.forEach(function(s,n){ s.classList.toggle('active', n===i); });
+    fill.style.width = ((i+1)/slides.length*100)+'%';
+    document.title = 'PopAgent · '+(slides[i].dataset.sec||'')+' ('+(i+1)+'/'+slides.length+')';
+  }
+  function go(n){ i = Math.max(0, Math.min(slides.length-1, n)); render(); }
+  addEventListener('resize', scale);
+  document.addEventListener('keydown', function(e){
+    var k = e.key;
+    if (k==='ArrowRight'||k==='ArrowDown'||k===' '||k==='PageDown'||k==='j'){ e.preventDefault(); go(i+1); }
+    else if (k==='ArrowLeft'||k==='ArrowUp'||k==='PageUp'||k==='k'){ e.preventDefault(); go(i-1); }
+    else if (k==='Home'){ go(0); } else if (k==='End'){ go(slides.length-1); }
+    else if (k==='f'||k==='F'){ document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+  });
+  document.addEventListener('click', function(e){
+    if (e.target.closest('a')) return;
+    var x = e.clientX/innerWidth;
+    if (x > .72) go(i+1); else if (x < .14) go(i-1);
+  });
+  var m = location.hash.match(/#(\d+)/); if (m) i = Math.max(0, Math.min(slides.length-1, parseInt(m[1],10)-1));
+  scale(); render();
+})();
+</script>
+</body>
+</html>

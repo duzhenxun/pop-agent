@@ -27,10 +27,12 @@ import {
 	canvasDeleteNodes,
 	canvasLink,
 	canvasMoveNodes,
+	canvasRedo,
 	canvasSetStatus,
 	canvasCurve,
 	canvasStartNode,
 	canvasSuggest,
+	canvasUndo,
 	canvasUnlink,
 	canvasUpdateNode,
 	interrupt,
@@ -701,6 +703,18 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 节点上的实时进度就靠这两个：正在跑什么工具、跑了多久。
 	 */
 	const runningNodeId = snapshot?.canvasRunningNodeId ?? null;
+	/**
+	 * 画布撤回 / 前进：栈在服务端（`server/session/canvas-store.ts`），快照只告诉我们还剩几步。
+	 * 按钮据此置灰；“用户手改”和“agent 重排”进的是同一个栈，所以撤回真的会把图改回去。
+	 */
+	const canUndo = (snapshot?.canvasHistory?.undo ?? 0) > 0;
+	const canRedo = (snapshot?.canvasHistory?.redo ?? 0) > 0;
+	const undoCanvas = () => {
+		if (conversationId !== null) canvasUndo(conversationId);
+	};
+	const redoCanvas = () => {
+		if (conversationId !== null) canvasRedo(conversationId);
+	};
 	const run = conversationId === null ? undefined : snapshot?.runningByConversation?.[conversationId];
 	/** 秒表：只有真有节点在跑时才每秒滴答一次（不跑的时候不制造重渲染） */
 	const [, setTick] = useState(0);
@@ -1486,6 +1500,20 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	}, [paint, zoomAt]);
 
 	/**
+	 * 这几个键只在"画布是当前操作对象"时生效：鼠标悬在画布上，或者焦点已经在画布里
+	 * （点过节点 / 点过空白）。
+	 *
+	 * 之前只认 `hoverRef`：鼠标一挪开，F、+/-、Z 全部静默失效，而底部提示里写着它们，
+	 * 按下去像坏了（用户 2026-11-27 报的）。放宽到"焦点在画布"既覆盖了键盘用户，
+	 * 又不会把 F、+/- 抢到别的面板去。
+	 */
+	const ownsKeys = () => {
+		if (hoverRef.current) return true;
+		const root = rootRef.current;
+		return root !== null && root !== undefined && root.contains(document.activeElement);
+	};
+
+	/**
 	 * 键盘缩放：`+` / `=` 放大、`-` 缩小、`0` 回到 100%，**带 ⌘/Ctrl 也归画布**。
 	 *
 	 * 为什么要连 ⌘ 一起拦：macOS 用户习惯按 ⌘+ / ⌘-，不拦的话浏览器就把**整个网页**
@@ -1495,7 +1523,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 */
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (!hoverRef.current) return;
+			if (!ownsKeys()) return;
 			const target = event.target as HTMLElement | null;
 			if (target !== null && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
 			const viewport = viewportRef.current;
@@ -1518,6 +1546,28 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	}, [zoomBy, zoomAt]);
 
 	/**
+	 * ⌘Z / ⇧⌘Z 撤回与前进。
+	 *
+	 * 之前只在按钮 title 和底部提示里写了「⌘Z 撤回」，但**根本没绑**：按下去浏览器去撤销
+	 * 别的东西，画布一动不动 —— 用户只能一格一格点那颗小按钮。这里补上，且在输入框里
+	 * 让位（改名 / 改说明时 ⌘Z 必须是文本撤销）。
+	 */
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+			if (event.key !== "z" && event.key !== "Z") return;
+			const target = event.target as HTMLElement | null;
+			if (target !== null && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.shiftKey) redoCanvas();
+			else undoCanvas();
+		};
+		window.addEventListener("keydown", onKeyDown, { capture: true });
+		return () => window.removeEventListener("keydown", onKeyDown, { capture: true } as EventListenerOptions);
+	}, [undoCanvas, redoCanvas]);
+
+	/**
 	 * 框选放大的快捷键：**按住 Z 拖框**（和 Figma 的缩放工具一个手感）。
 	 * Esc 取消按钮切的那个常开模式。⌘Z 是撤销，不能抢。
 	 */
@@ -1533,7 +1583,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (isTyping(event.target)) return;
 			if ((event.key === "z" || event.key === "Z") && !event.metaKey && !event.ctrlKey && !event.altKey) {
-				if (!hoverRef.current) return;
+				if (!ownsKeys()) return;
 				setZ(true);
 				return;
 			}
@@ -1655,8 +1705,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
 			const target = event.target as HTMLElement | null;
 			if (target !== null && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
-			// 只在鼠标落在画布上时抢：全局抢 F 会把人搞疯
-			if (!hoverRef.current) return;
+			// 只在画布是当前操作对象时抢：全局抢 F 会把人搞疯
+			if (!ownsKeys()) return;
 			event.preventDefault();
 			toggleCanvasFullscreen();
 		};
@@ -2875,6 +2925,51 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						<span className="canvas-crumbs-current">{level.host?.title ?? parentId}</span>
 					</span>
 				) : null}
+				{/* 撤回 / 前进：放在工具条最左（编辑器惯例）。置灰 = 栈到头了 */}
+				<button
+					type="button"
+					className="canvas-icon-btn"
+					onClick={undoCanvas}
+					disabled={!canUndo}
+					title={t(
+						`撤回（⌘Z）· 还能退 ${snapshot?.canvasHistory?.undo ?? 0} 步`,
+						`Undo (⌘Z) · ${snapshot?.canvasHistory?.undo ?? 0} step(s) back`,
+					)}
+					aria-label={t("撤回", "Undo")}
+				>
+					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+						<path
+							d="M5.6 2.8 2.4 6l3.2 3.2M2.4 6h6.2a3.6 3.6 0 0 1 0 7.2H5.6"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.5"
+							strokeLinecap="round"
+							strokeLinejoin="round"
+						/>
+					</svg>
+				</button>
+				<button
+					type="button"
+					className="canvas-icon-btn"
+					onClick={redoCanvas}
+					disabled={!canRedo}
+					title={t(
+						`前进（⇧⌘Z）· 还能进 ${snapshot?.canvasHistory?.redo ?? 0} 步`,
+						`Redo (⇧⌘Z) · ${snapshot?.canvasHistory?.redo ?? 0} step(s) forward`,
+					)}
+					aria-label={t("前进", "Redo")}
+				>
+					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+						<path
+							d="M10.4 2.8 13.6 6l-3.2 3.2M13.6 6H7.4a3.6 3.6 0 0 0 0 7.2h3"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.5"
+							strokeLinecap="round"
+							strokeLinejoin="round"
+						/>
+					</svg>
+				</button>
 				{/* 图标按钮：面板窄的时候文字会折成竖排单字，图标 + title 更稳 */}
 				<button
 					type="button"
@@ -2883,7 +2978,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					title={t("看全局（尽量都装下；装不下就平移看）", "Fit all (as much as stays readable; pan for the rest)")}
 					aria-label={t("看全局", "Fit all")}
 				>
-					<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
 						<path
 							d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"
 							fill="none"
@@ -2919,7 +3014,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						}
 						aria-label={canvasFull ? t("退出全屏", "Exit full screen") : t("画布全屏", "Full screen canvas")}
 					>
-						<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+						<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
 							{/* 退出态：两支对角箭头朝外（拉满全屏）；进入态：两支朝内。
 							 * 刻意不用四角括号——那是左边的「看全局」，13px 下两套括号长得一模一样。 */}
 							<path
@@ -2958,7 +3053,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					title={t("框选放大（也可以按住 Z 拖）", "Zoom to area")}
 					aria-label={t("框选放大", "Zoom to area")}
 				>
-					<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
 						<rect
 							x="1.5"
 							y="1.5"
@@ -3027,8 +3122,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			 * 只显示一句被 ellipsis 截断的 doc.goal，看图的人压根读不到，已去掉。 */}
 			<div className="canvas-hint">
 				{t(
-					"拖空白平移 · Shift+拖框选 · Z+拖框选放大 · +/- 缩放 · F 全屏 · 双击节点开工",
-					"Drag to pan · Shift+drag to box-select · Z+drag to zoom · +/- to zoom · F for full screen · double-click to start",
+					"拖空白平移 · Shift+拖框选 · Z+拖框选放大 · +/- 缩放、0 重置 · F 全屏 · ⌘Z/⇧⌘Z 撤回前进 · 双击节点开工（鼠标在画布上或点过画布时生效）",
+					"Drag to pan · Shift+drag to box-select · Z+drag to zoom · +/- to zoom · F for full screen · ⌘Z to undo · double-click to start",
 				)}
 			</div>
 		</div>

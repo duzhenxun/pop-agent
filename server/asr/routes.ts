@@ -10,9 +10,9 @@
  *   POST /api/asr/chunk    送 16k 单声道 int16 PCM，返回 { text }（最新 partial）
  *   POST /api/asr/end      说完：等 final，返回 { text }
  */
-import express, { type ErrorRequestHandler, type Express, type Response } from "express";
+import express, { type ErrorRequestHandler, type Express, type Request, type Response } from "express";
 import { findHelperApp, helperDownloadUrl } from "../computer/paths.js";
-import type { AsrService } from "./service.js";
+import type { AsrEngine, AsrService } from "./service.js";
 
 type Logger = { warn: (message: string, ctx?: Record<string, unknown>) => void };
 
@@ -46,11 +46,29 @@ function notReady(res: Response, bridge: AsrService): void {
 	res.status(503).json(bridge.current());
 }
 
+/**
+ * 前端这次要哪条链路：`?engine=local|auto|cloud`（面板上「识别引擎」那一栏）。
+ *
+ * 为什么要这个参数（用户 2026-11-27「走本地了就不要显示千问…云端 这些文案」）：
+ * 没有它时服务端只能看 `stt.json` 里有没有云端配置，配过就一律走云端，
+ * 面板选「本地（macOS 离线）」完全不起作用，状态行也一直写¥（千问 Omni 实时，云端）¥。
+ * 带了参数就按用户的选择走：只有 `cloud` 才发厂商 API。缺省 / 写错当「没说过」，
+ * 用上一次的意图（浏览器会连续发很多块 chunk，不是每块都需要重复表达意图）。
+ */
+function engineOf(request: Request, bridge: AsrService): AsrEngine | undefined {
+	const raw = request.query.engine;
+	const value = typeof raw === "string" ? raw : "";
+	const engine = value === "local" || value === "auto" || value === "cloud" ? (value as AsrEngine) : undefined;
+	bridge.setEngine(engine);
+	return engine;
+}
+
 export function registerAsrRoutes(app: Express, bridge: AsrService, _log?: Logger): void {
 	app.get("/api/asr/status", (request, response) => {
 		// 默认**只读状态**（打开设置面板不该顺带拉起一个会弹系统授权的进程）；
 		// `?start=1` 才真的启动。开始听写时 `/api/asr/start` 本来就会拉起。
-		const status = request.query.start === "1" ? bridge.ensureStarted() : bridge.current();
+		const engine = engineOf(request, bridge);
+		const status = request.query.start === "1" ? bridge.ensureStarted(engine) : bridge.current(engine);
 		// 没装时顺带把「去哪儿下、装到哪儿」告诉前端：面板直接给按钮，用户不用去翻 README
 		response.json({ ...status, install: status.state === "missing" ? asrInstallHint() : null });
 	});
@@ -87,13 +105,14 @@ export function registerAsrRoutes(app: Express, bridge: AsrService, _log?: Logge
 		});
 	});
 
-	app.post("/api/asr/start", (_request, response) => {
-		const status = bridge.ensureStarted();
+	app.post("/api/asr/start", (request, response) => {
+		const engine = engineOf(request, bridge);
+		const status = bridge.ensureStarted(engine);
 		if (status.state !== "ready") {
-			notReady(response, bridge);
+			response.status(503).json(status);
 			return;
 		}
-		bridge.startUtterance();
+		bridge.startUtterance(engine);
 		response.json({ ok: true });
 	});
 
@@ -101,20 +120,22 @@ export function registerAsrRoutes(app: Express, bridge: AsrService, _log?: Logge
 		"/api/asr/chunk",
 		express.raw({ type: () => true, limit: MAX_CHUNK_BYTES }),
 		async (request, response) => {
-			if (bridge.current().state !== "ready") {
+			const engine = engineOf(request, bridge);
+			if (bridge.current(engine).state !== "ready") {
 				notReady(response, bridge);
 				return;
 			}
 			const bytes = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
-			response.json({ text: await bridge.pushAudio(bytes) });
+			response.json({ text: await bridge.pushAudio(bytes, engine) });
 		},
 	);
 
-	app.post("/api/asr/end", async (_request, response) => {
-		if (bridge.current().state !== "ready") {
+	app.post("/api/asr/end", async (request, response) => {
+		const engine = engineOf(request, bridge);
+		if (bridge.current(engine).state !== "ready") {
 			notReady(response, bridge);
 			return;
 		}
-		response.json({ text: await bridge.endUtterance() });
+		response.json({ text: await bridge.endUtterance(undefined, engine) });
 	});
 }

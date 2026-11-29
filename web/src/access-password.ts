@@ -17,8 +17,9 @@ export type LoginGuardSettings = { maxFailures: number; lockMinutes: number };
 
 export const DEFAULT_LOGIN_GUARD_SETTINGS: LoginGuardSettings = { maxFailures: 3, lockMinutes: 30 };
 
-/** 「读状态」带回登录保护阀值；「改密码」只关心成没成 */
-type PasswordResult = { ok: true; set: boolean; guard: LoginGuardSettings } | { ok: false; error: string };
+/** 「读状态」带回登录保护阀值 + 二次验证开没开；「改密码」只关心成没成 */
+type PasswordResult =
+	{ ok: true; set: boolean; guard: LoginGuardSettings; totp: boolean } | { ok: false; error: string };
 type PasswordSaveResult = { ok: true } | { ok: false; error: string };
 
 /** 把服务端回的两个数字读出来；旧版服务端没这两项时用默认值（不报错） */
@@ -52,7 +53,8 @@ export async function fetchAccessPasswordStatus(): Promise<PasswordResult> {
 		const response = await fetch("/api/auth/password", { cache: "no-store", credentials: "same-origin" });
 		const body = await readBody(response);
 		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
-		return { ok: true, set: body.set === true, guard: guardOf(body) };
+		// 旧版服务端没有 totp 这一项：当成没开（不报错）
+		return { ok: true, set: body.set === true, guard: guardOf(body), totp: body.totp === true };
 	} catch {
 		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
 	}
@@ -140,6 +142,84 @@ export async function saveLoginGuard(
 		const body = await readBody(response);
 		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
 		return { ok: true, guard: guardOf(body) };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 身份验证器（TOTP）：设置 → 远程 → 密码下面那一块
+// ---------------------------------------------------------------------------
+
+export type TotpSetup = { secret: string; secretFormatted: string; otpauthUrl: string };
+type TotpResult<T = unknown> = ({ ok: true } & T) | { ok: false; error: string };
+
+/**
+ * 开始绑定：服务端生成一把待验证的密钥，回二维码里要用的 otpauth 地址。
+ *
+ * 只在本机能调（服务端 `POST /api/auth/totp/setup` 对远程是 403）——
+ * 验证器是用来防「密码被别人知道了」的，能远程绑定就等于能远程把它关掉。
+ */
+export async function startTotpSetup(): Promise<TotpResult<{ setup: TotpSetup }>> {
+	try {
+		const response = await fetch("/api/auth/totp/setup", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		const secret = typeof body.secret === "string" ? body.secret : "";
+		const otpauthUrl = typeof body.otpauthUrl === "string" ? body.otpauthUrl : "";
+		if (secret === "" || otpauthUrl === "") {
+			return { ok: false, error: tNow("服务端没给密钥，请重试", "The server didn't return a secret — try again") };
+		}
+		return {
+			ok: true,
+			setup: {
+				secret,
+				secretFormatted: typeof body.secretFormatted === "string" ? body.secretFormatted : secret,
+				otpauthUrl,
+			},
+		};
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+/** 用验证器里的一串码确认绑定（对不上就 400，服务端不会丢掉待绑定的密钥） */
+export async function enableTotp(code: string): Promise<TotpResult> {
+	try {
+		const response = await fetch("/api/auth/totp/enable", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ code }),
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+/** 关掉二次验证（本机操作；服务端不需要再验一次码） */
+export async function disableTotp(): Promise<TotpResult> {
+	try {
+		const response = await fetch("/api/auth/totp/disable", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true };
 	} catch {
 		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
 	}

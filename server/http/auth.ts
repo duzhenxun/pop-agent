@@ -230,6 +230,8 @@ export function authMiddleware(options: {
 	/** 每次请求现取：密码可以在运行中被设置（首次远程访问的设置页）*/
 	getPassword: () => string | null;
 	brandName?: string;
+	/** 开了身份验证器没有：登录页据此多渲染一格六位码 */
+	totpEnabled?: () => boolean;
 	/** 与 WS 握手同一份白名单：HTTP 面也要过同源这道门（见下面的注释） */
 	originPolicy?: OriginPolicy;
 }) {
@@ -357,7 +359,13 @@ export function authMiddleware(options: {
 		}
 		const accept = request.headers.accept;
 		if (wantsLoginPage(request.method, typeof accept === "string" ? accept : undefined)) {
-			sendHtmlPage(response, renderLoginPage(options.brandName ? { brandName: options.brandName } : {}));
+			sendHtmlPage(
+				response,
+				renderLoginPage({
+					...(options.brandName ? { brandName: options.brandName } : {}),
+					...(options.totpEnabled?.() === true ? { totp: true } : {}),
+				}),
+			);
 			return;
 		}
 		response.setHeader("Content-Type", "application/json; charset=utf-8");

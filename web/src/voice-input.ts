@@ -55,9 +55,12 @@ export type VoiceInputSettings = {
 	 *     本地不可用（没编译 / 起不来）时自动退回 Chrome；
 	 *   - `browser`：Chrome 原生 Web Speech（实时性最好，但必须能连 Google）；
 	 *   - `local`：只用 macOS 原生离线识别（首次要授权一次）；
-	 *   - `cloud`：只用服务端转发给厂商 API 的云端识别（DeepSeek / 千问 / 豆包，
+	 *   - `cloud`：**只**走服务端转发给厂商 API 的云端识别（DeepSeek / 千问 / 豆包，
 	 *     密钥在 `~/.pop-agent/stt.json`）。它和本地一样走 `/api/asr/*`，
 	 *     但不依赖本机的 Agent Computer —— 别的机器（Windows / Linux）也能用。
+	 *
+	 * 这里选的值会原样传给服务端（`?engine=`）：只有 `cloud` 才会启云端，
+	 * `local` / `auto` 一律走离线识别 —— 配过 `stt.json` 也不能把「本地」偷偷换成云端（用户 2026-11-27）。
 	 */
 	engine: "auto" | "browser" | "local" | "cloud";
 	/**
@@ -825,6 +828,9 @@ function bootBrowser(): void {
  */
 function bootLocal(): void {
 	session = startLocalSpeechInput({
+		// 这一次用哪条链路：走到 bootLocal 就一定是本地链路（auto 也在内），
+		// 只有用户明确选了云端才是 `cloud`。服务端拿这个值决定要不要发厂商 API。
+		engine: settings.engine === "cloud" ? "cloud" : "local",
 		// 近讲门限的档位：0 = 关掉（那时候 AGC 也会放开，回到旧行为）
 		nearTalkDb: settings.nearTalkDb,
 		onText: (text) => {

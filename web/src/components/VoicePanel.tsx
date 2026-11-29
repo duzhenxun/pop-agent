@@ -112,8 +112,17 @@ export function VoicePanel() {
 	const [asr, setAsr] = useState<AsrStatus | null>(null);
 	/** 正在下载/安装本地识别程序（这期间按钮置灰，避免连点） */
 	const [asrInstallError] = useState<string | null>(null);
+	/**
+	 * 「识别引擎」当前那一档（不放进 useCallback 依赖：status 轮询不能因为选一下就重建）。
+	 *
+	 * 状态要跟着**选择**走（用户 2026-11-27：「用本地的就要本地，不能搞用千问」）：
+	 * 选了本地就问服务端「本地这条链路怎么样」，不再拿云端的状态往这一行上贴。
+	 */
+	const engineRef = useRef(voiceInput.engine);
+	engineRef.current = voiceInput.engine;
 	const refreshAsr = useCallback((start = false) => {
-		void fetch(`/api/asr/status${start ? "?start=1" : ""}`)
+		const engine = engineRef.current;
+		void fetch(`/api/asr/status?engine=${encodeURIComponent(engine)}${start ? "&start=1" : ""}`)
 			.then(async (response) => {
 				if (!response.ok) return;
 				const status = (await response.json()) as AsrStatus;
@@ -189,6 +198,11 @@ export function VoicePanel() {
 		const timer = window.setInterval(() => refreshAsr(), 1200);
 		return () => window.clearInterval(timer);
 	}, [asrStarting, refreshAsr]);
+	// 换引擎（本地 ⇄ 云端、自动 ⇄ 本地）就重问一次：这一行必须立刻变成新链路的状态，
+	// 不能还挂着上一个引擎的「就绪（千问…，云端）」。
+	useEffect(() => {
+		refreshAsr();
+	}, [voiceInput.engine, refreshAsr]);
 	/**
 	 * 点「启动」：先把状态**立刻**改成「正在启动」，再去真的拉 ——
 	 * 点下去到原生进程连回来之间有几十毫秒到几秒，这段空档不给反馈就是「点了没反应」。

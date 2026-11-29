@@ -82,6 +82,7 @@ Voice, scheduling, computer control, canvas, push and remote access all live in 
 
 - One push per finished turn: the title is the project, the body is the session, failures get ❌ and interruptions ⏹.
 - **Web Push (VAPID)** with no third-party service; keys are generated on first start. Multiple devices, test push, clear all.
+- **Registered does not mean notified**: each device has a “Default push” checkbox — only checked devices receive automatic notifications such as finished turns; unchecked ones stay listed and still work with “Push to this one”.
 - Add it to your phone's home screen and it behaves like an app (PWA); tapping the notification opens that session.
 
 ### ⑥ Remote access: keep working from your phone, elsewhere
