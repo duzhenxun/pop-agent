@@ -77,6 +77,24 @@
 	visibility: visible;
 }
 
+/* 靠边的那几颗：气泡改成**贴边生长**，不再居中。
+ *
+ * 居中（`left: 50%` + `translateX(-50%)`）要求图标左右都有半个气泡的空间。
+ * 但右侧分栏里的文件区**不画标题**（`.side-files-panel`），工具条直接从面板左沿开始，
+ * 第一颗的「刷新文件列表」就往左伸出去被面板边缘裁掉半截；最右那颗同理往右溢出。
+ * 前三颗贴左沿开始向右长、最后两颗贴右沿向左长，中间那几颗照旧居中。
+ * （用户 2026-11-29：「这里的显示有个小 bug，被挡住的」） */
+.files-toolbar > .files-tool-tip:nth-child(-n + 3)[data-tip]::after {
+	left: 0;
+	transform: none;
+}
+
+.files-toolbar > .files-tool-tip:nth-last-child(-n + 2)[data-tip]::after {
+	left: auto;
+	right: 0;
+	transform: none;
+}
+
 /* 绑了快捷键的图标：键位写在提示的第一行（上面），文案在第二行 */
 .files-tool-tip[data-key]::after {
 	content: attr(data-key) "\A" attr(data-tip);
