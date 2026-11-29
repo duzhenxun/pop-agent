@@ -134,6 +134,10 @@ export function lastCrash(): CrashInfo | null {
  * 而控制台里的那行字用户根本不会去看 —— 存进 localStorage，下次出事至少有东西可帖。
  */
 export function saveCrashReport(error: unknown): void {
+	const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+	// 浏览器把 ResizeObserver 的「循环结束但通知没送完」当成 error 事件抛出来，页面其实没坏，
+	// 别让它盖住真正的崩溃（issue #1）。
+	if (message.startsWith("ResizeObserver loop")) return;
 	try {
 		const err = error instanceof Error ? error : new Error(typeof error === "string" ? error : "未捕获的错误");
 		console.error("[pop-agent] 未捕获的错误：", error);
