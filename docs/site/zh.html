@@ -71,6 +71,28 @@
   ]
 }
 </script>
+
+<!-- 站点身份：品牌词搜索时标题上方显示的站名靠它（与上面那份 SoftwareApplication 分开写） -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "PopAgent",
+  "alternateName": ["pop-agent", "pop", "PopAgent 工作台"],
+  "url": "https://pop.xs25.cn/zh",
+  "inLanguage": ["zh-CN", "en"],
+  "publisher": {
+    "@type": "Organization",
+    "name": "PopAgent",
+    "url": "https://pop.xs25.cn/",
+    "sameAs": [
+      "https://github.com/duzhenxun/pop-agent",
+      "https://www.npmjs.com/package/pop-agent",
+      "https://gitee.com/duzhenxun/pop-agent"
+    ]
+  }
+}
+</script>
 <!-- 百度统计 -->
 <script>
 var _hmt = _hmt || [];
@@ -118,7 +140,7 @@ var _hmt = _hmt || [];
       <div>
         <span class="eyebrow">开源 · MIT · 单用户 · 本地优先</span>
         <h1>给你正在跑的 agent，<br />配一个<em>外部操作页</em></h1>
-        <p class="lede">给已经在用的 coding agent 配一个网页：看它怎么想、中途插一句纠正、改完直接看 diff。会话还是引擎自己写在磁盘上的文件，不建库、不注册。</p>
+        <p class="lede">PopAgent 给已经在用的 coding agent 配一个网页：看它怎么想、中途插一句纠正、改完直接看 diff。会话还是引擎自己写在磁盘上的文件，不建库、不注册。</p>
         <ul class="hero-pains">
           <li>出门了，不知道它跑到哪一步 —— 还得回电脑前看。</li>
           <li>它给出一堆行动方案，全是文字，想挑一个还得自己打字。</li>
@@ -167,7 +189,7 @@ var _hmt = _hmt || [];
       <div class="sec-head reveal">
         <div class="kicker">它是什么</div>
         <h2>不是新的 agent 引擎，<br />也不把会话搬到云上</h2>
-        <p>它不重写 prompt、不接管工具实现 —— 你装的是 pi、Codex、Claude Code、opencode，工作台只给它们配一套能看的界面、能点的按钮和能落盘的会话列表。三条硬纪律决定了它长什么样。</p>
+        <p>PopAgent 不重写 prompt、不接管工具实现 —— 你装的是 pi、Codex、Claude Code、opencode，工作台只给它们配一套能看的界面、能点的按钮和能落盘的会话列表。三条硬纪律决定了它长什么样。</p>
       </div>
       <div class="rules">
         <article class="rule reveal">

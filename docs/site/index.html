@@ -73,6 +73,30 @@
   ]
 }
 </script>
+
+<!-- 站点身份（与上面那份 SoftwareApplication 分开写）：Google/Bing 靠它决定
+     「这个域名叫什么」，品牌词搜索时标题上方显示的站名就是它。
+     alternateName 里放用户真实会输入的写法——仓库名、命令名都要有。 -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "PopAgent",
+  "alternateName": ["pop-agent", "pop", "PopAgent workbench"],
+  "url": "https://pop.xs25.cn/",
+  "inLanguage": ["en", "zh-CN"],
+  "publisher": {
+    "@type": "Organization",
+    "name": "PopAgent",
+    "url": "https://pop.xs25.cn/",
+    "sameAs": [
+      "https://github.com/duzhenxun/pop-agent",
+      "https://www.npmjs.com/package/pop-agent",
+      "https://gitee.com/duzhenxun/pop-agent"
+    ]
+  }
+}
+</script>
 <!-- 百度统计 -->
 <script>
 var _hmt = _hmt || [];
@@ -120,7 +144,7 @@ var _hmt = _hmt || [];
       <div>
         <span class="eyebrow">Open source · MIT · Single user · Local-first</span>
         <h1>An external<br /><em>control surface</em><br />for the agent you run</h1>
-        <p class="lede">A web UI for the coding agent you already use: watch it think, correct it mid-turn, read the diff. Sessions stay the engine's own files — no database, no account.</p>
+        <p class="lede">PopAgent is a web UI for the coding agent you already use: watch it think, correct it mid-turn, read the diff. Sessions stay the engine's own files — no database, no account.</p>
         <ul class="hero-pains">
           <li>Away from the desk — no idea how far it got.</li>
           <li>Its plan is plain text — picking one means typing.</li>
@@ -172,7 +196,7 @@ var _hmt = _hmt || [];
       <div class="sec-head reveal">
         <div class="kicker">What it is</div>
         <h2>Not another agent engine,<br />and not a SaaS for your sessions</h2>
-        <p>It doesn't rewrite your prompt and doesn't take over tool implementations — you install pi, Codex, Claude Code or opencode, and the workbench gives them a readable UI, clickable buttons and a session list that lives on disk. Three hard rules shape everything you see.</p>
+        <p>PopAgent doesn't rewrite your prompt and doesn't take over tool implementations — you install pi, Codex, Claude Code or opencode, and the workbench gives them a readable UI, clickable buttons and a session list that lives on disk. Three hard rules shape everything you see.</p>
       </div>
       <div class="rules">
         <article class="rule reveal">
