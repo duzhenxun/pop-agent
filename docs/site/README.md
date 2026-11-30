@@ -17,6 +17,14 @@ open index.html
 python3 -m http.server 8080 --directory docs/site
 ```
 
+## 子目录 /ppt：产品分享 deck
+
+`ppt/` 是一份可放映的产品分享（9 页，自包含单文件），线上地址 <https://pop.xs25.cn/ppt/>。
+
+- 源文件 `ppt/deck.template.html`，改完 `node ppt/build.mjs` 重新生成 `ppt/index.html`。
+- 逐字稿在同目录 `ppt/讲稿.md`。
+- 它是同一套 Pages 部署的一部分，推 main 会跟着一起发。
+
 ## 线上
 
 正式域名 <https://pop.xs25.cn>，托管在 **Cloudflare Pages**（项目名 `pop-agent`，生产分支 `main`，

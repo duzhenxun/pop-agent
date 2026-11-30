@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>PopAgent · 产品分享</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B1220'/%3E%3Ctext x='16' y='23' font-family='system-ui,sans-serif' font-size='20' font-weight='700' fill='%2360A5FA' text-anchor='middle'%3EP%3C/text%3E%3C/svg%3E" />
 <style>
   :root{
     --bg:#070C16;--bg2:#0B1220;--panel:#0F1728;
@@ -100,7 +101,7 @@
     display:flex;flex-direction:column;justify-content:center;height:100%}
   .badge-row{display:flex;gap:10px;margin-bottom:28px}
   .badge{font-size:16px;padding:7px 14px;border-radius:999px;border:1px solid var(--line2);color:#BFD7FA;background:rgba(59,130,246,.1)}
-  .cover h1{font-size:112px;letter-spacing:-.045em;font-weight:800;line-height:1;
+  .cover h1{font-size:112px;letter-spacing:-.045em;font-weight:800;
     background:linear-gradient(180deg,#FFFFFF,#9EC5FF 78%,#60A5FA);
     -webkit-background-clip:text;background-clip:text;color:transparent}
   .cover .sub-en{margin-top:14px;font-size:19px;color:var(--dim);letter-spacing:.34em}
@@ -165,6 +166,14 @@
   .demo-item.star .no{color:var(--amber)}
   .demo-item.star .watch{color:#FCD9A0}
 
+  /* 演示页：只放几个大字，不列流程，让全场看屏幕 */
+  .hero-wrap{flex:1;display:flex;flex-direction:column;justify-content:center;gap:26px;margin-top:-24px}
+  .hero-title{font-size:188px;line-height:1;letter-spacing:-.05em;font-weight:800;margin:0;
+    background:linear-gradient(180deg,#FFFFFF,#9EC5FF 72%,#60A5FA);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero-sub{font-size:22px;color:var(--muted);margin:0;max-width:1180px;line-height:1.6;letter-spacing:.01em}
+  .hero-sub b{color:#DCE8F8;font-weight:600}
+
   /* 价值 */
   .value-col h3{font-size:22px;font-weight:750;display:flex;align-items:center;gap:10px;margin-bottom:14px}
   .value-col h3 .tag{font-size:13px;padding:4px 10px;border-radius:999px;background:rgba(96,165,250,.16);color:#9EC5FF;font-weight:600;letter-spacing:.05em}
@@ -209,6 +218,7 @@
     .deck::before{display:none}
     /* 打印时渐变文字会翻成色块，改成纯色；大光斑也去掉 */
     .cover h1{background:none;color:#F2F7FF;-webkit-text-fill-color:#F2F7FF}
+    .hero-title{background:none;color:#F2F7FF;-webkit-text-fill-color:#F2F7FF}
     .cover-visual .glow,.cover-visual .float-tag{display:none}
     .slide{position:relative;opacity:1;visibility:visible;transform:none;page-break-after:always;width:1600px;height:900px}
     .hud,.hint{display:none!important}
@@ -246,32 +256,28 @@
 <!-- 2 · 立项背景 -->
 <section class="slide vcenter" data-sec="立项背景" data-time="2:30">
   <div class="kicker"><span class="num">01</span><span class="bar"></span>BACKGROUND</div>
-  <h2>真实卡点，<em>把我逼着动手</em></h2>
+  <h2>立项背景</h2>
   <p class="lead">不是模型不够强，是<b>它在干活，我不在它旁边</b>。</p>
   <div class="grid g4" style="margin-top:34px">
     <div class="card warn">
       <div class="idx">01</div>
       <h3>任务失联</h3>
       <p>跑完、卡住、报错，人离开工位就不知道。</p>
-      <p class="want">要：手机收到推送，点开接着处理。</p>
     </div>
     <div class="card warn">
       <div class="idx">02</div>
       <h3>重复打字</h3>
       <p>「继续」「OK」「提交 MR」每天手打几十遍。</p>
-      <p class="want">要：模板和快捷指令，一键调用。</p>
     </div>
     <div class="card warn">
       <div class="idx">03</div>
       <h3>不知下一步</h3>
       <p>每次都要先想「接下来让它干什么」。</p>
-      <p class="want">要：AI 给几条可选，点一下执行。</p>
     </div>
     <div class="card warn">
       <div class="idx">04</div>
       <h3>多步改不动</h3>
       <p>步骤写成一段文字，顺序难调、无法深挖。</p>
-      <p class="want">要：一张能拖能改的图。</p>
     </div>
   </div>
   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:32px">
@@ -287,19 +293,18 @@
     <span class="lbl">所 以</span>
     <span>不改引擎，做一层<b>可视化增强操作台</b>——补齐原生引擎缺的交互、编排与多端。</span>
   </div>
-  <div class="footer"><span>立项背景</span><span class="t">≈ 2:30</span></div>
 </section>
 
 <!-- 3 · 核心思路 & 四大能力 -->
 <section class="slide" data-sec="核心思路 & 产品能力" data-time="3:30">
   <div class="kicker"><span class="num">02</span><span class="bar"></span>WHAT IT DOES</div>
-  <h2>引擎不动，只补<em>配套能力</em></h2>
+  <h2>产品思路</h2>
   <p class="lead">保留各引擎原生的全部能力，只在<b>怎么问、谁跟进、怎么编排</b>这三层做增强。</p>
   <div style="display:grid;grid-template-columns:1.06fr 1fr;gap:44px;margin-top:26px;align-items:center">
     <div>
       <div class="cap-row">
         <div class="no">01</div>
-        <div><h3>想想</h3><p>一轮隐藏推理给出 1–5 条「下一句说什么」，点即发，可换一批。</p></div>
+        <div><h3>推送 + 远程访问</h3><p>每轮结束推到手机（Web Push），点通知直接接续同一会话。</p></div>
       </div>
       <div class="cap-row">
         <div class="no">02</div>
@@ -307,7 +312,7 @@
       </div>
       <div class="cap-row">
         <div class="no">03</div>
-        <div><h3>推送 + 远程访问</h3><p>每轮结束推到手机（Web Push），点通知直接接续同一会话。</p></div>
+        <div><h3>想想</h3><p>一轮隐藏推理给出 1–5 条「下一句说什么」，点即发，可换一批。</p></div>
       </div>
       <div class="cap-row">
         <div class="no">04</div>
@@ -329,13 +334,12 @@
       </div>
     </div>
   </div>
-  <div class="footer"><span>核心思路 &amp; 产品能力</span><span class="t">≈ 3:30</span></div>
 </section>
 
 <!-- 4 · 架构 -->
 <section class="slide vcenter" data-sec="落地实现路径" data-time="2:30">
   <div class="kicker"><span class="num">03</span><span class="bar"></span>ARCHITECTURE</div>
-  <h2>三层解耦，<em>换掉一层不影响另外两层</em></h2>
+  <h2>核心架构</h2>
   <div class="layers">
     <div class="layer">
       <div class="name">引擎适配层<small>ENGINE ADAPTER</small></div>
@@ -367,44 +371,56 @@
       <p style="font-size:17px">引擎没有的能力，<b style="color:#DCE8F8">界面里不出现</b>（能力矩阵）。</p>
     </div>
   </div>
-  <div class="footer"><span>落地实现路径 · MIT 开源</span><span class="t">≈ 2:30</span></div>
 </section>
+
+<!-- 5 · 落地过程 -->
+<section class="slide vcenter" data-sec="落地过程简述" data-time="1:00">
+  <div class="kicker"><span class="num">04</span><span class="bar"></span>HOW IT WAS BUILT</div>
+  <h2>落地过程简述</h2>
+  <p class="lead">一个人的完整闭环：<b>先跑通，再边用边改</b>。</p>
+  <div class="grid g2" style="margin-top:30px">
+    <div class="card">
+      <div class="idx">01</div>
+      <h3>先跑通，再谈好用</h3>
+      <p>起步先做 Web 界面的基础功能，把各个 agent 接进来跑通；界面上顺手给出「下一步该做什么」的引导。</p>
+    </div>
+    <div class="card">
+      <div class="idx">02</div>
+      <h3>边用边迭代</h3>
+      <p>后期的功能点全部来自工作中的真实使用：自己先用顺手，再决定下一版加什么。</p>
+    </div>
+    <div class="card">
+      <div class="idx">03</div>
+      <h3>全栈 TypeScript，AI 写</h3>
+      <p>全栈 TypeScript；代码由 <b>Pi Agent</b> 自己写，主力模型 <b>DeepSeek</b>。</p>
+    </div>
+    <div class="card">
+      <div class="idx">04</div>
+      <h3>三条分发，一条流水线</h3>
+      <p>npm 包 pop-agent 命令 · macOS arm64 dmg · 官网 pop.xs25.cn；推 tag 触发 GitHub Actions 构建，自动发布 npm 并创建 GitHub Release。</p>
+    </div>
+  </div>
+  <div class="concl" style="margin-top:26px">
+    <span class="lbl">独立闭环</span>
+    <span>全程<b>无外援、无跨部门协作</b>：设计、实现、发布一个人推到底。</span>
+  </div>
+</section>
+
 
 <!-- 5 · Demo -->
 <section class="slide vcenter" data-sec="产品演示" data-time="7:30">
-  <div class="kicker"><span class="num">04</span><span class="bar"></span>LIVE DEMO</div>
-  <h2>现场演示：<em>四个点击</em></h2>
-  <p class="lead">我操作，不念稿。请看一件事：<b>原来要打字的地方，现在变成了什么</b>。</p>
-  <div class="demo-list">
-    <div class="demo-item">
-      <div class="no">01</div>
-      <div><h3>想想 · 换一批</h3><p>跑一轮 → 看它给几条下一步 → 点一条直接发 → 再换一批</p></div>
-      <div class="watch">给的是「可执行的一句话」</div>
-    </div>
-    <div class="demo-item">
-      <div class="no">02</div>
-      <div><h3>模板 + 快捷指令</h3><p>点模板填进输入框（不发）· 点快捷指令直接发 · Shift 只填空</p></div>
-      <div class="watch">「填」和「发」是两种语义</div>
-    </div>
-    <div class="demo-item star">
-      <div class="no">03</div>
-      <div><h3>计划画布（重头戏）</h3><p>生成节点 → 拖拽调序 → 选中一步深挖成子计划 → 标记已完成</p></div>
-      <div class="watch">图是能干活的，不是示意图</div>
-    </div>
-    <div class="demo-item">
-      <div class="no">04</div>
-      <div><h3>推送 / 远程 / 语音 / 电脑控制</h3><p>快速过一遍配置面板与真机推送效果</p></div>
-      <div class="watch">四个能力共享同一份会话</div>
-    </div>
+  <div class="kicker"><span class="num">05</span><span class="bar"></span>LIVE DEMO</div>
+  <div class="hero-wrap">
+    <h2 class="hero-title">现场演示</h2>
+    <p class="hero-sub">左侧会话栏 · 中间对话 · 右侧计划画布 · 设置里的推送、语音、模板与电脑控制</p>
   </div>
-  <div class="footer"><span>产品演示</span><span class="t">≈ 7:30</span></div>
 </section>
 
 <!-- 6 · 价值 -->
 <section class="slide vcenter" data-sec="商业&业务价值" data-time="2:30">
-  <div class="kicker"><span class="num">05</span><span class="bar"></span>VALUE</div>
-  <h2>价值：<em>省时间</em>，也省脑力</h2>
-  <p class="lead">四个痛点对应的四笔账，都落在「重度 Agent 使用者」每天重复发生的事上。</p>
+  <div class="kicker"><span class="num">06</span><span class="bar"></span>VALUE</div>
+  <h2>商业 &amp; 业务价值</h2>
+  <p class="lead">省时间，也省脑力。</p>
   <div style="margin-top:34px">
     <div class="value-row"><span class="p">任务失联：跑完 / 卡住 / 报错，全靠回来翻窗口</span><span class="arrow">→</span><span class="r">推送直达手机，<b>等待时间变成并行时间</b></span></div>
     <div class="value-row"><span class="p">提示词每天手敲几十遍</span><span class="arrow">→</span><span class="r">一次沉淀，<b>长期复用</b></span></div>
@@ -423,13 +439,12 @@
     <span class="lbl">商业路径</span>
     <span>开源 · 基础版永久免费 → 定制适配 / 技术支持 → 垂直场景<b>自动化方案</b></span>
   </div>
-  <div class="footer"><span>商业 &amp; 业务价值</span><span class="t">≈ 2:30</span></div>
 </section>
 
 <!-- 7 · 路线 -->
 <section class="slide vcenter" data-sec="后续迭代计划" data-time="1:30">
-  <div class="kicker"><span class="num">06</span><span class="bar"></span>ROADMAP</div>
-  <h2>往后三步：<em>补平台 · 补质量 · 补生态</em></h2>
+  <div class="kicker"><span class="num">07</span><span class="bar"></span>ROADMAP</div>
+  <h2>后续迭代计划</h2>
   <div class="road">
     <div class="col now">
       <div class="when">SHORT TERM</div>
@@ -444,31 +459,31 @@
       <h3>补质量</h3>
       <ul>
         <li>优化「想想」推荐质量，更贴上下文</li>
-        <li>扩充模板库，支持团队模板导入导出</li>
+        <li>扩充模板库，支持模板导入导出、自己攒一套</li>
         <li>优化画布：<b>更大的任务图</b>也流畅，拖拽与子计划层级更顺</li>
       </ul>
     </div>
     <div class="col">
       <div class="when">LONG TERM</div>
-      <h3>补生态</h3>
+      <h3>补远程</h3>
       <ul>
-        <li>开放<b>插件生态</b></li>
-        <li>探索多人协作看板</li>
+        <li>远程操作：手机、平板、另一台电脑接管<b>同一份会话</b></li>
+        <li><b>设备授权</b>：一次配对发放凭证，白名单之外一律拒绝</li>
+        <li>自建中继通道，像 frp 一样<b>免公网 IP</b> 直连本机</li>
       </ul>
     </div>
   </div>
   <div class="concl" style="margin-top:32px">
     <span class="lbl">判断标准</span>
-    <span>新功能必须让<b>「人在不在电脑旁边」这件事变得不重要</b>，否则不做。</span>
+    <span>每个新功能只回答一个问题：<b>它替我省掉了哪一次操作、哪一次等待</b>？答不上来就先不做。</span>
   </div>
-  <div class="footer"><span>后续迭代计划</span><span class="t">≈ 1:30</span></div>
 </section>
 
 <!-- 8 · 收尾 -->
 <section class="slide end" data-sec="收尾" data-time="0:30">
   <div style="display:grid;grid-template-columns:1.35fr .65fr;gap:56px;align-items:start;width:100%">
     <div>
-      <div class="kicker"><span class="num">07</span><span class="bar"></span>SUMMARY</div>
+      <div class="kicker"><span class="num">08</span><span class="bar"></span>SUMMARY</div>
       <h2>不造新的 Agent 引擎，<br/>给它们<em>补齐配套能力</em>。</h2>
       <p class="lead" style="font-size:28px;margin-top:30px">让 Agent 不光能执行指令，还好用、好规划、好调整。</p>
       <div class="links">
