@@ -172,30 +172,37 @@ npm 那条线是自动的；**`.dmg` 是本地构建 + 手动上传**，`release
 顺序：先把 npm 那版发完（Release 对象已存在），再传包：
 
 ```bash
-npm run app:dist        # 产物在 release/：PopAgent-<version>-arm64.dmg + latest-mac.yml
-gh release upload v0.1.8 release/PopAgent-0.1.8-arm64.dmg release/latest-mac.yml --clobber
+npm run app:dist        # 产物在 release/：PopAgent-macOS-arm64.dmg + latest-mac.yml
+gh release upload v0.1.10 release/PopAgent-macOS-arm64.dmg release/latest-mac.yml --clobber
 ```
 
-### 每次都必须多传一份「稳定文件名」的副本
+### 文件名为什么不带版本号
 
-官网首屏的下载按钮指向的是 **固定名字**：
+官网首屏的下载按钮指向一个**固定直链**：
 
 ```
 https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg
 ```
 
-`latest/download/<文件名>` 要求文件名跨版本不变，而 electron-builder 产出的名字里带版本号。
-所以每次补一份副本，否则官网那个按钮 404：
+`latest/download/<文件名>` 要求文件名跨版本不变。所以 `electron-builder.yml` 里设了：
 
-```bash
-cp release/PopAgent-0.1.8-arm64.dmg /tmp/PopAgent-macOS-arm64.dmg
-gh release upload v0.1.8 /tmp/PopAgent-macOS-arm64.dmg --clobber
-curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" \
-  https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg
-# 期望 302 → .../releases/download/v0.1.8/PopAgent-macOS-arm64.dmg
+```yaml
+mac:
+  artifactName: PopAgent-macOS-${arch}.${ext}
 ```
 
-> 只传版本名那份的后果：落地页点「下载」进 404。本文件 §四 的自查清单里已经加了这一条。
+**这条是踩过坑才加的**：0.1.9 发版时产物叫 `PopAgent-0.1.9-arm64.dmg`，
+稳定名那份忘了手动补传，官网「下载」按钮当天就是 404。固定命名之后不用再记得这件事。
+
+发完顺手验一下（30 秒，比用户先发现）：
+
+```bash
+curl -s -o /dev/null -w "%{http_code} -> %{redirect_url}\n" \
+  https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg
+# 期望 302 → .../releases/download/v0.1.10/PopAgent-macOS-arm64.dmg，且跟随之后是 200
+```
+
+> 自动更新不受影响：`latest-mac.yml` 里仍写版本号与 sha512，更新器先读 yml 再按文件名下载。
 
 ### 为什么不让 CI 把 dmg 也出了
 

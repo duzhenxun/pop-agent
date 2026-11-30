@@ -61,6 +61,12 @@ mac:
   # 连一个 ad-hoc 包都出不来（连本机自测都做不了）。而「不许发未签名包」这个诉求
   # 由 after-pack.cjs 里的 POP_AGENT_REQUIRE_DEV_ID=1 承担 —— 效果一样，不误伤本地打包。
   icon: web/public/icons/icon-512.png
+  # 产物名**不带版本号**：官网首屏的下载按钮指向
+  #   releases/latest/download/PopAgent-macOS-arm64.dmg
+  # 而 latest/download/<文件名> 要求文件名跨版本不变。默认命名带版本号时，
+  # 每次发版都得手动再传一份副本 —— 0.1.9 就漏传过，官网按钮直接 404。
+  # 固定名字之后这件事就不用记了。版本号仍在 latest-mac.yml 与页面里，不影响自动更新。
+  artifactName: PopAgent-macOS-${arch}.${ext}
   target:
     - dmg
   hardenedRuntime: true

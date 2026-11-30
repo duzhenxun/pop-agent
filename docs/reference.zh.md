@@ -10,7 +10,9 @@ README 首屏只留定位、六个特色能力和多引擎 —— 这里是从�
 
 ### macOS：下载 App 安装包（最省事，不需要 Node）
 
-到 [Releases](https://github.com/duzhenxun/pop-agent/releases/latest) 下载 `PopAgent-<版本>-arm64.dmg`（Apple Silicon），拖进 `/Applications` 就能用 —— **不用装 Node、不用碰终端**。App 里已经带了运行时，装好点开就是一个完整的工作台。
+到 [Releases](https://github.com/duzhenxun/pop-agent/releases/latest) 下载 `PopAgent-macOS-arm64.dmg`（Apple Silicon），拖进 `/Applications` 就能用 —— **不用装 Node、不用碰终端**。App 里已经带了运行时，装好点开就是一个完整的工作台。
+
+> 安装包的文件名从 0.1.10 起不再带版本号（这样官网能用一个固定直链）；旧版本看到的 `PopAgent-<版本>-arm64.dmg` 是同一个东西。
 
 > Intel Mac 暂时只有 npm 那条路（见下面），或者用 Rosetta 跑 arm64 包。
 

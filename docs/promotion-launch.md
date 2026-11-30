@@ -3,7 +3,7 @@
 > 目标不是「发出去」，是**拿到第一批「跑不起来」的真实反馈**，并且在 24 小时内接住。
 > 首发当天回帖的那个人，直接决定这个仓库后面的口碑。
 >
-> 稿子在 `docs/promotion-copy.md`（已按 v0.1.8 定稿），渠道链接约定在 `docs/promotion-links.md`。
+> 稿子在 `docs/promotion-copy.md`（发之前按当前版本复核事实），渠道链接约定在 `docs/promotion-links.md`。
 
 ---
 

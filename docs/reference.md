@@ -10,7 +10,9 @@ The README keeps the pitch, the six capabilities and the engine matrix — this 
 
 ### macOS: download the app (easiest — no Node required)
 
-Grab `PopAgent-<version>-arm64.dmg` (Apple Silicon) from [Releases](https://github.com/duzhenxun/pop-agent/releases/latest) and drag it into `/Applications` — **no Node, no terminal**. The runtime ships inside the app; double-click and you have the whole workbench.
+Grab `PopAgent-macOS-arm64.dmg` (Apple Silicon) from [Releases](https://github.com/duzhenxun/pop-agent/releases/latest) and drag it into `/Applications` — **no Node, no terminal**. The runtime ships inside the app; double-click and you have the whole workbench.
+
+> The dmg filename stopped carrying the version in 0.1.10 so the site can link to one fixed URL; older releases show the same thing as `PopAgent-<version>-arm64.dmg`.
 
 > Intel Macs: use the npm route below for now (or run the arm64 build under Rosetta).
 

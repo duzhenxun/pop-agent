@@ -5,7 +5,8 @@
 > 链接里的 UTM 按 `docs/promotion-links.md` 的约定替换（`utm_medium` / `utm_campaign` 别省），
 > 两周后才能回答「哪条带来了真实安装」。
 >
-> 状态：已按 **v0.1.8** 核对（5 个引擎、Node ≥ 22.19、dmg 仅 Apple Silicon）。
+> 状态：内容与 5 个引擎、Node ≥ 22.19、dmg 仅 Apple Silicon 这些事实对得上；**发之前按当前版本再核一遍**
+>（引擎列表与能力矩阵看 `README.md`，版本会变，这份稿里的硬事实不会自动跟着变）。
 
 ---
 
