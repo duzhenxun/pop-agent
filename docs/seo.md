@@ -24,29 +24,62 @@ https://www.baidu.com/s?wd=site%3Apop.xs25.cn
 
 ## 2. 必须先做的一件事：放行百度
 
-`curl -s https://pop.xs25.cn/robots.txt` 会看到 Cloudflare 注入的一段托管内容，里面：
+`curl -s https://pop.xs25.cn/robots.txt` 会看到 Cloudflare 先塞进来一段托管内容，我们自己的文件排在它后面：
 
 ```
+# BEGIN Cloudflare Managed content
+User-agent: *
+Content-Signal: search=yes,ai-train=no,use=reference
+Allow: /
+
+# Training crawlers
+User-agent: GPTBot
+Disallow: /
+...
 User-agent: Baiduspider
 Disallow: /
+...
+# END Cloudflare Managed Content
 ```
 
-**这条不改，百度侧做什么都没用**（收录为零，站长平台提交也只会报「robots 限制」）：
+**Baiduspider 被 Cloudflare 归进「训练类爬虫」**，所以它跟着 `GPTBot` / `ClaudeBot` 一起被整段 Disallow。
+这条不改，百度侧做什么都没用（收录为零，站长平台提交也只会报「robots 限制」）。
 
-> Cloudflare Dashboard → 选 `xs25.cn` zone → Security → **AI Crawl Control / Bots** →
-> 找到 managed robots.txt（Content Signals）→ 把 **Baiduspider 放行**，
-> 或者直接关掉这个托管注入（关掉之后 `docs/site/robots.txt` 自己那份生效）。
+### 关掉它：两条路，先选一条
 
-改完确认：
+| 绕法 | 效果 | 什么时候用 |
+|---|---|---|
+| `--allow-training`（只放开训练类爬虫） | 托管内容还在（`Content-Signal` 头保留），但那批指名 Disallow 全松开 | 还想保留「不接受 AI 训练」的立场 |
+| `--fix`（不让 Cloudflare 托管 robots.txt） | robots.txt 完全以本仓库的 `docs/site/robots.txt` 为准 | **推荐**：规则只有一份，能在 git 里 review、能回滚 |
+
+**A. 用脚本（要一个带 `Zone → Bot Management → Edit` 的 API token）**
 
 ```bash
-curl -s https://pop.xs25.cn/robots.txt | grep -i -A1 baiduspider || echo "已放行"
+CLOUDFLARE_API_TOKEN=xxx node scripts/cf-robots.mjs            # 先体检（Read 权限就够）
+CLOUDFLARE_API_TOKEN=xxx node scripts/cf-robots.mjs --fix      # 或者 --allow-training
+node scripts/cf-robots.mjs                                     # 再跑一次确认线上已生效（exit 0）
+```
+
+> wrangler 的 OAuth 登录态**不行**：实测 PUT 返回 `Authentication error`。要单独建 token。
+
+**B. 网页上点（不用建 token）**
+
+1. Cloudflare Dashboard → 选 `xs25.cn` 这个域
+2. **Security → Settings**，用筛选器选 **Bot traffic**
+3. 找到 **「Set your preference to block training in robots.txt」**，关掉
+   （同一页还有 Managed robots.txt / Content Signals 的开关，要彻底交还控制权就一起关）
+
+两个字段名记在这儿，以后看 API 对照：`ai_training`（训练类爬虫偏好）、`is_robots_txt_managed`（是否托管整份 robots.txt）。
+
+改完确认（有 `Sitemap:` 行、没有 `Baiduspider … Disallow: /`、没有 `BEGIN Cloudflare Managed content`）：
+
+```bash
+curl -s https://pop.xs25.cn/robots.txt
 ```
 
 > 顺带一提：这段托管内容还挡了 GPTBot / ClaudeBot / Bytespider 等一批 AI 抓取器。
-> 对「AI 搜索里能不能提到你」有影响——本项目要不要被 AI 训练/引用，是个取舍，这里只提醒存在这个开关。
-
----
+> 对「AI 搜索里会不会提到你」有影响 —— 关掉它意味着这些都放开了。
+> 真想挡，就在 `docs/site/robots.txt` 里显式写 User-agent 段，看得见、可 review、可回滚。
 
 ## 3. 三个站长平台（各 10 分钟，都要你本人登录）
 
