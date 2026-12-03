@@ -21,8 +21,8 @@ const WRITE_TOOL =
 /** 跑命令类工具名 */
 const COMMAND_TOOL = /(^|__)(bash|shell|run_command|run_shell_command|exec|execute|command|terminal)$/i;
 
-const PATH_KEYS = ["path", "file_path", "filePath"];
-const COMMAND_KEYS = ["command", "cmd", "script"];
+const PATH_KEYS = ["path", "file_path", "filePath", "Path", "TargetFile", "target_file"];
+const COMMAND_KEYS = ["command", "cmd", "script", "CommandLine", "command_line"];
 
 function argsOf(block: MessageBlock): Record<string, unknown> | null {
 	if (block.kind !== "tool") return null;

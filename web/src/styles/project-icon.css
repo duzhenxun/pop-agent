@@ -215,25 +215,6 @@
 	box-shadow: none;
 }
 
-/* 收起后的小竖条按钮 */
-.side-expand {
-	flex: none;
-	width: 26px;
-	align-self: stretch;
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	background: var(--bg-elev);
-	color: var(--text-dim);
-	font: inherit;
-	font-size: 17px;
-	cursor: pointer;
-}
-
-.side-expand:hover {
-	color: var(--accent);
-	border-color: var(--accent-dim);
-}
-
 /* ---- 收起态：活动栏（类 VS Code）---- */
 .activity-bar {
 	flex: none;
@@ -384,201 +365,149 @@
 	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-/* 分割线上那颗「收起」小箭头：**垂直居中**、骑在分割线上（压着线）。
+/* ---- 侧栏收起 / 展开：统一贴边 D 形磨砂耳柄（桌面 & 手机同一套语言）----
  *
- * 原来贴在侧栏最上面（`top: 0`），用户 2026-11-23：「这个往中间放放呢」——
- * 侧栏一长，贴在顶边那颗就跑到视野外了；居中之后不管侧栏多高，它总在眼睛那一带，
- * 也跟手机上那颗（早就 `top: 50%`）同一套手感。
- *
- * 它盖在拖拽条（7px）中间，所以按下时要 stopPropagation，否则会被当成一次拖动。
- *
- * 可见度：原来 opacity 0.55 + --text-faint，淡到几乎看不见（用户反馈「找不到」）——
- * 现在底色、边框、箭头都提亮一档，默认就能看清，hover 再变主色。 */
-.side-collapse {
-	position: absolute;
-	/* `translateY(-50%)` 必须跟着 top 一起写：只改 top 会把按钮的上沿对到中线，看着偏下半格 */
+ * 相比旧版全圆角胶囊（左缘顶在直边上显得笨重且像贴上去的药丸），
+ * D 形耳柄（`border-radius: 0 9px 9px 0; border-left: none`）严丝合缝贴合分割线 / 屏幕左缘：
+ *   - 平时低调半透明，不抢对话与侧栏注意力；
+ *   - 悬停 / 靠近拖拽线 / 按住时轻微外探并亮起主题色，手感利落。 */
+.side-collapse,
+.side-expand {
 	top: 50%;
 	transform: translateY(-50%);
-	/* 以分割线为中心（14px 宽 → 线两边各 7px），不再往侧栏里多伸，免得盖住行尾的 📌 与「⋯」 */
-	right: -7px;
-	/* 要压过分栏模式下抬到 8 的拖拽线（`.app-split .side-resizer`），否则线会盖住收起按钮 */
-	z-index: 9;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 14px;
-	height: 34px;
-	padding: 0;
-	border: 1px solid var(--border-strong, var(--border));
-	border-radius: 999px;
-	background: var(--bg);
-	color: var(--text-dim);
+	width: 15px;
+	height: 40px;
+	padding: 0 1px 0 0;
+	border: 1px solid color-mix(in srgb, var(--border-strong, var(--border)) 72%, transparent);
+	border-left: none;
+	border-radius: 0 9px 9px 0;
+	background: color-mix(in srgb, var(--bg-elev) 84%, transparent);
+	-webkit-backdrop-filter: blur(8px);
+	backdrop-filter: blur(8px);
+	color: var(--text-faint);
 	cursor: pointer;
-	/* 不透明：以前 0.92 会让下面的蓝色拖拽线透出来，看起来像线压在按钮上 */
-	opacity: 1;
-	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+	opacity: 0.78;
+	box-shadow: 2px 0 8px rgb(0 0 0 / 5%);
 	transition:
-		opacity 0.12s ease,
-		color 0.12s ease,
-		border-color 0.12s ease;
+		width 0.14s ease,
+		right 0.14s ease,
+		opacity 0.14s ease,
+		color 0.14s ease,
+		background 0.14s ease,
+		border-color 0.14s ease,
+		box-shadow 0.14s ease;
 }
 
-.side-collapse svg {
-	width: 12px;
-	height: 12px;
-	stroke-width: 2.2; /* 箭头本身也加粗一点：12px 下 1.8 太细，扫一眼看不到 */
+.side-collapse {
+	position: absolute;
+	/* 严丝合缝贴在侧栏分割线外侧：不遮挡侧栏行尾的 📌 / ⋯ / 转圈图标 */
+	right: -15px;
+	/* 要压过分栏模式下抬到 8 的拖拽线（`.app-split .side-resizer`），否则线会盖住收起按钮 */
+	z-index: 9;
 }
 
-.side-collapse:hover,
-.side-collapse:focus-visible {
-	opacity: 1;
-	color: var(--accent);
-	border-color: var(--accent-dim);
-}
-
-/* 鼠标放到竖线（拖拽条）上时，按钮也要在上方显示并提亮，告诉用户「这里可以点」 */
-.side-host:has(.side-resizer:hover) .side-collapse,
-.side-host:has(.side-resizer:active) .side-collapse {
-	color: var(--accent);
-	border-color: var(--accent-dim);
-}
-
-/* 手机：抽屉的「收起」也是这颗（用户：「手机版的也一样哦」）。
- *
- * 位置（用户 2026-10-30：「放在屏幕中间，方便我用手去点」）：原来是「顶栏底边 + 8px」，
- * 拇指得往上勾；现在整屏**垂直居中**（`top: 50%`），横向仍贴在抽屉右边缘内侧 4px。
- * 两条细节必须一起写，否则它会“跟着列表滚走”：
- *   ① `position: fixed`：抽屉自己就是那个滚动容器（`.side-host { overflow-y: auto }`），
- *      绝对定位的子孙是**跟着内容滚**的 —— 写 absolute 时往下滑两行，手柄就滑没了；
- *   ② 横向不能用 `right`：fixed 的 `right` 是屏幕右边，不是抽屉右边。得拿抽屉宽度算
- *      （`--drawer-w`，见 responsive.css），抽屉右边缘内缩 4px。
- *
- * 也顺手修过一次“超宽”（同一天更早：「超过宽度了，都出来左右的滚动条了」）：
- * 以前这里是 `right: -12px`，手柄凸到抽屉外面，把 `.side-host` 撑成 296 → 308，
- * 于是在抽屉里左右一拖就滑出白条、还多一条横向滚动条。现在收在边内，`overflow-x: hidden` 兜底。
- *
- * 尺寸：20×32（用户：「按钮有点大，调小点」）—— 跟「展开」那颗完全同值，
- * 收起/展开本来就该是同一颗钮的两个面。 */
-.is-mobile-shell .side-collapse {
-	position: fixed;
-	top: 50%;
-	right: auto;
-	/* **挪到抽屉外面**（用户 2026-10-30：「这个收起的标跟那个（行尾的 ⋯）压在一块儿了」）：
-	 * 抽屉右边缘再往右 2px —— 落在那条 1/3 的遮罩上。为什么这儿最安全：
-	 *   ① 行尾那颗「⋯」在抽屉**里面**（right: 0，36px），挪出来就没有任何重叠；
-	 *   ② 这块区域本来「点一下就是收起抽屉」（`.side-backdrop`），
-	 *      所以手柄压在这儿不会抢走别的手势，还顺势跟遮罩成了同一个动作。 */
-	left: calc(var(--drawer-w, clamp(260px, 76vw, 340px)) + 2px);
-	transform: translateY(-50%);
-	width: 20px;
-	height: 32px;
-	/* 按压式（用户：「改成按压式的，按住它弹出来」）：
-	 * 平时是半透明的一小片（看得见、但不像按钮），按住的那一下才「弹」出来 ——
-	 * 变实、变大一点、变主色，松开就执行收起。 */
-	/* 2026-11-23（用户：「这个按钮有点突兀」）：手机上默认**不画那个白胶囊** ——
-	 * 抽屉开着时它正压在遮罩上，一块半透明白色圆角砖特别跳。
-	 * 现在平时只有一枚淡淡的「‹」躺在遮罩上（无底色、无描边、无投影），
-	 * 按住 / 悬停才「弹」出实底与主色（按压式的原意保留，视觉噪点去掉）。 */
-	/* 半透明磨砂小片（不是原来的实白胶囊，也不是全透明）：压在暗遮罩上不跳，
-	 * 但一眼又还在。按住 / 悬停时才变成实底 + 主色。 */
-	opacity: 0.85;
-	background: color-mix(in srgb, var(--bg) 58%, transparent);
-	-webkit-backdrop-filter: blur(6px);
-	backdrop-filter: blur(6px);
-	border-color: color-mix(in srgb, var(--border) 60%, transparent);
-	box-shadow: none;
-	color: var(--text-dim);
-	transition:
-		opacity 0.12s ease,
-		transform 0.12s ease,
-		color 0.12s ease,
-		background 0.12s ease,
-		border-color 0.12s ease,
-		box-shadow 0.12s ease;
-}
-
-.is-mobile-shell .side-collapse:hover,
-.is-mobile-shell .side-collapse:focus-visible {
-	opacity: 0.9;
-	background: var(--bg);
-	border-color: var(--border-strong);
-}
-
-.is-mobile-shell .side-collapse:active {
-	opacity: 1;
-	transform: translateY(-50%) scale(1.12);
-	background: var(--bg);
-	color: var(--accent);
-	border-color: var(--accent-dim);
-	box-shadow: 0 2px 10px rgb(0 0 0 / 22%);
-}
-
-/*
- * 「展开项目列表」：**收起/展开是同一颗钮的两个面** —— 位置、尺寸、配色全部对齐
- * `.side-collapse`（用户 2026-11-23：「这个收起时显示的这个图片，与没有收起时位置要统一、样式也要统一」）。
- *
- * 对齐的三样东西：
- *   ① 位置：**垂直居中**。收起那颗居中于 `.side-host`，这颗居中于 `.app-main` —— 两者同高
- *      （app-bar.css 末尾把 `.app-main` 的内边距清成了 0，所以不必再补任何偏移；实测两颗中线一致）；
- *   ② 尺寸：14×34 胶囊（原来 16×34 的半圆「舌形」，hover 还会长到 22px，看着像另一颗钮）；
- *   ③ 配色：`--bg` 底、`--border-strong` 描边、`--text-dim` 箭头、同一层 1px 阴影，
- *      hover / 聚焦只变主色（不再变宽）。
- * 唯一的差别是方向（‹ / ›）和左右：收起那颗骑在分割线上（`right: -7px`），
- * 展开这颗贴着窗口左缘（`left: 0`）—— 线外侧就是窗口外了，只能整颗留在里面。
- */
 .side-expand {
 	position: absolute;
 	left: 0;
-	top: 50%;
-	transform: translateY(-50%);
 	z-index: 30; /* 压过正文与滚动条，但低于弹窗（60+）与提示（toast） */
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 14px;
-	height: 34px;
-	padding: 0;
-	border: 1px solid var(--border-strong, var(--border));
-	border-radius: 999px;
-	background: var(--bg);
-	color: var(--text-dim);
-	cursor: pointer;
-	opacity: 1;
-	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-	transition:
-		color 0.12s ease,
-		border-color 0.12s ease;
 }
 
+.side-collapse svg,
 .side-expand svg {
-	width: 12px;
-	height: 12px;
-	stroke-width: 2.2;
+	width: 11px;
+	height: 11px;
+	stroke-width: 1.9;
+	flex: none;
 }
 
+.side-collapse:hover,
+.side-collapse:focus-visible,
 .side-expand:hover,
 .side-expand:focus-visible {
+	width: 19px;
+	opacity: 1;
+	background: var(--bg-elev);
 	color: var(--accent);
-	border-color: var(--accent-dim);
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	box-shadow: 2px 0 10px rgb(0 0 0 / 9%);
 }
 
-/* 手机：**屏幕左边垂直居中**的一颗悬浮钮（用户 2026-10-30：「放下居中，方便用手点」），
- * 尺寸收到 20×32（同一条：「按钮有点大，调小点」，原来 24×40）。
- * 用 `fixed` 而不是继承桌面那套「绝对定位在 `.app-main` 顶边 + 8px」：
- * 它此刻是「贴屏幕左边缘的悬浮钮」，消息怎么滚它都不该动；
- * `top: 8px` 那种落点是为鼠标准备的，拇指够不到。 */
+.side-collapse:hover,
+.side-collapse:focus-visible,
+.side-host:has(.side-resizer:hover) .side-collapse,
+.side-host:has(.side-resizer:active) .side-collapse {
+	width: 19px;
+	right: -19px;
+	opacity: 1;
+	background: var(--bg-elev);
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	box-shadow: 2px 0 10px rgb(0 0 0 / 9%);
+}
+
+/* 手机端：收起与展开同样统一为贴边磨砂 D 形耳柄（44px 高方便拇指点按，18px 窄不挡字）
+ *   - 展开态（`.side-collapse`）：紧贴抽屉右边缘外侧（`left: var(--drawer-w)`，无悬空缝隙）；
+ *   - 收起态（`.side-expand`）：紧贴屏幕左边缘（`left: 0`）。
+ * 均使用 `position: fixed` + `--vvtop / --vvh` 垂直居中，滚消息或滑抽屉都不跑位。 */
+.is-mobile-shell .side-collapse,
 .is-mobile-shell .side-expand {
 	position: fixed;
-	top: 50%;
-	left: 0;
+	top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh) / 2);
+	right: auto;
 	transform: translateY(-50%);
-	width: 20px;
-	height: 32px;
+	width: 18px;
+	height: 44px;
+	padding: 0 2px 0 0;
+	border-radius: 0 11px 11px 0;
+	border: 1px solid color-mix(in srgb, var(--border-strong, var(--border)) 65%, transparent);
+	border-left: none;
+	background: color-mix(in srgb, var(--bg-elev) 76%, transparent);
+	-webkit-backdrop-filter: blur(10px);
+	backdrop-filter: blur(10px);
+	color: var(--text-dim);
+	opacity: 0.9;
+	box-shadow: 2px 0 10px rgb(0 0 0 / 10%);
 }
 
+.is-mobile-shell .side-collapse {
+	z-index: 41;
+	left: var(--drawer-w, clamp(260px, 76vw, 340px));
+}
+
+.is-mobile-shell .side-expand {
+	z-index: 30;
+	left: 0;
+}
+
+.is-mobile-shell .side-collapse svg,
+.is-mobile-shell .side-expand svg {
+	width: 12px;
+	height: 12px;
+	stroke-width: 2;
+}
+
+.is-mobile-shell .side-collapse:hover,
+.is-mobile-shell .side-collapse:focus-visible,
 .is-mobile-shell .side-expand:hover,
 .is-mobile-shell .side-expand:focus-visible {
-	width: 20px; /* 手机这颗本来就定宽 20，覆盖桌面那套 hover 规则（现在也不再加宽，留着防回归） */
+	width: 18px;
+	right: auto;
+	opacity: 1;
+	background: var(--bg-elev);
+	border-color: color-mix(in srgb, var(--border-strong, var(--border)) 85%, transparent);
+}
+
+.is-mobile-shell .side-collapse:active,
+.is-mobile-shell .side-expand:active {
+	width: 22px;
+	opacity: 1;
+	background: var(--bg-elev);
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	box-shadow: 2px 0 12px rgb(0 0 0 / 16%);
 }
 
 /* 铺开 / 分栏时：右侧面板（z-index 6）整块贴在侧栏右边，会盖住侧栏边缘这 8px，

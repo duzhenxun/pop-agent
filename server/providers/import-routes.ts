@@ -35,7 +35,25 @@ function noCredentialMessage(credential: ProviderCredential): string {
 		: "这个 provider 还没有 api key";
 }
 
-/** 拉远端模型清单：api key 走 OpenAI 兼容的 /models；订阅登录（Codex）走 /codex/models */
+/** 判断是不是 OpenAI Codex 订阅协议（只有它走 ChatGPT `/codex/*` 与 `chatgpt-account-id`） */
+function isCodexOAuth(provider: string, api?: string): boolean {
+	return provider === "openai-codex" || api === "openai-codex-responses";
+}
+
+/** 引擎侧 `probeModel` 结果 → 逐模型测试响应体 */
+function probeResponse(probed: ModelProbeResult): Record<string, unknown> {
+	return probed.ok
+		? {
+				ok: true,
+				// 面板上显示「多久才动」：首字延迟优先，拿不到才退回整轮耗时
+				latencyMs: probed.ttftMs ?? probed.totalMs,
+				source: "engine",
+				message: probeSummary(probed),
+			}
+		: { ok: false, source: "engine", message: probed.message };
+}
+
+/** 拉远端模型清单：api key 走 OpenAI 兼容的 /models；订阅登录仅 Codex 有 /codex/models */
 async function remoteModels(
 	options: { store: ProviderStore },
 	provider: string,
@@ -44,6 +62,9 @@ async function remoteModels(
 ): Promise<Awaited<ReturnType<typeof listRemoteModels>> | Awaited<ReturnType<typeof listCodexModels>>> {
 	const headers = await options.store.readHeaders(provider);
 	if (credential.kind === "oauth") {
+		if (!isCodexOAuth(provider, view.api)) {
+			return { ok: false, message: "当前订阅服务不支持远端拉取模型清单（模型由引擎目录或扩展提供）" };
+		}
 		return listCodexModels({
 			baseUrl: view.baseUrl,
 			access: credential.access,
@@ -64,6 +85,8 @@ export function registerImportRoutes(
 		onChange?: () => void | Promise<void>;
 		/** 内置 provider 池：store.get 不传就查不到「官方内置」（opencode-go 这类） */
 		builtinProviders?: () => Promise<BuiltinProvider[]>;
+		/** 引擎侧探针（非 Codex 的订阅验证走引擎自己的 streamSimple，不假装是 Codex） */
+		probeModel?: (modelId: string) => Promise<ModelProbeResult>;
 		/**
 		 * 模型规格查询（models.dev）：导入时顺手把**新加的**模型规格填上。
 		 * 查不到就留空（不猜），结果里用 `notFound` 告诉界面；已存在的模型（skipped）不动，保留用户填过的值。
@@ -121,18 +144,21 @@ export function registerImportRoutes(
 			return;
 		}
 		const headers = body?.headers ?? (body?.provider ? await options.store.readHeaders(body.provider) : {});
-		// 订阅登录（Codex）：没有 /v1/models，只能走 /codex/models
+		// 订阅登录：只有 Codex 有 /codex/models，其余订阅的模型由引擎目录 / 扩展提供
+		const effectiveApi = (body?.api ?? stored?.api) || undefined;
 		const result =
 			credential.kind === "oauth"
-				? await listCodexModels({
-						baseUrl,
-						access: credential.access,
-						accountId: credential.accountId,
-						...(Object.keys(headers ?? {}).length > 0 ? { headers } : {}),
-					})
+				? isCodexOAuth(body?.provider ?? "", effectiveApi)
+					? await listCodexModels({
+							baseUrl,
+							access: credential.access,
+							accountId: credential.accountId,
+							...(Object.keys(headers ?? {}).length > 0 ? { headers } : {}),
+						})
+					: { ok: false as const, message: "当前订阅服务不支持远端拉取模型清单（模型由引擎目录或扩展提供）" }
 				: await listRemoteModels({
 						baseUrl,
-						api: (body?.api ?? stored?.api) || undefined,
+						api: effectiveApi,
 						apiKey: credential.key,
 						...(Object.keys(headers ?? {}).length > 0 ? { headers } : {}),
 					});
@@ -168,11 +194,22 @@ export function registerImportRoutes(
 			return;
 		}
 		const headers = body?.headers ?? (body?.provider ? await options.store.readHeaders(body.provider) : {});
-		// 订阅登录（Codex）：/models 不存在，得发一次最小的 /codex/responses
+		// 订阅登录：优先交给引擎自己探测（各家 OAuth 协议不同，且引擎会处理 token 刷新）；
+		// 仅 Codex 在没有引擎探针时走直连 /codex/responses。
 		if (credential.kind === "oauth") {
 			const modelId = body?.modelId?.trim() ?? "";
 			if (modelId === "") {
 				response.status(400).json({ error: { code: "verify.no_model", message: "先填一个模型 id 再测试" } });
+				return;
+			}
+			const providerId = body?.provider?.trim() ?? "";
+			if (options.probeModel && providerId !== "" && !isCodexOAuth(providerId, body?.api)) {
+				const probed = await options.probeModel(`${providerId}/${modelId}`);
+				response.status(probed.ok ? 200 : 400).json(probeResponse(probed));
+				return;
+			}
+			if (!isCodexOAuth(providerId, body?.api)) {
+				response.status(400).json({ ok: false, message: "当前订阅服务不支持直连 HTTP 验证，请通过引擎测速或直接对话测试" });
 				return;
 			}
 			const result = await testCodex({
@@ -291,6 +328,8 @@ export function registerCatalogRoutes(
 		// 凭证可能是 api key，也可能是订阅登录写进去的 OAuth access token（Codex 就是后者）。
 		// 两条路的端点/鉴权头完全不同，不能拿 `/chat/completions` 去测 Codex。
 		const credential = await options.store.readCredential(provider);
+		const full = `${provider}/${request.params.modelId}`;
+		const engineCanRun = options.engineModels?.().some((model) => model.id === full) ?? false;
 		if (credential.kind === "none") {
 			/**
 			 * 工作台手里没有凭证 —— **不代表用不了**：opencode 的 key 在环境变量 `OPENCODE_API_KEY` 里，
@@ -298,21 +337,8 @@ export function registerCatalogRoutes(
 			 * 所以：引擎当前报了这个模型，就让它自己跑一次（见 options.probeModel）；
 			 * 引擎连报都没报（没登录的 provider），才回「还没配凭证」那句人话。
 			 */
-			const full = `${provider}/${request.params.modelId}`;
-			const engineCanRun = options.engineModels?.().some((model) => model.id === full) ?? false;
 			if (options.probeModel && engineCanRun) {
-				const probed = await options.probeModel(full);
-				response.json(
-					probed.ok
-						? {
-								ok: true,
-								// 面板上显示「多久才动」：首字延迟优先，拿不到才退回整轮耗时
-								latencyMs: probed.ttftMs ?? probed.totalMs,
-								source: "engine",
-								message: probeSummary(probed),
-							}
-						: { ok: false, source: "engine", message: probed.message },
-				);
+				response.json(probeResponse(await options.probeModel(full)));
 				return;
 			}
 			response
@@ -329,22 +355,34 @@ export function registerCatalogRoutes(
 		const modelView = view.models.find((model) => model.id === request.params.modelId);
 		const baseUrl = modelView?.baseUrl ?? view.baseUrl;
 		const api = modelView?.api ?? view.api;
-		const result =
-			credential.kind === "oauth"
-				? await testCodex({
-						baseUrl,
-						modelId: request.params.modelId,
-						access: credential.access,
-						accountId: credential.accountId,
-						...(Object.keys(headers).length > 0 ? { headers } : {}),
-					})
-				: await options.testModel({
-						baseUrl,
-						api,
-						apiKey: credential.key,
-						modelId: request.params.modelId,
-						headers,
-					});
+		if (credential.kind === "oauth") {
+			// 所有 OAuth 订阅优先走引擎自己的 streamSimple（自动刷新 token、走各家/扩展协议、量首字与出字速度）；
+			// 只有明确是 Codex 且引擎探针不可用时，才兜底直连 /codex/responses。
+			if (options.probeModel && (engineCanRun || !isCodexOAuth(provider, api))) {
+				response.json(probeResponse(await options.probeModel(full)));
+				return;
+			}
+			if (isCodexOAuth(provider, api)) {
+				const result = await testCodex({
+					baseUrl,
+					modelId: request.params.modelId,
+					access: credential.access,
+					accountId: credential.accountId,
+					...(Object.keys(headers).length > 0 ? { headers } : {}),
+				});
+				response.json(result);
+				return;
+			}
+			response.json({ ok: false, message: "当前订阅服务暂不支持直连探测，请直接发起对话测试" });
+			return;
+		}
+		const result = await options.testModel({
+			baseUrl,
+			api,
+			apiKey: credential.key,
+			modelId: request.params.modelId,
+			headers,
+		});
 		response.json(result);
 	});
 }

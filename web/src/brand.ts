@@ -23,6 +23,7 @@ const ENGINE_BRAND_NAMES: Record<string, string> = {
 	opencode: "OcAgent",
 	dsh: "DshAgent",
 	claude: "ClaudeAgent",
+	agy: "AgyAgent",
 };
 
 /** `CODEX` → `Codex`、`OC` → `Oc`（其余字母小写，避免 OCAgent 这种全大写的怪名字） */
@@ -69,5 +70,4 @@ export const UPGRADE_COMMAND = "npm -g install pop-agent@latest";
  * 不带那套东西 —— 哪怕网络能直连 Google，App 里调它也是必死（network 错误）。
  * 所以桌面壳里直接不给这个选项，默认走本地识别。
  */
-export const IS_DESKTOP_SHELL =
-	typeof navigator !== "undefined" && /Electron/i.test(navigator.userAgent);
+export const IS_DESKTOP_SHELL = typeof navigator !== "undefined" && /Electron/i.test(navigator.userAgent);

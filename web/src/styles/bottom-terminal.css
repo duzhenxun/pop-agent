@@ -180,6 +180,6 @@
 }
 
 .is-mobile-shell .workspace .bottom-term {
-	margin-left: max(12px, calc((100% - var(--chat-max-width, 100%)) / 2));
-	margin-right: max(14px, calc((100% - var(--chat-max-width, 100%)) / 2));
+	margin-left: 10px;
+	margin-right: 10px;
 }

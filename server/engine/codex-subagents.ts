@@ -213,18 +213,22 @@ export function codexMultiAgentConfig(input: {
  */
 export function codexSubagentGuidance(input: {
 	enabled: boolean;
-	profiles: { id: string; label: string; description: string }[];
+	profiles: { id: string; label: string; description: string; systemPrompt?: string; tools?: string[] }[];
 	/** 默认 v1：v1 的子代理没有「类型」，模板只作为委派说明（见文件头） */
 	version?: "v1" | "v2";
 }): string | null {
 	const typed = (input.version ?? "v1") === "v2";
 	if (!input.enabled || input.profiles.length === 0) return null;
 	const types = input.profiles
-		.map((profile) =>
-			typed
-				? `- ${agentTypeId(profile.id)}: ${profile.label} — ${profile.description}`
-				: `- ${profile.label}: ${profile.description}`,
-		)
+		.map((profile) => {
+			const writable = !profile.tools || profile.tools.some((t) => t === "bash" || t === "edit" || t === "write");
+			const mode = writable ? "" : " [read-only: do not modify files]";
+			const prompt = profile.systemPrompt?.replace(/\s+/g, " ").trim();
+			const brief = prompt ? ` (${prompt.length > 240 ? `${prompt.slice(0, 240)}…` : prompt})` : "";
+			return typed
+				? `- ${agentTypeId(profile.id)}: ${profile.label} — ${profile.description}${mode}${brief}`
+				: `- ${profile.label}: ${profile.description}${mode}${brief}`;
+		})
 		.join("\n");
 	return [
 		"## Delegating to subagents",

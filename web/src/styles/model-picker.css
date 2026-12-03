@@ -194,12 +194,13 @@
 	display: none;
 }
 
-/* 模型菜单在手机上：整宽底部抽屉，而不是向上弹出的小浮层 */
+/* 模型菜单在手机上：整宽底部抽屉，压过顶栏（45）与侧栏抽屉（40），并贴着可视化视口底边（键盘弹起不被遮挡） */
 .is-mobile-shell .model-sheet-backdrop {
 	display: block;
 	position: fixed;
-	inset: 0;
-	z-index: 30;
+	inset: var(--vvtop, 0px) 0 auto 0;
+	height: var(--vvh, 100dvh);
+	z-index: 55;
 	background: rgb(0 0 0 / 45%);
 }
 
@@ -207,18 +208,24 @@
 	position: fixed;
 	left: 0;
 	right: 0;
-	bottom: 0;
-	top: auto;
-	width: 100vw;
-	/* 旧版 Edge/Chromium 不认 dvh：先给 vh，下面那行再覆盖（PR3） */
+	top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh));
+	bottom: auto;
+	transform: translateY(-100%);
+	width: 100%;
 	max-height: 72vh;
-	max-height: 72dvh;
+	max-height: min(72dvh, calc(var(--vvh, 100dvh) - 48px));
 	border-radius: 14px 14px 0 0;
 	border: none;
 	border-top: 1px solid var(--border-strong, var(--border));
 	padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
-	z-index: 31;
+	z-index: 56;
+	overscroll-behavior: contain;
 	box-shadow: 0 -12px 40px rgb(0 0 0 / 45%);
+}
+
+.is-mobile-shell .model-list {
+	overscroll-behavior: contain;
+	-webkit-overflow-scrolling: touch;
 }
 
 .is-mobile-shell .model-sheet-close {

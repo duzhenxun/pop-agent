@@ -36,6 +36,7 @@ import { makeSubagentToolExtension } from "./pi-subagent-tool.js";
 import { makeCronToolExtension } from "./pi-cron-tool.js";
 import { makeAppearanceToolExtension } from "./pi-appearance-tool.js";
 import { makeCanvasToolExtension } from "./pi-canvas-tool.js";
+import { makeBackgroundTaskToolExtension } from "./pi-bg-tool.js";
 import { enabledSubagentSpecs, readSubagentSettings } from "../subagents/profile-store.js";
 import { readSessionModel } from "./pi-session-model.js";
 import { entriesToUiMessages } from "./pi-transcript.js";
@@ -97,6 +98,8 @@ type PiSdkEngineOptions = {
 	 * 画布是按会话存的，所以除了端口还要把 conversationId 递进去。
 	 */
 	canvas?: () => import("../session/canvas.js").CanvasPort | null;
+	/** 会话里的 `background_task` 工具：启动/查看/停止当前会话的常驻脚本与后台进程 */
+	backgroundTasks?: () => import("../session/background-tasks.js").BackgroundTaskPort | null;
 };
 
 type SessionHandle = {
@@ -627,6 +630,15 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		// 画布工具：把「接下来要做什么」画到右侧画布上（画布按会话存，所以带上 sessionId）
 		if (sessionId !== PREWARM_ID && options.canvas) {
 			extensionFactories.push(makeCanvasToolExtension({ port: options.canvas, conversationId: sessionId }));
+		}
+		if (sessionId !== PREWARM_ID && options.backgroundTasks) {
+			extensionFactories.push(
+				makeBackgroundTaskToolExtension({
+					port: options.backgroundTasks,
+					conversationId: sessionId,
+					workspace,
+				}),
+			);
 		}
 		if (sessionId !== PREWARM_ID) {
 			extensionFactories.push(

@@ -95,12 +95,22 @@ export function StatusBar({
 	 */
 	const stats = snapshot?.sessionStats ?? null;
 	// 上下文用量：sessionStats.contextTokens（最近一条 assistant 的输入侧）÷ 当前模型窗口。
-	// 窗口大小客户端本来就有（快照里带着 providers → 每个模型的规格），不用再问服务端。
-	const [providerName, ...modelRest] = String(snapshot?.model ?? "").split("/");
-	const modelSpec = (snapshot?.providers ?? [])
+	// 优先查 pi 的 providers 规格，非 pi 引擎（agy / codex / claude / opencode / dsh）直接读 snapshot.models 上自动补齐的规格。
+	const currentModelId = String(snapshot?.model ?? "");
+	const [providerName, ...modelRest] = currentModelId.split("/");
+	const providerModelSpec = (snapshot?.providers ?? [])
 		.find((provider) => provider.provider === providerName)
 		?.models.find((model) => model.id === modelRest.join("/"));
+	const engineModelSpec =
+		(snapshot?.models ?? []).find((model) => model.id === currentModelId) ??
+		(currentModelId
+			? (snapshot?.models ?? []).find(
+					(model) => model.id.endsWith(`/${currentModelId}`) || currentModelId.endsWith(`/${model.id}`),
+				)
+			: undefined);
+	const modelSpec = providerModelSpec ?? engineModelSpec;
 	const contextWindow = modelSpec?.contextWindow && modelSpec.contextWindow > 0 ? modelSpec.contextWindow : null;
+	const maxOutputTokens = modelSpec?.maxTokens && modelSpec.maxTokens > 0 ? modelSpec.maxTokens : null;
 	const contextUsed = stats?.contextTokens ?? 0;
 	const contextRatio = contextWindow ? Math.min(1, contextUsed / contextWindow) : 0;
 	const contextPercent = contextWindow ? Math.round(contextRatio * 100) : null;
@@ -331,6 +341,7 @@ export function StatusBar({
 										? `${formatTokens(contextUsed)} / ${formatTokens(contextWindow)}`
 										: formatTokens(contextUsed),
 								],
+								...(maxOutputTokens ? [[t("最大输出", "Max output"), formatTokens(maxOutputTokens)] as [string, string]] : []),
 							].map(([label, value]) => (
 								<div className="status-usage-row" key={label}>
 									<span>{label}</span>

@@ -143,8 +143,29 @@ function realRootOf(root: string): string {
  * 解析一个「点开的路径」。失败时的 `error` 是给人看的一句话，
  * 有多个候选就一并带回去（界面列出来让用户点，而不是让他自己猜）。
  */
+/** 剥离模型/浏览器可能带进来的 `file://` 协议、URL 编码与 `#L123-L145` 行号锚点 */
+function cleanWantedInput(raw: string): string {
+	let value = raw.trim();
+	if (value === "") return "";
+	const hashIndex = value.indexOf("#");
+	if (hashIndex > 0) value = value.slice(0, hashIndex);
+	if (/^file:\/\//i.test(value)) {
+		value = value.slice("file://".length);
+		if (/^localhost\//i.test(value)) value = value.slice("localhost".length);
+		value = value.replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+		if (value.includes("%")) {
+			try {
+				value = decodeURIComponent(value);
+			} catch {
+				/* 保留原串 */
+			}
+		}
+	}
+	return value.trim();
+}
+
 export async function resolveTarget(root: string, rawWanted: string): Promise<TargetResolution> {
-	const wanted = rawWanted.trim();
+	const wanted = cleanWantedInput(rawWanted);
 	if (wanted === "") return { ok: false, error: "没有指定文件" };
 
 	// `~/…`：模型偶尔按家目录写；先展开成绝对路径，后面就跟绝对路径一视同仁

@@ -29,6 +29,7 @@ type LiveDeps = {
 	 * `drop` 在 SSE 断开时清掉这个客户端的记录。
 	 */
 	clientTracker?: {
+		bindEngine?: (clientId: string, engine: string | null) => void;
 		setSlim: (clientId: string, slim: boolean) => void;
 		drop: (clientId: string) => void;
 	};
@@ -104,6 +105,9 @@ export function registerLiveRoutes(app: Express, deps: LiveDeps): void {
 		const send = (text: string) => (compressor ? compressor.write(text) : response.write(text));
 		const sink: Sink = (payload) => send(`data: ${payload}\n\n`);
 		deps.sinks.set(clientId, sink);
+		// 先绑定这个标签页想看的引擎（刷新/重连恢复本标签页的引擎，不互相拽着切）
+		const requestedEngine = typeof request.query?.engine === "string" ? request.query.engine : null;
+		deps.clientTracker?.bindEngine?.(clientId, requestedEngine);
 		// 能力协商：带 slim=1 的客户端由服务端决定「会话清单只在变化时带」
 		deps.clientTracker?.setSlim(clientId, request.query?.slim === "1");
 		// 带上客户端标识前缀：排查「两个设备互相拽着切会话」时，一眼能看出它们是不是同一个 id

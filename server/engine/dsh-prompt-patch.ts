@@ -29,24 +29,38 @@ function indentBlock(text: string): string {
 }
 
 /** 纯函数：生成 patch 文件内容（喂给 `dsh --patch <file>`） */
-export function dshSuggestionPatch(guidance: string): string {
-	return [
-		"# 由 pop-agent 生成（不要手改）：给 dsh 的 system prompt 追加「下一步建议」写法。",
-		"# 改条数请改设置里的「想想」，然后重启工作台 —— dsh 的配置栈是进程启动时 compose 的。",
+export function dshSuggestionPatch(guidance: string, options?: { subagentsEnabled?: boolean }): string {
+	const lines = [
+		"# 由 pop-agent 生成（不要手改）：给 dsh 的 system prompt 追加提示与子代理策略。",
 		"- id: system-prompt",
 		"  config:",
 		"    personaPrefix: |",
 		indentBlock(PERSONA_PREFIX),
 		"    personaSuffix: |",
 		indentBlock(`${PERSONA_SUFFIX}\n\n${guidance}`),
-		"",
-	].join("\n");
+	];
+	if (options?.subagentsEnabled === false) {
+		lines.push(
+			"- id: tool-subagent",
+			"  disabled: true",
+			"- id: tool-subagent-fork",
+			"  disabled: true",
+			"- id: tool-workflow",
+			"  disabled: true",
+		);
+	}
+	lines.push("");
+	return lines.join("\n");
 }
 
 /** 写到一个临时目录里（不污染用户的 `dsh-patches` 目录），返回 patch 文件路径 */
-export function writeDshSuggestionPatch(dir: string, guidance: string): string {
+export function writeDshSuggestionPatch(
+	dir: string,
+	guidance: string,
+	options?: { subagentsEnabled?: boolean },
+): string {
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, "dsh-suggestion-patch.yml");
-	writeFileSync(file, dshSuggestionPatch(guidance), "utf8");
+	writeFileSync(file, dshSuggestionPatch(guidance, options), "utf8");
 	return file;
 }

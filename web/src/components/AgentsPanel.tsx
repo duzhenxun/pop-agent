@@ -125,10 +125,15 @@ export function AgentsPanel() {
 				</div>
 			) : whitelist === false ? (
 				<div className="agents-banner">
-					{t(
-						`${snapshot?.engine} 的子代理由引擎自己发起（模型调 spawn_agent），隔离靠沙箱与审批，所以模板里的工具勾选对它不生效。模板的「名称 + 说明」会作为委派说明注入新会话 —— 想让它真的只读，靠的是审批与沙箱，不是这里的勾选。`,
-						`On ${snapshot?.engine}, subagents are spawned by the engine itself (spawn_agent) and isolated by sandbox + approvals, so the per-tool ticks do not apply. A template's name and description are injected into new sessions as delegation briefs; read-only-ness comes from the sandbox and approvals, not from the ticks.`,
-					)}
+					{snapshot?.engine === "agy"
+						? t(
+								"Antigravity 的子代理通过原生 define_subagent / invoke_subagent 运行：模板的名称、说明与系统指令会自动注入新会话，工具勾选会自动映射为只读或允许写入（EnableWriteTools），运行进度、用量与结果实时显示在对话下方。",
+								"Antigravity runs subagents natively via define_subagent / invoke_subagent: each template's name, description, and system instructions are injected into new sessions, tool ticks map to read-only vs write access (EnableWriteTools), and live progress appears below the conversation.",
+							)
+						: t(
+								`当前引擎（${snapshot?.engine}）的子代理由引擎自身发起，隔离依赖引擎沙箱与审批（非逐工具白名单）。模板的「名称 + 说明 + 系统指令」会自动注入新会话，运行进度与结果实时显示在对话下方。`,
+								`On ${snapshot?.engine}, subagents are spawned by the engine itself and isolated by sandbox + approvals rather than per-tool ticks. Each template's name, description, and instructions are injected into new sessions, and runs appear below the conversation.`,
+							)}
 				</div>
 			) : null}
 

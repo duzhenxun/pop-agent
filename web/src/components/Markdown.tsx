@@ -1,5 +1,15 @@
 import type { Components } from "react-markdown";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+	createContext,
+	memo,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -9,7 +19,9 @@ import {
 	imageSrcOf,
 	isImagePath,
 	languageLabelOf,
+	parseLocalFileHref,
 	promoteImagePaths,
+	safeMarkdownUrlTransform,
 } from "../markdown-media.ts";
 import { openImageViewer } from "../image-viewer.ts";
 import { imageMaxWidthOf } from "../image-display.ts";
@@ -81,9 +93,9 @@ function MessageImage({ src, path, alt }: { src: string; path: string; alt: stri
 	// src 一变就得重试加载，否则后半辈就一直停在“没加载出来”的路径按钮上
 	const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
 	const broken = brokenSrc === src;
-	// 显示与「点开」都用解码后的路径：解析器给的 src 是百分号编码的（见 decodePathOnce），
+	// 显示与「点开」都用剥掉 `file://` 并解码后的真实路径：解析器给的 src 是百分号编码的（见 decodePathOnce），
 	// 直接展示会变成 `%E6%98%A0…`，直接去打开则会变成双重编码 → 「路径不存在」
-	const readable = decodePathOnce(path);
+	const readable = parseLocalFileHref(path)?.path ?? decodePathOnce(path);
 	const ref = useRef<HTMLImageElement | null>(null);
 	const apply = useCallback(() => {
 		const image = ref.current;
@@ -196,31 +208,149 @@ function isImageOnlyParagraph(node: unknown): boolean {
 	return images > 0;
 }
 
+/** 当前是否正处在链接（`UrlLink` / `FileLink`）内部：避免链接套反引号代码时嵌套 `<button>` 或丢掉外层 `href` */
+const InsideLinkContext = createContext(false);
+
 /** 消息里的一条网址：正文 / 行内代码 / 网址清单共用同一条规则 —— 一律新标签页打开 */
 function UrlLink({ href, children }: { href: string; children: ReactNode }) {
 	return (
-		<a
-			className="md-link"
-			href={href}
-			target="_blank"
-			rel="noopener noreferrer"
-			title={tNow("在新标签页打开", "Open in a new tab")}
-		>
-			{children}
-		</a>
+		<InsideLinkContext.Provider value={true}>
+			<a
+				className="md-link"
+				href={href}
+				target="_blank"
+				rel="noopener noreferrer"
+				title={tNow("在新标签页打开", "Open in a new tab")}
+			>
+				{children}
+			</a>
+		</InsideLinkContext.Provider>
+	);
+}
+
+/** 行内代码组件：放在独立函数组件里才能读 InsideLinkContext */
+function MarkdownCode({
+	className,
+	children,
+	...rest
+}: {
+	className?: string;
+	children?: ReactNode;
+	[key: string]: unknown;
+}) {
+	const insideLink = useContext(InsideLinkContext);
+	const language = languageLabelOf(className);
+	const text = String(children).replace(/\n$/, "");
+	// mermaid 走专门组件（懒加载 + 失败回落），不当普通代码块
+	if (language === "mermaid") return <MermaidDiagram code={text} />;
+	const isBlock = language !== "" || (typeof children === "string" && children.includes("\n"));
+	if (!isBlock) {
+		// 已经被外层 Markdown 链接包住（例如 `[`poster.html`](file:///Users/me/Desktop/poster.html)`）：
+		// 保持纯 `<code>`，把点击交给外层链接（外层有完整路径，内层只有文件名）
+		if (insideLink) {
+			return (
+				<code className={className} {...rest}>
+					{children}
+				</code>
+			);
+		}
+		// 行内代码整段就是个网址（`https://host/a/index.html`）→ 就是个网址，新标签页打开。
+		// 必须排在 looksLikePath 前面：`.html` 这类后缀在路径白名单里，晚了就变成路径按钮了
+		if (isUrl(text)) return <UrlLink href={text.trim()}>{children}</UrlLink>;
+		// 行内代码整段就是个路径（`docs/report.html`）→ 点它直接在右侧预览
+		if (looksLikePath(text)) {
+			return (
+				<button
+					type="button"
+					className="md-path"
+					title={tNow("在右侧预览这个文件", "Preview this file on the right")}
+					onClick={() => openPathFromMessage(text.trim())}
+				>
+					{children}
+				</button>
+			);
+		}
+		return (
+			<code className={className} {...rest}>
+				{children}
+			</code>
+		);
+	}
+	// 路径清单（报告产物 / 目录树）：逐行渲染，把路径变成可点的按钮。
+	// 代价是这一块不再上色 —— 可点比好看重要，而且这类块本来也没什么语法。
+	if (looksLikePathListing(text)) {
+		return (
+			<>
+				{language ? <span className="md-lang">{language}</span> : null}
+				<code className={`${className ?? ""} md-path-block`} {...rest}>
+					{text.split("\n").map((line, index) => (
+						<span className="md-path-line" key={index}>
+							{pathTokens(line).map((part, partIndex) =>
+								part.url ? (
+									<UrlLink key={partIndex} href={part.url}>
+										{part.text}
+									</UrlLink>
+								) : part.path ? (
+									<button
+										type="button"
+										key={partIndex}
+										className="md-path"
+										title={tNow("在右侧预览这个文件", "Preview this file on the right")}
+										onClick={() => openPathFromMessage(part.path!)}
+									>
+										{part.text}
+									</button>
+								) : (
+									<span key={partIndex}>{part.text}</span>
+								),
+							)}
+							{"\n"}
+						</span>
+					))}
+				</code>
+			</>
+		);
+	}
+	return (
+		<>
+			{language ? <span className="md-lang">{language}</span> : null}
+			<code className={className} {...rest}>
+				{children}
+			</code>
+		</>
 	);
 }
 
 const components: Components = {
 	a: ({ href, children }) => {
-		// 链接指向本地图片（`[shot.png](/abs/shot.png)`）：直接当图显示，不用用户再点一次
+		// 1) 链接指向本地图片（`[shot.png](/abs/shot.png)` / `[shot.png](file:///abs/shot.png)`）：直接当图显示
 		if (typeof href === "string" && !/^https?:\/\//i.test(href) && isImagePath(href)) {
-			const local = imageSrcOf(href);
-			if (local) return <MessageImage src={local} path={href} alt={typeof children === "string" ? children : ""} />;
+			const localSrc = imageSrcOf(href);
+			if (localSrc)
+				return <MessageImage src={localSrc} path={href} alt={typeof children === "string" ? children : ""} />;
 		}
-		const safe = typeof href === "string" && /^https?:\/\//i.test(href);
-		// 正文里的链接与行内代码里的网址走同一个组件：一律新标签页 + noopener
-		if (safe) return <UrlLink href={href}>{children}</UrlLink>;
+		// 2) 外链（http(s) / mailto）：一律新标签页 + noopener
+		if (typeof href === "string" && /^(https?:\/\/|mailto:)/i.test(href)) {
+			return <UrlLink href={href}>{children}</UrlLink>;
+		}
+		// 3) 本地文件链接（`file:///Users/...`、`/abs/path`、`docs/a.md#L10-L20`）：点击在右侧预览面板按完整路径打开
+		if (typeof href === "string") {
+			const local = parseLocalFileHref(href);
+			if (local) {
+				return (
+					<InsideLinkContext.Provider value={true}>
+						<button
+							type="button"
+							className="md-path"
+							title={tNow(`在右侧预览：${local.path}`, `Preview on the right: ${local.path}`)}
+							onClick={() => openPathFromMessage(local.path, local.line)}
+						>
+							{children}
+						</button>
+					</InsideLinkContext.Provider>
+				);
+			}
+		}
 		return (
 			<a className="md-link" target="_blank" rel="noopener noreferrer">
 				{children}
@@ -252,79 +382,11 @@ const components: Components = {
 			</div>
 		);
 	},
-	code: ({ className, children, ...rest }) => {
-		const language = languageLabelOf(className);
-		const text = String(children).replace(/\n$/, "");
-		// mermaid 走专门组件（懒加载 + 失败回落），不当普通代码块
-		if (language === "mermaid") return <MermaidDiagram code={text} />;
-		const isBlock = language !== "" || (typeof children === "string" && children.includes("\n"));
-		if (!isBlock) {
-			// 行内代码整段就是个网址（`https://host/a/index.html`）→ 就是个网址，新标签页打开。
-			// 必须排在 looksLikePath 前面：`.html` 这类后缀在路径白名单里，晚了就变成路径按钮了
-			if (isUrl(text)) return <UrlLink href={text.trim()}>{children}</UrlLink>;
-			// 行内代码整段就是个路径（`docs/report.html`）→ 点它直接在右侧预览
-			if (looksLikePath(text)) {
-				return (
-					<button
-						type="button"
-						className="md-path"
-						title={tNow("在右侧预览这个文件", "Preview this file on the right")}
-						onClick={() => openPathFromMessage(text.trim())}
-					>
-						{children}
-					</button>
-				);
-			}
-			return (
-				<code className={className} {...rest}>
-					{children}
-				</code>
-			);
-		}
-		// 路径清单（报告产物 / 目录树）：逐行渲染，把路径变成可点的按钮。
-		// 代价是这一块不再上色 —— 可点比好看重要，而且这类块本来也没什么语法。
-		if (looksLikePathListing(text)) {
-			return (
-				<>
-					{language ? <span className="md-lang">{language}</span> : null}
-					<code className={`${className ?? ""} md-path-block`} {...rest}>
-						{text.split("\n").map((line, index) => (
-							<span className="md-path-line" key={index}>
-								{pathTokens(line).map((part, partIndex) =>
-									part.url ? (
-										<UrlLink key={partIndex} href={part.url}>
-											{part.text}
-										</UrlLink>
-									) : part.path ? (
-										<button
-											type="button"
-											key={partIndex}
-											className="md-path"
-											title={tNow("在右侧预览这个文件", "Preview this file on the right")}
-											onClick={() => openPathFromMessage(part.path!)}
-										>
-											{part.text}
-										</button>
-									) : (
-										<span key={partIndex}>{part.text}</span>
-									),
-								)}
-								{"\n"}
-							</span>
-						))}
-					</code>
-				</>
-			);
-		}
-		return (
-			<>
-				{language ? <span className="md-lang">{language}</span> : null}
-				<code className={className} {...rest}>
-					{children}
-				</code>
-			</>
-		);
-	},
+	code: ({ className, children, ...rest }) => (
+		<MarkdownCode className={className} {...rest}>
+			{children}
+		</MarkdownCode>
+	),
 };
 
 /**
@@ -403,6 +465,7 @@ export const Markdown = memo(function Markdown({
 				remarkPlugins={REMARK_PLUGINS}
 				rehypePlugins={live ? NO_HIGHLIGHT : HIGHLIGHT_PLUGINS}
 				skipHtml
+				urlTransform={safeMarkdownUrlTransform}
 				components={components}
 			>
 				{source}

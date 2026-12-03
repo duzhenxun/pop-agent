@@ -14,6 +14,7 @@
  * 只按 projectId 归类会让侧栏空掉。
  */
 import { basename, sep } from "node:path";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 import { isScratchCwd } from "./scratch.js";
 import type { PiProject, PiSessionSummary } from "../protocol.js";
 import type { CodexClient } from "./codex-transport.js";
@@ -48,11 +49,14 @@ type CodexThreadRow = {
 
 const cwdOf = (thread: CodexThreadRow): string => thread.cwd ?? "";
 
-/** cwd 是否落在某个 root 里（等于或在其下；避免 `/a/bc` 冒充 `/a/b`） */
+/** cwd 是否落在某个 root 里（等于或在其下；先做真实路径归一化，避免软链接目录建出重复项目） */
 function underRoot(cwd: string, root: string): boolean {
-	if (cwd === "" || root === "") return false;
-	if (cwd === root) return true;
-	return cwd.startsWith(root.endsWith("/") ? root : `${root}/`);
+	const normCwd = canonicalCwd(cwd);
+	const normRoot = canonicalCwd(root);
+	if (normCwd === "" || normRoot === "") return false;
+	if (normCwd === normRoot) return true;
+	const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+	return normCwd.startsWith(prefix);
 }
 
 /**
@@ -150,21 +154,24 @@ async function listAllThreads(client: CodexClient, pageSize = 200): Promise<Code
  * - 老版本 codex 没有 `project/*` → 返回 null，退回「只有 cwd」的老行为（不阻塞建会话）。
  */
 export async function ensureCodexProject(client: CodexClient, workspace: string): Promise<string | null> {
-	if (!workspace) return null;
+	const target = canonicalCwd(workspace);
+	if (!target) return null;
 	try {
 		const list = await client.request<{ data?: Array<{ id: string; roots?: Array<{ path?: string }> }> }>(
 			"project/list",
 			{},
 		);
 		const match = (list?.data ?? [])
-			.flatMap((project) => (project.roots ?? []).map((root) => ({ id: project.id, path: root.path ?? "" })))
-			.filter((root) => root.path !== "" && (workspace === root.path || workspace.startsWith(`${root.path}${sep}`)))
+			.flatMap((project) =>
+				(project.roots ?? []).map((root) => ({ id: project.id, path: canonicalCwd(root.path ?? "") })),
+			)
+			.filter((root) => root.path !== "" && underRoot(target, root.path))
 			.sort((left, right) => right.path.length - left.path.length)[0];
 		if (match) return match.id;
 		const created = await client.request<{ project?: { id?: string } }>("project/create", {
-			name: basename(workspace) || workspace,
-			roots: [{ path: workspace }],
-			idempotencyKey: `pop-agent:${workspace}`,
+			name: basename(target) || target,
+			roots: [{ path: target }],
+			idempotencyKey: `pop-agent:${target}`,
 		});
 		return created?.project?.id ?? null;
 	} catch {

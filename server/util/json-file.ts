@@ -15,7 +15,10 @@ export type JsonObject = Record<string, unknown>;
 export function readJsonObject(file: string): { json: JsonObject; exists: boolean } | { error: string } {
 	if (!existsSync(file)) return { json: {}, exists: false };
 	try {
-		const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+		const raw = readFileSync(file, "utf8");
+		// 0 字节空文件（如 Antigravity 初始化出来的空 mcp_config.json）没有用户数据可丢，按空对象对待
+		if (raw.trim() === "") return { json: {}, exists: true };
+		const parsed = JSON.parse(raw) as unknown;
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
 			return { error: `${file} 不是一个 JSON 对象` };
 		}

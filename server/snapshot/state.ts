@@ -326,8 +326,14 @@ type BuildSnapshotOptions = {
 	canvasOf?: (conversationId: string | null) => CanvasDoc | null;
 	/** 取「这一轮在干画布上的哪个节点」；不给就是 null（没有节点在跑） */
 	canvasRunningNodeOf?: (conversationId: string | null) => string | null;
+	/** 正在跑的节点属于哪个子计划父节点（`null` = 主图） */
+	canvasRunningParentOf?: (conversationId: string | null) => string | null;
 	/** 画布还能撒 / 还能前进几步（置灰按钮用；不给就是 null） */
 	canvasHistoryOf?: (conversationId: string | null) => { undo: number; redo: number };
+	/** 当前会话的受管后台任务列表（按会话强隔离） */
+	backgroundTasksOf?: (conversationId: string | null) => import("../protocol.js").BackgroundTaskView[];
+	/** 各会话正在运行的后台任务数量 */
+	backgroundTaskCounts?: () => Record<string, number>;
 };
 
 /**
@@ -461,6 +467,9 @@ export function buildSnapshot(
 		// 画布跟着**这个客户端正在看的那条会话**走（同上：activeId 是按客户端覆盖的）
 		canvas: options.canvasOf?.(activeId) ?? null,
 		canvasRunningNodeId: options.canvasRunningNodeOf?.(activeId) ?? null,
+		canvasRunningParentId: options.canvasRunningParentOf?.(activeId) ?? null,
 		canvasHistory: options.canvasHistoryOf?.(activeId) ?? null,
+		backgroundTasks: options.backgroundTasksOf?.(activeId) ?? [],
+		...(options.backgroundTaskCounts ? { backgroundTaskCounts: options.backgroundTaskCounts() } : {}),
 	};
 }

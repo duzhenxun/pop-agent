@@ -15,6 +15,8 @@ import { buildTitlePrompt, messagesForTitle, sanitizeTitle } from "./title-promp
 export type SuggestTitleResult = { ok: true; title: string } | { ok: false; error: { code: string; message: string } };
 
 export function createTitleSuggester(deps: {
+	/** 当前引擎是否支持落盘改名；不支持时直接前置拒绝，避免先耗费一次模型调用再在落盘时报不支持 */
+	canRename?: () => boolean;
 	/** 这条会话的界面消息（已加载就用内存里的，否则让引擎读转录） */
 	messagesOf: (conversationId: string) => Promise<UiMessage[]>;
 	/**
@@ -26,6 +28,9 @@ export function createTitleSuggester(deps: {
 	rename: (conversationId: string, title: string) => Promise<SuggestTitleResult>;
 }): (conversationId: string) => Promise<SuggestTitleResult> {
 	return async (conversationId) => {
+		if (deps.canRename && !deps.canRename()) {
+			return { ok: false, error: { code: "session.rename_unsupported", message: "当前引擎不支持改会话名" } };
+		}
 		let messages: UiMessage[] = [];
 		try {
 			messages = await deps.messagesOf(conversationId);

@@ -92,9 +92,11 @@ function topInset(element: HTMLElement): number {
 
 /**
  * 用户输入事件之后多久内发生的滚动算「人滚的」。
- * 滚轮一格格地来（每次都有新事件），所以这个窗口只需要盖住「事件 → 下一帧 scroll」那一点延迟。
+ * 滚轮一格格地来（每次都有新事件），所以这个窗口只需要盖住「事件 → 下一帧 scroll」那一点延迟；
+ * 手机触摸松手后的惯性滚动（momentum）会持续 1~2 秒，需要更长的保护窗口，否则上滑中途会被拽回底部。
  */
 const USER_INTENT_MS = 500;
+const TOUCH_INERTIA_MS = 1600;
 
 /** 这些键会改滚动位置：按下就当用户接管（不然键盘翻页也会被当成自动跟随） */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
@@ -255,23 +257,41 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 			let userIntentUntil = 0;
 			/** 手指按住滚动条拖动时不发滚轮 / 触摸事件：按住期间一律算「人在滚」 */
 			let pointerDown = false;
-			const markUserIntent = () => {
-				userIntentUntil = performance.now() + USER_INTENT_MS;
+			/** 触屏手指正在按着内容滑动 */
+			let touchDown = false;
+			const markUserIntent = (duration = USER_INTENT_MS) => {
+				const until = performance.now() + duration;
+				if (until > userIntentUntil) userIntentUntil = until;
+			};
+			const onWheel = () => markUserIntent(USER_INTENT_MS);
+			const onTouchStart = () => {
+				touchDown = true;
+				markUserIntent(TOUCH_INERTIA_MS);
+			};
+			const onTouchMove = () => {
+				touchDown = true;
+				markUserIntent(TOUCH_INERTIA_MS);
+			};
+			const onTouchEnd = () => {
+				touchDown = false;
+				markUserIntent(TOUCH_INERTIA_MS);
 			};
 			const onPointerDown = () => {
 				pointerDown = true;
-				markUserIntent();
+				markUserIntent(USER_INTENT_MS);
 			};
 			const releasePointer = () => {
 				pointerDown = false;
-				markUserIntent();
+				markUserIntent(USER_INTENT_MS);
 			};
 			const onKeyDown = (event: KeyboardEvent) => {
-				if (SCROLL_KEYS.has(event.key)) markUserIntent();
+				if (SCROLL_KEYS.has(event.key)) markUserIntent(USER_INTENT_MS);
 			};
-			node.addEventListener("wheel", markUserIntent, { passive: true });
-			node.addEventListener("touchstart", markUserIntent, { passive: true });
-			node.addEventListener("touchmove", markUserIntent, { passive: true });
+			node.addEventListener("wheel", onWheel, { passive: true });
+			node.addEventListener("touchstart", onTouchStart, { passive: true });
+			node.addEventListener("touchmove", onTouchMove, { passive: true });
+			node.addEventListener("touchend", onTouchEnd, { passive: true });
+			node.addEventListener("touchcancel", onTouchEnd, { passive: true });
 			node.addEventListener("keydown", onKeyDown);
 			node.addEventListener("pointerdown", onPointerDown, { passive: true });
 			window.addEventListener("pointerup", releasePointer);
@@ -284,7 +304,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 				// 这一跳是我们自己滚出去的、或纯粹是浏览器在替我们平衡布局（容器变矮 / 滚动锚定）
 				// → 不算用户上翻，继续跟
 				const bySelf =
-					(!pointerDown && performance.now() > userIntentUntil) ||
+					(!pointerDown && !touchDown && performance.now() > userIntentUntil) ||
 					Math.abs(element.scrollTop - selfScrollTop.current) <= SELF_SCROLL_EPSILON_PX;
 				if (stuckRef.current && bySelf) {
 					selfScrollTop.current = element.scrollTop;
@@ -330,9 +350,11 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 				verifyRafRef.current = 0;
 				verifyFramesRef.current = 0;
 				node.removeEventListener("scroll", onScroll);
-				node.removeEventListener("wheel", markUserIntent);
-				node.removeEventListener("touchstart", markUserIntent);
-				node.removeEventListener("touchmove", markUserIntent);
+				node.removeEventListener("wheel", onWheel);
+				node.removeEventListener("touchstart", onTouchStart);
+				node.removeEventListener("touchmove", onTouchMove);
+				node.removeEventListener("touchend", onTouchEnd);
+				node.removeEventListener("touchcancel", onTouchEnd);
 				node.removeEventListener("keydown", onKeyDown);
 				node.removeEventListener("pointerdown", onPointerDown);
 				window.removeEventListener("pointerup", releasePointer);

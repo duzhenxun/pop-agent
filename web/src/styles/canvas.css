@@ -31,10 +31,13 @@
 	cursor: grab;
 	touch-action: none;
 	background-color: var(--bg);
-	background-image:
-		linear-gradient(color-mix(in srgb, var(--border) 70%, transparent) 1px, transparent 1px),
-		linear-gradient(90deg, color-mix(in srgb, var(--border) 70%, transparent) 1px, transparent 1px);
-	background-size: 24px 24px;
+	/* 柔和点阵底纹：比实线网格更通透，不与卡片边框、依赖连线抢视觉 */
+	background-image: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--border-strong) 62%, transparent) 1.15px,
+		transparent 1.15px
+	);
+	background-size: 22px 22px;
 }
 
 .canvas-viewport.is-panning {
@@ -64,19 +67,20 @@
 .canvas-lane {
 	position: absolute;
 	box-sizing: border-box;
-	border: 1px dashed color-mix(in srgb, var(--border-strong) 95%, transparent);
-	border-radius: 12px;
-	background: color-mix(in srgb, var(--bg-elev) 78%, transparent);
+	border: 1px dashed color-mix(in srgb, var(--border-strong) 82%, transparent);
+	border-radius: 14px;
+	background: color-mix(in srgb, var(--bg-elev) 64%, transparent);
 	pointer-events: none;
 }
 
 .canvas-lane-label {
 	position: absolute;
 	left: 10px;
-	top: 5px;
-	padding: 1px 7px;
+	top: 6px;
+	padding: 2px 9px;
 	border-radius: 999px;
-	background: var(--bg-elev-2);
+	border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+	background: color-mix(in srgb, var(--bg-elev) 92%, var(--bg-elev-2));
 	font-size: 11px;
 	font-weight: 600;
 	color: var(--text-dim);
@@ -86,60 +90,43 @@
 	max-width: calc(100% - 24px);
 }
 
-/* 连线层：在世界坐标系里，1px 描边跟着缩放 */
-/* 连线画在**卡片上面**（z-index 高于节点）：
- * 压在下层的时候，线一进到卡片范围就被整块白色盖掉，看起来像断开 / 像挤成了一团
- * （用户 2026-11-26：「这种线为什么不是在上面」）。pointer-events 已经是 none，不会挡点击。 */
+/* 连线层：放在卡片下方（z-index 1），绝不划破卡片正文；
+ * 箭尖停在卡片外 7px，同列走外侧弧、跨列自动避障，因此不会出现「被卡片盖断」的错觉。 */
 .canvas-edges {
 	position: absolute;
 	/* left / top / width / height 由 JSX 按内容包围盒给：
 	 * SVG 只在**自己的视口范围内**接指针事件，视口比内容小的话线就点不中。 */
 	pointer-events: none;
+	z-index: 1;
+}
+
+.canvas-edges.is-sub-edges {
 	z-index: 3;
 }
 
-/* 入线的汇合点：有依赖进来的卡片左边缘一颗小圆点，几条线都收在这一点上 */
-.canvas-edges circle.canvas-edge-joint {
-	fill: var(--bg-elev);
-	stroke: var(--border-strong);
-	stroke-width: 1.2;
-}
-
-/* 选中（点过）的那条线：加粗提亮，让人知道 Delete 删的是它 */
-.canvas-edges path.is-chosen {
-	stroke: var(--accent);
-	stroke-width: 2.4;
-	opacity: 1;
-	stroke-dasharray: none;
-	animation: none;
-}
-
-/* 连线：默认压暗一点，让「走完的路」和「正在走的那段」自己浮出来。
- * 十几条一样亮的灰线挤在一起就是一团噪声（用户：「现在的线感觉很乱」）。 */
+/* 连线：默认柔和克制，让「正在走」「已完成」和「悬停/选中关联」自然浮出来 */
 .canvas-edges path {
 	fill: none;
-	/* 从 --border-strong（#cfd6df，几乎和底色一样）换成更深的灰蓝：
-	 * 默认状态下也得"一眼看见有几条依赖"（用户 2026-11-27：「画布的线默认不明显」）。 */
 	stroke: var(--text-faint);
-	stroke-width: 1.8;
+	stroke-width: 1.5;
 	stroke-linecap: round;
-	opacity: 0.8;
+	opacity: 0.65;
 	transition:
 		stroke 0.18s ease,
+		stroke-width 0.18s ease,
 		opacity 0.18s ease;
 }
 
-/* 还没轮到：前置没完成，压到最暗。
- * 但别压太狠（0.3 → 0.42）：箭头尖也吃这层透明度，太淡就只剩一根线、看不出方向了。 */
+/* 还没轮到：平时柔和淡雅，多条线并存也不像蛛网 */
 .canvas-edges path.is-idle {
-	opacity: 0.62;
+	opacity: 0.44;
 }
 
-/* 已经走完的依赖：和 done 节点同色，缩略时也能和色块图对得上 */
+/* 已经走完的依赖：和 done 节点同色 */
 .canvas-edges path.is-done {
 	stroke: #16a34a;
-	stroke-width: 1.75;
-	opacity: 0.9;
+	stroke-width: 1.7;
+	opacity: 0.78;
 }
 
 /* 正在走的那一段：强调色 + 流动虚线，「现在干到哪了」一眼看出来 */
@@ -154,9 +141,32 @@
 /* 卡住的那条：和 blocked 节点同色，虚线表示断在半路 */
 .canvas-edges path.is-blocked {
 	stroke: #d97706;
-	stroke-width: 1.75;
+	stroke-width: 1.7;
 	stroke-dasharray: 4 4;
-	opacity: 0.9;
+	opacity: 0.85;
+}
+
+/* 悬停/选中某张卡片时：与它直接相连的依赖线立刻提亮加粗，其余无关线柔和退到背景 */
+.canvas-edges path.is-related {
+	stroke-width: 2.15;
+	opacity: 1;
+}
+
+.canvas-edges path.is-idle.is-related {
+	stroke: var(--accent);
+}
+
+.canvas-edges path.is-dim {
+	opacity: 0.15;
+}
+
+/* 选中（点过）的那条线：加粗提亮，让人知道 Delete 删的是它 */
+.canvas-edges path.is-chosen {
+	stroke: var(--accent);
+	stroke-width: 2.4;
+	opacity: 1;
+	stroke-dasharray: none;
+	animation: none;
 }
 
 /* 方向箭头：空心的 V，不是实心三角 —— 太小太满的话一圈看下来全是黑点。
@@ -194,40 +204,48 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.canvas-edges path.is-active {
+	.canvas-edges path.is-active,
+	.canvas-node.is-just-done,
+	.canvas-node.is-just-done::after,
+	.canvas-node.is-just-done .canvas-state-check,
+	.canvas-node-sub.is-tick,
+	.canvas-sub-done-banner,
+	.canvas-sub-group,
+	.canvas-node.is-sub-node,
+	.canvas-hint-track {
 		animation: none;
 	}
 }
 
 /* 卡上的「连线」圆点：拖到另一张卡上就连一条依赖线。
- * 默认透明，悬停在卡上才浮出来 —— 一张图十几张卡，一排圆点会抢走标题的注意力。 */
+ * 放在卡片边框外侧（不压断左侧 3.5px 彩色状态条），平时与选中时均隐藏，仅鼠标移到卡片上时轻柔浮现；
+ * 透明垫层 ::before 保留充足热区，拖线手感不减。 */
 .canvas-node-port {
 	position: absolute;
-	inset-inline-end: -8px;
+	inset-inline-end: -9px;
 	top: 50%;
-	width: 13px;
-	height: 13px;
-	margin-top: -7px;
-	border: 1px solid var(--border-strong);
+	width: 7px;
+	height: 7px;
+	margin-top: -3.5px;
+	border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong));
 	border-radius: 50%;
 	background: var(--bg-elev);
-	/* 常显但淡：看不见的圆点等于没有这个功能（用户 2026-11-26：「自己连接」要能看得出来） */
-	opacity: 0.45;
+	opacity: 0;
 	cursor: crosshair;
 	/* 触屏上不能让它变成滚动：不然手指一拖就是在滚页 */
 	touch-action: none;
 	z-index: 4;
 	transition:
-		opacity 0.15s ease,
-		transform 0.15s ease,
-		background-color 0.15s ease;
+		opacity 0.14s ease,
+		transform 0.14s ease,
+		background-color 0.14s ease,
+		border-color 0.14s ease;
 }
 
-/* 11px 的圆点对鼠标还是太小：拿一圈透明垫层把可抓范围撑到 23px */
-/* 左边那颗：从卡片左侧出线 */
+/* 左边那颗：同样落在左边框外侧，绝不骑在状态竖条上 */
 .canvas-node-port.is-left {
 	inset-inline-end: auto;
-	inset-inline-start: -8px;
+	inset-inline-start: -9px;
 }
 
 /* 正在从左侧拉线时，右边那颗别抢注意力 */
@@ -238,18 +256,18 @@
 .canvas-node-port::before {
 	content: "";
 	position: absolute;
-	inset: -9px;
+	inset: -10px;
 	border-radius: 50%;
 }
 
 .canvas-node:hover .canvas-node-port,
-.canvas-node.is-selected .canvas-node-port,
 .canvas-node.is-link-source .canvas-node-port {
-	opacity: 1;
+	opacity: 0.55;
 }
 
 .canvas-node-port:hover {
-	transform: scale(1.35);
+	opacity: 1;
+	transform: scale(1.28);
 	background: var(--accent);
 	border-color: var(--accent);
 }
@@ -378,29 +396,39 @@
 	box-sizing: border-box;
 	translate: var(--card-dx, 0px) var(--card-dy, 0px);
 	background: var(--bg-elev);
-	border: 1px solid var(--border);
-	border-left: 3px solid var(--border-strong);
-	border-radius: 10px;
-	padding: 9px 11px 10px;
+	border: 1px solid color-mix(in srgb, var(--border) 92%, var(--border-strong));
+	border-left: 3.5px solid var(--border-strong);
+	border-radius: 12px;
+	padding: 10px 12px 9px;
 	cursor: grab;
 	user-select: none;
-	box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
-	/* 缩到门槛切缩略时不要「啪」地变一下：padding / 底色补个短过渡 */
+	box-shadow:
+		0 1px 2px rgb(0 0 0 / 5%),
+		0 4px 12px rgb(0 0 0 / 4%),
+		inset 0 1px 0 color-mix(in srgb, #fff 10%, transparent);
+	/* 缩到门槛切缩略时不要「啪」地变一下：padding / 底色 / 阴影补平滑过渡 */
 	transition:
-		background-color 0.18s ease,
+		background-color 0.22s ease,
 		padding 0.18s ease,
 		min-height 0.18s ease,
-		border-color 0.18s ease;
+		border-color 0.22s ease,
+		box-shadow 0.2s ease;
 }
 
 .canvas-node.is-dragging {
 	cursor: grabbing;
 	z-index: 10;
-	box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+	box-shadow:
+		0 12px 32px rgb(0 0 0 / 18%),
+		0 2px 6px rgb(0 0 0 / 8%);
 }
 
 .canvas-node:hover {
 	border-color: var(--border-strong);
+	box-shadow:
+		0 2px 6px rgb(0 0 0 / 7%),
+		0 8px 20px rgb(0 0 0 / 7%),
+		inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
 }
 
 /* 选中态用 outline 而不是换 border：换 border 会让节点尺寸变 1px，吸附计算会跟着抖 */
@@ -409,19 +437,92 @@
 	outline-offset: 1px;
 }
 
-/* 状态色落在左边那条竖线上 —— 一眼扫过去就知道哪几步在动、哪步卡了 */
+/* 状态色落在左边那条竖线与细腻底色上 —— 一眼扫过去就知道哪几步在动、哪步做完、哪步卡了 */
 .canvas-node.is-doing {
+	border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
 	border-left-color: var(--accent);
+	background: color-mix(in srgb, var(--bg-elev) 94%, var(--accent));
 }
 
 .canvas-node.is-done {
+	border-color: color-mix(in srgb, #16a34a 32%, var(--border));
 	border-left-color: #16a34a;
-	background: color-mix(in srgb, var(--bg-elev) 88%, #16a34a);
+	background: color-mix(in srgb, var(--bg-elev) 91%, #16a34a);
 }
 
 .canvas-node.is-blocked {
+	border-color: color-mix(in srgb, #d97706 38%, var(--border));
 	border-left-color: #d97706;
-	background: color-mix(in srgb, var(--bg-elev) 90%, #d97706);
+	background: color-mix(in srgb, var(--bg-elev) 92%, #d97706);
+}
+
+/* 完成的那一下要有明确正反馈：主图节点与子计划节点都共用这套落定动效 ——
+ * 卡片弹性微弹 + 翠绿外圈涟漪扩散（::after）+ 状态对勾弹入，820ms 后自动摘掉（见 DONE_POP_MS）。 */
+.canvas-node.is-just-done {
+	animation: canvas-done-pop 760ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.canvas-node.is-just-done::after {
+	content: "";
+	position: absolute;
+	inset: -2px;
+	border-radius: inherit;
+	border: 2px solid color-mix(in srgb, #16a34a 72%, transparent);
+	pointer-events: none;
+	animation: canvas-done-ring 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes canvas-done-pop {
+	0% {
+		transform: scale(1);
+	}
+
+	26% {
+		transform: scale(1.045);
+		box-shadow:
+			0 0 0 6px color-mix(in srgb, #16a34a 22%, transparent),
+			0 10px 26px color-mix(in srgb, #16a34a 18%, rgb(0 0 0 / 10%));
+	}
+
+	62% {
+		transform: scale(0.992);
+	}
+
+	100% {
+		transform: scale(1);
+		box-shadow:
+			0 1px 2px rgb(0 0 0 / 5%),
+			0 4px 12px rgb(0 0 0 / 4%);
+	}
+}
+
+@keyframes canvas-done-ring {
+	0% {
+		opacity: 0.9;
+		transform: scale(1);
+	}
+
+	100% {
+		opacity: 0;
+		transform: scale(1.09, 1.16);
+	}
+}
+
+@keyframes canvas-check-pop {
+	0% {
+		opacity: 0;
+		transform: scale(0.45) rotate(-18deg);
+	}
+
+	55% {
+		opacity: 1;
+		transform: scale(1.25) rotate(4deg);
+	}
+
+	100% {
+		opacity: 1;
+		transform: scale(1) rotate(0);
+	}
 }
 
 .canvas-node-head {
@@ -475,8 +576,26 @@
 	word-break: break-word;
 }
 
+/* 说明按「一行一件事」排（拆行规则见 `detailLinesOf`）：
+ * 长段落不再靠自然折行断在任意位置，一件一件事各自起一行。
+ * 行距 1.5 + 行间留 1px：既分得开，又不会把卡片撑高一截。 */
+.canvas-detail-line {
+	display: block;
+	line-height: 1.5;
+}
+
+.canvas-detail-line + .canvas-detail-line {
+	margin-top: 1px;
+}
+
 .canvas-node-state {
-	margin-top: 7px;
+	margin-top: 8px;
+	padding-top: 7px;
+	border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 5px;
 	font-size: 11px;
 	color: var(--text-faint);
 }
@@ -487,10 +606,73 @@
 
 .canvas-node-state.is-done {
 	color: #16a34a;
+	border-top-color: color-mix(in srgb, #16a34a 20%, var(--border));
 }
 
 .canvas-node-state.is-blocked {
 	color: #b45309;
+	border-top-color: color-mix(in srgb, #d97706 24%, var(--border));
+}
+
+/* 底部状态小胶囊：比裸文字更有结构感，状态切换一眼可辨 */
+.canvas-state-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 7px 1px 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 500;
+	line-height: 1.55;
+	background: color-mix(in srgb, var(--bg-elev-2) 86%, transparent);
+	color: var(--text-dim);
+}
+
+.canvas-state-pill.is-doing {
+	background: color-mix(in srgb, var(--accent) 13%, var(--bg-elev));
+	color: var(--accent);
+}
+
+.canvas-state-pill.is-done {
+	background: color-mix(in srgb, #16a34a 15%, var(--bg-elev));
+	color: #15803d;
+}
+
+.canvas-state-pill.is-blocked {
+	background: color-mix(in srgb, #d97706 16%, var(--bg-elev));
+	color: #b45309;
+}
+
+.canvas-state-dot {
+	width: 5.5px;
+	height: 5.5px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+	background: var(--text-faint);
+}
+
+.canvas-state-dot.is-doing {
+	background: var(--accent);
+	animation: canvas-pulse 1.4s ease-in-out infinite;
+}
+
+.canvas-state-dot.is-blocked {
+	background: #d97706;
+	animation: canvas-pulse 1.4s ease-in-out infinite;
+}
+
+.canvas-state-check {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 10.5px;
+	font-weight: 800;
+	line-height: 1;
+	color: #16a34a;
+}
+
+.canvas-node.is-just-done .canvas-state-check {
+	animation: canvas-check-pop 460ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* 框选矩形：屏幕坐标，永远 1px 边框（不跟缩放走，缩得很小时也看得见） */
@@ -551,23 +733,26 @@
 	flex: none;
 }
 
-/* 节点类型：不同类型给不同颜色和图标，避免整张图都是一模一样的卡片 */
+/* 节点类型：不同类型给不同颜色和图标，避免整张图都是一模一样的卡片。
+ * 开头那颗状态圆点撤了（2026-12-02），这里就改成卡片唯一的前置图形，
+ * 所以尺寸从 15px 放到 20px：靠它一眼分辨交付点/风险/决策。 */
 .canvas-node-kind {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 15px;
-	height: 15px;
+	width: 20px;
+	height: 20px;
 	flex: 0 0 auto;
-	margin-top: 1px;
-	border-radius: 4px;
-	font-size: 10px;
+	margin-top: 0;
+	border-radius: 6px;
+	font-size: 13px;
 	font-weight: 700;
 	line-height: 1;
 	background: var(--bg-elev-2);
 	color: var(--text-faint);
 }
 
+/* task 是默认类型，图标整个不渲染（见 CanvasView 的 KIND_META），所以这里不再有 kind-task 规则 */
 .canvas-node-kind.kind-milestone {
 	background: color-mix(in srgb, #7c3aed 18%, var(--bg-elev));
 	color: #7c3aed;
@@ -584,25 +769,36 @@
 }
 
 .canvas-node-kind.kind-decision {
-	background: color-mix(in srgb, #d97706 18%, var(--bg-elev));
-	color: #b45309;
+	/* 洋红：原来这里是橙 #d97706，和「卡住了」的状态色**同一个值**，一张待办的决策卡
+	 * 看上去和一张卡住的卡几乎一样。八种颜色（4 类型 + 4 状态）得各占一个色相。 */
+	background: color-mix(in srgb, #db2777 16%, var(--bg-elev));
+	color: #be185d;
 }
 
 /* 里程碑在卡片左侧加一颗小菱形，扫一眼就能找到交付点 */
-.canvas-node.kind-milestone {
+/*
+ * 类型色**只管「还没动过」的卡片**（`.is-todo`）。
+ *
+ * 以前这四条是无条件写在状态色后面的，同一个属性（border-left-color）、同一个特异性，
+ * 后写的赢 —— 于是「风险」类型的一张卡就算标成已完成，左边那道竖线还是红的；
+ * 用户 2026-12-02 问的「这种颜色的改完后为什么还是红色」就是它。
+ * 现在只在待办时用类型色分段：一旦开始做 / 做完 / 卡住，颜色一律由**状态**说了算
+ * （状态是「要动手」的信号，类型只是这张卡是什么东西 —— 类型还有自己的小图标，不会丢）。
+ */
+.canvas-node.kind-milestone.is-todo {
 	border-left-color: #7c3aed;
 }
 
-.canvas-node.kind-risk {
+.canvas-node.kind-risk.is-todo {
 	border-left-color: #dc2626;
 }
 
-.canvas-node.kind-doc {
+.canvas-node.kind-doc.is-todo {
 	border-left-color: #0891b2;
 }
 
-.canvas-node.kind-decision {
-	border-left-color: #d97706;
+.canvas-node.kind-decision.is-todo {
+	border-left-color: #db2777;
 }
 
 /* 右键菜单 */
@@ -614,20 +810,27 @@
 
 /* 节点上的产出徽标（可点开看清单） */
 .canvas-node-artifacts {
-	margin-left: 6px;
+	display: inline-flex;
+	align-items: center;
 	font: inherit;
-	font-size: 11px;
-	padding: 0 4px;
-	border: none;
-	border-radius: 4px;
-	background: transparent;
+	font-size: 10.5px;
+	padding: 1px 7px;
+	border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--bg-elev-2) 70%, transparent);
 	color: var(--text-dim);
 	font-variant-numeric: tabular-nums;
+	line-height: 1.55;
 	cursor: pointer;
+	transition:
+		background-color 0.16s ease,
+		border-color 0.16s ease,
+		color 0.16s ease;
 }
 
 .canvas-node-artifacts:hover {
-	background: var(--bg-elev-2);
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 	color: var(--accent);
 }
 
@@ -926,14 +1129,17 @@
 .canvas-menu {
 	position: absolute;
 	z-index: 41;
-	/* 菜单偏开右键点 10px，留出小三角的位置 */
-	min-width: 176px;
-	max-width: 240px;
-	padding: 4px;
-	border-radius: 9px;
-	background: var(--bg-elev);
-	border: 1px solid var(--border-strong);
-	box-shadow: 0 12px 32px rgb(0 0 0 / 20%);
+	/* 固定紧凑宽度：状态 4 格、类型/布局 5 格（带图标）都能稳稳排在单行且左右齐宽 */
+	width: 288px;
+	box-sizing: border-box;
+	padding: 6px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
+	backdrop-filter: blur(12px);
+	border: 1px solid color-mix(in srgb, var(--border-strong) 82%, var(--border));
+	box-shadow:
+		0 14px 36px rgb(0 0 0 / 20%),
+		0 2px 6px rgb(0 0 0 / 8%);
 }
 
 /* 小尾巴：指向右键那一点，一眼看出"我是在哪儿点的" */
@@ -1006,9 +1212,100 @@
 }
 
 .canvas-menu-label {
-	padding: 3px 9px 2px;
+	padding: 3px 6px 4px;
 	font-size: 10.5px;
+	font-weight: 600;
 	color: var(--text-faint);
+}
+
+.canvas-menu-hint {
+	padding: 2px 9px 4px;
+	font-size: 10.5px;
+	color: #b45309;
+}
+
+/* 紧凑胶囊按钮组：把原本占 4~5 竖行的状态 / 类型 / 布局压缩成单行 */
+.canvas-menu-pills {
+	display: flex;
+	flex-wrap: nowrap;
+	gap: 4px;
+	padding: 0 4px 4px;
+}
+
+.canvas-menu-pills > .canvas-menu-pill {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.canvas-menu-pills.is-2 {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.canvas-menu-pills.is-3 {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.canvas-menu-pills.is-4 {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.canvas-menu-pill {
+	font: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	padding: 4px 5px;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+	background: color-mix(in srgb, var(--bg-elev-2) 68%, transparent);
+	color: var(--text-dim);
+	cursor: pointer;
+	text-align: center;
+	white-space: nowrap;
+	transition:
+		background-color 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.canvas-menu-pill:hover {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+	color: var(--text);
+}
+
+.canvas-menu-pill.is-on {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 15%, var(--bg-elev));
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.canvas-menu-pill.is-status-done.is-on {
+	border-color: #16a34a;
+	background: color-mix(in srgb, #16a34a 16%, var(--bg-elev));
+	color: #15803d;
+}
+
+.canvas-menu-pill.is-status-blocked.is-on {
+	border-color: #d97706;
+	background: color-mix(in srgb, #d97706 16%, var(--bg-elev));
+	color: #b45309;
+}
+
+/* 底部轻量三键（编辑 / 聚焦 / 删除）：合成一行省高度 */
+.canvas-menu-foot {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 3px;
+}
+
+.canvas-menu-foot .canvas-menu-item {
+	text-align: center;
+	padding: 5px 4px;
+	font-size: 11.5px;
 }
 
 /* 内联重命名 */
@@ -1062,49 +1359,153 @@
 	color: var(--accent);
 }
 
-/* 布局风格下拉 */
+/* 布局风格下拉：统一 28px 高度、轻底色无生硬边框、自绘细三角 */
 .canvas-style {
+	appearance: none;
+	-webkit-appearance: none;
 	font: inherit;
-	font-size: 11px;
-	max-width: 78px;
-	padding: 2px 2px;
-	border: 1px solid var(--border);
-	border-radius: 5px;
-	background: transparent;
-	color: var(--text-dim);
+	font-size: 11.5px;
+	font-weight: 500;
+	height: 28px;
+	padding: 0 22px 0 9px;
+	border: 1px solid transparent;
+	border-radius: 7px;
+	background:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.2 3.7L5 6.5l2.8-2.8' fill='none' stroke='%2364748b' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+			no-repeat right 7px center,
+		color-mix(in srgb, var(--text) 5%, transparent);
+	color: var(--text);
 	cursor: pointer;
+	outline: none;
+	transition:
+		background-color 0.15s ease,
+		border-color 0.15s ease,
+		color 0.15s ease;
 }
 
 .canvas-style:hover {
-	border-color: var(--accent);
-	color: var(--accent);
+	background-color: color-mix(in srgb, var(--text) 9%, transparent);
+	border-color: color-mix(in srgb, var(--border-strong) 70%, transparent);
 }
 
-/* 「N/M 子步」徽标 */
+.canvas-style:focus-visible {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* 「N/M 子步」进度胶囊：带迷你进度条，子步推进时轻弹高亮，全完成切翠绿 ✓ 态 */
 .canvas-node-sub {
-	margin-left: 6px;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
 	font: inherit;
-	font-size: 11px;
-	padding: 0 4px;
-	border: none;
-	border-radius: 4px;
-	background: transparent;
+	font-size: 10.5px;
+	font-weight: 500;
+	line-height: 1.55;
+	padding: 1px 7px 1px 6px;
+	border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
 	color: var(--accent);
 	font-variant-numeric: tabular-nums;
 	cursor: pointer;
+	transition:
+		background-color 0.2s ease,
+		border-color 0.2s ease,
+		color 0.2s ease,
+		transform 0.2s ease;
 }
 
 .canvas-node-sub:hover {
-	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+	border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
 }
 
-/* 面包屑：钻进子计划之后显示在工具条最前面「‹ 全部 › 那一步」 */
+.canvas-node-sub.is-active {
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+}
+
+.canvas-node-sub.is-complete {
+	border-color: color-mix(in srgb, #16a34a 42%, var(--border));
+	background: color-mix(in srgb, #16a34a 14%, var(--bg-elev));
+	color: #15803d;
+}
+
+.canvas-node-sub.is-complete:hover {
+	background: color-mix(in srgb, #16a34a 22%, var(--bg-elev));
+	border-color: color-mix(in srgb, #16a34a 62%, var(--border));
+}
+
+.canvas-node-sub.is-blocked {
+	border-color: color-mix(in srgb, #d97706 42%, var(--border));
+	background: color-mix(in srgb, #d97706 14%, var(--bg-elev));
+	color: #b45309;
+}
+
+.canvas-node-sub.is-tick {
+	animation: canvas-sub-tick 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes canvas-sub-tick {
+	0% {
+		transform: scale(1);
+	}
+
+	32% {
+		transform: scale(1.1);
+		box-shadow: 0 0 0 4px color-mix(in srgb, #16a34a 26%, transparent);
+	}
+
+	100% {
+		transform: scale(1);
+		box-shadow: none;
+	}
+}
+
+.canvas-node-sub.is-expanded {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.canvas-node-sub.is-complete.is-expanded {
+	border-color: #16a34a;
+	background: color-mix(in srgb, #16a34a 18%, var(--bg-elev));
+	box-shadow: 0 0 0 2px color-mix(in srgb, #16a34a 16%, transparent);
+}
+
+.canvas-node-sub-chevron {
+	font-size: 9px;
+	line-height: 1;
+	opacity: 0.85;
+	flex: 0 0 auto;
+}
+
+.canvas-node-sub-bar {
+	width: 22px;
+	height: 4px;
+	border-radius: 999px;
+	background: color-mix(in srgb, currentColor 20%, transparent);
+	overflow: hidden;
+	flex: 0 0 auto;
+}
+
+.canvas-node-sub-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: 999px;
+	background: currentColor;
+	transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 面包屑：钻进子计划之后显示在工具条最前面「‹ 全部 › 那一步 3/4」 */
 .canvas-crumbs {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	max-width: 200px;
-	padding-right: 4px;
+	max-width: 248px;
+	padding-right: 6px;
 	margin-right: 2px;
 	border-right: 1px solid var(--border);
 	color: var(--text-dim);
@@ -1113,9 +1514,9 @@
 .canvas-crumbs button {
 	font: inherit;
 	font-size: 11px;
-	padding: 1px 4px;
+	padding: 2px 6px;
 	border: none;
-	border-radius: 4px;
+	border-radius: 6px;
 	background: transparent;
 	color: var(--accent);
 	cursor: pointer;
@@ -1126,13 +1527,128 @@
 }
 
 .canvas-crumbs-sep {
-	opacity: 0.5;
+	opacity: 0.45;
 }
 
 .canvas-crumbs-current {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	font-weight: 500;
+	color: var(--text);
+}
+
+.canvas-crumbs-progress {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+	color: var(--accent);
+	transition:
+		background-color 0.25s ease,
+		color 0.25s ease;
+}
+
+.canvas-crumbs-progress.is-complete {
+	background: color-mix(in srgb, #16a34a 16%, var(--bg-elev));
+	color: #15803d;
+}
+
+/* 子计划全部完成收官横幅：贴在视口中上方，不挡节点，支持一键返回主图 */
+.canvas-sub-done-banner {
+	position: absolute;
+	top: 56px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 26;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	max-width: min(460px, calc(100% - 28px));
+	padding: 7px 10px 7px 12px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, #16a34a 46%, var(--border));
+	background: color-mix(in srgb, var(--bg-elev) 90%, #16a34a);
+	backdrop-filter: blur(10px);
+	box-shadow:
+		0 8px 24px color-mix(in srgb, #16a34a 14%, rgb(0 0 0 / 12%)),
+		0 1px 2px rgb(0 0 0 / 6%);
+	font-size: 12px;
+	color: var(--text);
+	animation: canvas-banner-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes canvas-banner-in {
+	from {
+		opacity: 0;
+		transform: translate(-50%, -8px) scale(0.97);
+	}
+
+	to {
+		opacity: 1;
+		transform: translate(-50%, 0) scale(1);
+	}
+}
+
+.canvas-sub-done-check {
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: #16a34a;
+	color: #fff;
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.canvas-sub-done-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 500;
+}
+
+.canvas-sub-done-back {
+	flex: 0 0 auto;
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 600;
+	padding: 3px 10px;
+	border-radius: 999px;
+	border: 1px solid #16a34a;
+	background: #16a34a;
+	color: #fff;
+	cursor: pointer;
+	transition: filter 0.15s ease;
+}
+
+.canvas-sub-done-back:hover {
+	filter: brightness(1.06);
+}
+
+.canvas-sub-done-close {
+	flex: 0 0 auto;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.canvas-sub-done-close:hover {
+	background: color-mix(in srgb, var(--text) 10%, transparent);
 	color: var(--text);
 }
 
@@ -1209,8 +1725,7 @@
 	text-overflow: ellipsis;
 }
 
-/* 整块底色已经在说状态了，缩略态里那颗小圆点和类型图标就撤掉，把宽度还给标题 */
-.canvas-view.is-far .canvas-node-head .canvas-dot,
+/* 整块底色已经在说状态了，缩略态里类型图标就撤掉，把宽度还给标题 */
 .canvas-view.is-far .canvas-node-head .canvas-node-kind {
 	display: none;
 }
@@ -1330,26 +1845,29 @@
 	height: 1px;
 }
 
-/* 工具条（左上） + 目标抬头（左下） + 手势提示（右下） */
+/* 工具条（左上） + 手势提示（右下）：悬浮毛玻璃胶囊，内部幽灵按钮无框套框 */
 .canvas-bar {
 	position: absolute;
 	top: 10px;
 	left: 10px;
 	display: flex;
 	align-items: center;
-	/* 面板窄的时候宁可折成两行，也别把"看全局"压成竖排的单字 */
 	flex-wrap: wrap;
-	row-gap: 6px;
+	row-gap: 4px;
 	max-width: calc(100% - 20px);
-	gap: 7px;
-	padding: 6px 8px;
-	border-radius: 10px;
+	gap: 2px;
+	padding: 4px 6px;
+	border-radius: 12px;
 	background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-	border: 1px solid var(--border);
+	border: 1px solid color-mix(in srgb, var(--border-strong) 72%, var(--border));
+	box-shadow:
+		0 6px 22px rgb(0 0 0 / 8%),
+		0 1px 3px rgb(0 0 0 / 4%),
+		inset 0 1px 0 color-mix(in srgb, #fff 28%, transparent);
 	font-size: 12px;
-	color: var(--text-faint);
+	color: var(--text-dim);
 	font-variant-numeric: tabular-nums;
-	backdrop-filter: blur(6px);
+	backdrop-filter: blur(14px);
 	z-index: 20;
 }
 
@@ -1359,128 +1877,248 @@
 	white-space: nowrap;
 }
 
-/* 图标按钮：正方形、没有文字，省宽度 */
-.canvas-icon-btn {
+/* 功能组之间的细竖分隔线 */
+.canvas-bar-sep {
+	width: 1px;
+	height: 15px;
+	margin: 0 3px;
+	background: color-mix(in srgb, var(--border-strong) 62%, transparent);
+}
+
+/* 幽灵图标按钮：去掉嵌套边框、明确 padding:0 防止图标被挤小、点击不留生硬蓝框 */
+.canvas-bar .canvas-icon-btn {
 	position: relative;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 30px;
-	height: 30px;
+	width: 28px;
+	height: 28px;
 	padding: 0;
 	border-radius: 7px;
-	border: 1px solid var(--border);
+	border: none;
 	background: transparent;
 	color: var(--text-dim);
 	cursor: pointer;
+	outline: none;
+	transition:
+		background-color 0.14s ease,
+		color 0.14s ease,
+		transform 0.12s ease;
 }
 
-.canvas-icon-btn:hover {
-	border-color: var(--accent);
-	color: var(--accent);
+.canvas-bar .canvas-icon-btn:hover {
+	background: color-mix(in srgb, var(--text) 7%, transparent);
+	color: var(--text);
 }
 
-/* 置灰态（撤回 / 前进到顶了）：hover 不能再发亮，否则看着像还能点 */
-.canvas-icon-btn:disabled,
-.canvas-icon-btn:disabled:hover {
-	opacity: 0.35;
-	border-color: var(--border);
+.canvas-bar .canvas-icon-btn:active {
+	transform: scale(0.95);
+}
+
+.canvas-bar .canvas-icon-btn:focus-visible {
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* 置灰态（撤回 / 前进到顶了）：hover 不能再发亮 */
+.canvas-bar .canvas-icon-btn:disabled,
+.canvas-bar .canvas-icon-btn:disabled:hover {
+	opacity: 0.32;
+	background: transparent;
 	color: var(--text-dim);
+	transform: none;
 	cursor: default;
 }
 
-.canvas-icon-btn.is-on {
-	border-color: var(--accent);
+.canvas-bar .canvas-icon-btn.is-on {
 	color: var(--accent);
-	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
 
-/* "1:1" 是文字，稍微宽一点 */
-.canvas-icon-btn.canvas-icon-text {
+/* "1:1" 文字按钮：视觉重心与图标齐平 */
+.canvas-bar .canvas-icon-btn.canvas-icon-text {
 	width: auto;
-	min-width: 36px;
+	min-width: 30px;
 	padding: 0 7px;
-	font-size: 12px;
+	font-size: 11.5px;
 	font-weight: 600;
-	letter-spacing: 0.02em;
+	letter-spacing: 0.01em;
 }
 
-/* 读数 / 计数：窄、右对齐，别抢宽度 */
+/* 缩放步进胶囊：− 1.00× + 合为一体，统一 28px 高度 */
+.canvas-zoom {
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 2px;
+	margin-left: 2px;
+	border-radius: 7px;
+	background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.canvas-zoom button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 14px;
+	line-height: 1;
+	cursor: pointer;
+	outline: none;
+	transition:
+		background-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.canvas-zoom button:hover {
+	background: color-mix(in srgb, var(--bg-elev) 85%, transparent);
+	color: var(--text);
+}
+
+.canvas-zoom button:focus-visible {
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* 缩放读数嵌在 − 与 + 之间 */
 .canvas-readout {
-	min-width: 34px;
-	text-align: right;
+	min-width: 40px;
+	padding: 0 2px;
+	text-align: center;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--text-dim);
 	font-variant-numeric: tabular-nums;
 }
 
+/* 节点总数轻徽标 */
 .canvas-count {
-	min-width: 14px;
-	text-align: center;
-	opacity: 0.75;
+	display: inline-flex;
+	align-items: center;
+	height: 22px;
+	margin-left: 3px;
+	padding: 0 7px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--text) 5%, transparent);
+	color: var(--text-faint);
+	font-size: 11px;
+	font-weight: 500;
+}
+
+/* 已选数量与清除钮合为一枚柔和强调胶囊 */
+.canvas-bar-sel-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	height: 22px;
+	margin-left: 2px;
+	padding: 0 3px 0 8px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 13%, transparent);
+	color: var(--accent);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.canvas-bar-sel-clear {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: currentColor;
+	font-size: 9.5px;
+	line-height: 1;
+	cursor: pointer;
+	outline: none;
+	transition: background-color 0.14s ease;
+}
+
+.canvas-bar-sel-clear:hover {
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .canvas-bar > span {
 	white-space: nowrap;
 }
 
-.canvas-bar button {
-	font: inherit;
-	font-size: 12px;
-	padding: 5px 10px;
-	border-radius: 7px;
-	border: 1px solid var(--border);
-	background: transparent;
-	color: var(--text-dim);
-	cursor: pointer;
-}
-
-.canvas-bar button:hover {
-	border-color: var(--accent);
-	color: var(--accent);
-}
-
-.canvas-bar-sel {
-	color: var(--accent);
-	font-weight: 600;
-}
-
-/* −/＋ 两个缩放按钮：合成一组，别和左边那几个功能按钮搅在一起 */
-.canvas-zoom {
-	display: inline-flex;
-	gap: 0;
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	overflow: hidden;
-}
-
-.canvas-zoom button {
-	border: none;
-	border-radius: 0;
-	width: 22px;
-	padding: 2px 0;
-	font-size: 12px;
-	line-height: 1.2;
-}
-
-.canvas-zoom button + button {
-	border-left: 1px solid var(--border);
-}
-
 /* 2026-11-27：左下角那条目标句（.canvas-goal）不要了（用户：「底部这个不要了」）。
  * 它只显示一句 ellipsis 截断的 doc.goal，不看图也没信息量，反倒被当成卡片的尾巴。 */
 
+/* 右下角快捷键提示胶囊：单行紧凑不折行，无缝循环慢滚，鼠标放上去自动暂停 */
 .canvas-hint {
 	position: absolute;
-	right: 8px;
-	bottom: 8px;
-	padding: 3px 8px;
-	border-radius: 7px;
-	background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-	border: 1px solid var(--border);
+	right: 10px;
+	bottom: 10px;
+	max-width: min(300px, calc(100% - 20px));
+	height: 24px;
+	padding: 0 4px;
+	display: flex;
+	align-items: center;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+	border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+	box-shadow: 0 2px 10px rgb(0 0 0 / 5%);
 	font-size: 10.5px;
 	color: var(--text-faint);
-	backdrop-filter: blur(6px);
-	pointer-events: none;
+	backdrop-filter: blur(10px);
+	pointer-events: auto;
+	user-select: none;
 	z-index: 20;
+	transition:
+		color 0.16s ease,
+		border-color 0.16s ease,
+		background-color 0.16s ease;
+}
+
+.canvas-hint:hover {
+	color: var(--text-dim);
+	border-color: var(--border-strong);
+	background: color-mix(in srgb, var(--bg-elev) 96%, transparent);
+}
+
+.canvas-hint-viewport {
+	width: 100%;
+	overflow: hidden;
+	white-space: nowrap;
+	-webkit-mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+	mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+}
+
+.canvas-hint-track {
+	display: inline-flex;
+	align-items: center;
+	width: max-content;
+	white-space: nowrap;
+	will-change: transform;
+	animation: canvas-hint-marquee 26s linear infinite;
+}
+
+.canvas-hint-track > span {
+	padding-right: 36px;
+}
+
+.canvas-hint:hover .canvas-hint-track {
+	animation-play-state: paused;
+}
+
+@keyframes canvas-hint-marquee {
+	from {
+		transform: translate3d(0, 0, 0);
+	}
+
+	to {
+		transform: translate3d(-50%, 0, 0);
+	}
 }
 
 /* 空状态：还没有画布时告诉用户怎么让它出来 */
@@ -1514,4 +2152,949 @@
 	.canvas-hint {
 		display: none;
 	}
+}
+
+/* 依次做：画布顶上一条进度带。
+ * 为什么吊在顶上而不是弹一张卡：它只说明「现在做到第几步」，不该挡住图；
+ * 卡住时同一块变成橙色并在右边多出「重试 / 跳过」，人不用再去右键找那一步。 */
+.canvas-chain {
+	position: absolute;
+	z-index: 30;
+	/* 可拖动（拖拽逻辑在 CanvasView 的 beginChainDrag）：抓手光标 + 不让拖拽变成选中文字；
+	 * touch-action: none 是给触屏 / 触控板的，不然 pointermove 会被浏览器当成滚动吃掉 */
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+	top: 10px;
+	left: 50%;
+	transform: translateX(-50%);
+	max-width: min(520px, calc(100% - 24px));
+	box-sizing: border-box;
+	padding: 8px 10px 9px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--bg-elev) 96%, var(--accent));
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+	box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 11.5px;
+	color: var(--text);
+}
+
+.canvas-chain:active {
+	cursor: grabbing;
+}
+
+.canvas-chain.is-held {
+	background: color-mix(in srgb, var(--bg-elev) 94%, #d97706);
+	border-color: color-mix(in srgb, #d97706 55%, var(--border));
+}
+
+.canvas-chain-main {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+}
+
+.canvas-chain-dot {
+	flex: 0 0 auto;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--accent);
+	animation: canvas-pulse 1.4s ease-in-out infinite;
+}
+
+.canvas-chain.is-held .canvas-chain-dot {
+	background: #d97706;
+}
+
+.canvas-chain-text {
+	min-width: 0;
+	color: var(--text-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.canvas-chain-text b {
+	color: var(--text);
+	font-weight: 600;
+}
+
+/* 进度条：走过的部分填满，一眼看出还剩几步 */
+.canvas-chain-bar {
+	height: 3px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--border-strong) 70%, transparent);
+	overflow: hidden;
+}
+
+.canvas-chain-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: 999px;
+	background: var(--accent);
+	transition: width 0.25s ease;
+}
+
+.canvas-chain.is-held .canvas-chain-bar > span {
+	background: #d97706;
+}
+
+.canvas-chain-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.canvas-chain-actions button {
+	height: 22px;
+	padding: 0 9px;
+	border-radius: 6px;
+	border: 1px solid var(--border-strong);
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.canvas-chain-actions button:hover {
+	color: var(--text);
+	border-color: var(--border-strong);
+	background: var(--bg-elev-2);
+}
+
+.canvas-chain-actions button.is-primary {
+	border-color: var(--accent);
+	color: var(--accent);
+	font-weight: 600;
+}
+
+/* ── 就地子步骤（可拖拽标注底框 + 198px 轻量子卡 + 靛紫虚线层级引出线） ─────── */
+
+.canvas-sub-group {
+	position: absolute;
+	/* 高于主图连线（z-index: 1），把连到别处的背景线遮在底下；可按住整组拖到任意位置 */
+	z-index: 2;
+	box-sizing: border-box;
+	border-radius: 14px;
+	border: 1.2px dashed color-mix(in srgb, #6366f1 44%, var(--border-strong));
+	background: color-mix(in srgb, #6366f1 4.5%, var(--bg-elev));
+	box-shadow:
+		0 8px 24px color-mix(in srgb, #6366f1 8%, rgb(0 0 0 / 7%)),
+		inset 0 1px 0 color-mix(in srgb, #fff 20%, transparent);
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+	animation: canvas-sub-enter 190ms cubic-bezier(0.22, 1, 0.36, 1);
+	transition:
+		border-color 0.2s ease,
+		background-color 0.2s ease,
+		box-shadow 0.2s ease;
+}
+
+.canvas-sub-group:hover {
+	border-color: color-mix(in srgb, #6366f1 64%, var(--border-strong));
+}
+
+.canvas-sub-group.is-dragging {
+	cursor: grabbing;
+	z-index: 9;
+	border-style: solid;
+	border-color: #6366f1;
+	box-shadow: 0 14px 34px color-mix(in srgb, #6366f1 16%, rgb(0 0 0 / 14%));
+}
+
+.canvas-sub-group.is-complete {
+	border-color: color-mix(in srgb, #6366f1 42%, #16a34a 24%);
+	background: color-mix(in srgb, #6366f1 3.5%, var(--bg-elev));
+}
+
+.canvas-sub-group-head {
+	position: absolute;
+	left: 9px;
+	right: 8px;
+	top: 6px;
+	height: 20px;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 10.5px;
+	color: var(--text-dim);
+}
+
+.canvas-sub-group-grip {
+	flex: 0 0 auto;
+	font-size: 10px;
+	letter-spacing: -1px;
+	color: color-mix(in srgb, #6366f1 68%, var(--text-faint));
+	opacity: 0.85;
+}
+
+.canvas-sub-group-badge {
+	flex: 0 0 auto;
+	padding: 0 5px;
+	height: 15px;
+	line-height: 15px;
+	border-radius: 4px;
+	font-size: 9.5px;
+	font-weight: 700;
+	background: color-mix(in srgb, #6366f1 15%, var(--bg-elev));
+	color: #4f46e5;
+}
+
+.canvas-sub-group-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.canvas-sub-group-count {
+	flex: 0 0 auto;
+	padding: 0 5px;
+	border-radius: 999px;
+	font-size: 10px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	background: color-mix(in srgb, #6366f1 13%, var(--bg-elev));
+	color: #4f46e5;
+}
+
+.canvas-sub-group-count.is-complete {
+	background: color-mix(in srgb, #16a34a 15%, var(--bg-elev));
+	color: #15803d;
+}
+
+.canvas-sub-group-btn {
+	flex: 0 0 auto;
+	pointer-events: auto;
+	font: inherit;
+	font-size: 10px;
+	font-weight: 500;
+	line-height: 1.4;
+	padding: 1px 6px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+	background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+	color: var(--text-dim);
+	cursor: pointer;
+	transition:
+		border-color 0.14s ease,
+		color 0.14s ease,
+		background-color 0.14s ease;
+}
+
+.canvas-sub-group-btn:hover {
+	border-color: #6366f1;
+	color: #4f46e5;
+	background: var(--bg-elev);
+}
+
+/* 就地展开的子卡片：198px 轻巧尺寸、支持手拖、层级感明显低于 240px 主卡片 */
+.canvas-node.is-sub-node {
+	z-index: 4;
+	width: 198px;
+	padding: 7px 10px 6px;
+	border-radius: 9px;
+	border-left-width: 2.5px;
+	cursor: grab;
+	touch-action: none;
+	box-shadow: 0 1px 4px rgb(0 0 0 / 5%);
+	animation: canvas-sub-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.canvas-node.is-sub-node:hover {
+	z-index: 7;
+}
+
+.canvas-node.is-sub-node.is-dragging {
+	cursor: grabbing;
+	z-index: 11;
+}
+
+.canvas-node.is-sub-node .canvas-node-title {
+	font-size: 11.5px;
+	line-height: 1.35;
+}
+
+.canvas-node.is-sub-node .canvas-node-detail {
+	font-size: 10.5px;
+	margin-top: 3px;
+}
+
+.canvas-node.is-sub-node .canvas-node-state {
+	margin-top: 5px;
+	padding-top: 4px;
+}
+
+.canvas-view.is-far .canvas-node.is-sub-node {
+	width: 198px;
+	height: 34px;
+	padding: 0 8px;
+}
+
+.canvas-view.is-far .canvas-sub-group-head {
+	opacity: 0.7;
+}
+
+@keyframes canvas-sub-enter {
+	from {
+		opacity: 0;
+		transform: translateY(-6px) scale(0.97);
+	}
+
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+/* 父卡 → 子步骤框的专属层级引出线（○╌╌╌●）：统一用靛紫色虚线，绝不与主流程实线混淆 */
+.canvas-sub-tether-wrap {
+	transition: opacity 0.18s ease;
+}
+
+.canvas-sub-tether-wrap.is-dim {
+	opacity: 0.2;
+}
+
+.canvas-edges path.canvas-sub-tether {
+	fill: none;
+	stroke: #6366f1;
+	stroke-width: 1.5;
+	stroke-dasharray: 5 3.5;
+	opacity: 0.78;
+}
+
+.canvas-edges path.canvas-sub-tether.is-active {
+	stroke: #4f46e5;
+	stroke-width: 1.85;
+	opacity: 1;
+	animation: canvas-edge-flow 0.9s linear infinite;
+}
+
+.canvas-edges path.canvas-sub-tether.is-blocked {
+	stroke: #d97706;
+	opacity: 0.9;
+}
+
+.canvas-sub-tether-wrap.is-related path.canvas-sub-tether {
+	stroke-width: 2;
+	opacity: 1;
+}
+
+.canvas-edges circle.canvas-sub-tether-ring {
+	fill: var(--bg-elev);
+	stroke: #6366f1;
+	stroke-width: 1.6;
+}
+
+.canvas-edges circle.canvas-sub-tether-dot {
+	fill: #6366f1;
+	stroke: none;
+}
+
+.canvas-edges circle.canvas-sub-tether-ring.is-blocked {
+	stroke: #d97706;
+}
+
+.canvas-edges circle.canvas-sub-tether-dot.is-blocked {
+	fill: #d97706;
+}
+
+/* 子步骤内部的步骤顺序线：细靛紫短虚线 + 精致小箭头，明显区别于主流程粗绿/蓝实线 */
+.canvas-sub-arrow path {
+	fill: none;
+	stroke: #6366f1;
+	stroke-width: 1.6;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.canvas-sub-arrow.is-blocked path {
+	stroke: #d97706;
+}
+
+.canvas-edges path.canvas-sub-branch {
+	stroke: #6366f1;
+	stroke-width: 1.3;
+	stroke-dasharray: 3.5 3;
+	opacity: 0.62;
+}
+
+.canvas-edges path.canvas-sub-branch.is-idle {
+	stroke: color-mix(in srgb, #6366f1 68%, var(--text-faint));
+	opacity: 0.52;
+}
+
+.canvas-edges path.canvas-sub-branch.is-done {
+	stroke: #6366f1;
+	stroke-width: 1.35;
+	opacity: 0.68;
+}
+
+.canvas-edges path.canvas-sub-branch.is-active {
+	stroke: #4f46e5;
+	stroke-width: 1.75;
+	stroke-dasharray: 5 3.5;
+	opacity: 1;
+	animation: canvas-edge-flow 0.9s linear infinite;
+}
+
+.canvas-edges path.canvas-sub-branch.is-blocked {
+	stroke: #d97706;
+	stroke-width: 1.5;
+	stroke-dasharray: 3.5 3;
+	opacity: 0.88;
+}
+
+.canvas-edges path.canvas-sub-branch.is-related {
+	stroke-width: 1.8;
+	opacity: 0.95;
+}
+
+.canvas-edges path.canvas-sub-branch.is-dim {
+	opacity: 0.16;
+}
+
+/* ── 节点语义类型（kind）差异化几何形态：不再千篇一律全是普通方框 ───────── */
+
+/* ▲ 里程碑：体育场胶囊圆弧轮廓，一眼识别关键交付点 */
+.canvas-node.kind-milestone {
+	border-radius: 22px;
+	padding-inline: 14px;
+}
+
+/* ◆ 决策：对角切角感轮廓 + 右上肩旋转菱形徽记 */
+.canvas-node.kind-decision {
+	border-radius: 4px 18px 4px 18px;
+}
+
+.canvas-node.kind-decision::before {
+	content: "";
+	position: absolute;
+	top: -4px;
+	right: 12px;
+	width: 7px;
+	height: 7px;
+	background: var(--bg-elev);
+	border: 1.5px solid #db2777;
+	transform: rotate(45deg);
+	pointer-events: none;
+}
+
+.canvas-node.kind-decision.is-done::before {
+	border-color: #16a34a;
+}
+
+.canvas-node.kind-decision.is-doing::before {
+	border-color: var(--accent);
+}
+
+/* ! 风险：虚线警示外框（左侧状态竖条仍保持实线醒目） */
+.canvas-node.kind-risk {
+	border-style: dashed;
+	border-left-style: solid;
+}
+
+/* ▤ 参考文档：右上折角纸页轮廓 */
+.canvas-node.kind-doc {
+	border-radius: 7px 18px 8px 8px;
+}
+
+.canvas-node.kind-doc::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 12px;
+	height: 12px;
+	border-bottom-left-radius: 5px;
+	border-left: 1px solid color-mix(in srgb, var(--border-strong) 85%, transparent);
+	border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 85%, transparent);
+	background: color-mix(in srgb, #0891b2 12%, var(--bg-elev-2));
+	pointer-events: none;
+}
+
+/* ── 7 种场景视图（style-*）专属分区带与卡片形态 ───────────────────── */
+
+/* 1) 纵向流程图（style-flowchart）：顶边状态条、上下连线、居中标题 */
+.canvas-view.style-flowchart .canvas-node:not(.is-sub-node) {
+	width: 220px;
+	border-left-width: 1px;
+	border-left-color: color-mix(in srgb, var(--border) 92%, var(--border-strong));
+	border-top: 3px solid var(--border-strong);
+}
+
+.canvas-view.style-flowchart .canvas-node.is-doing:not(.is-sub-node) {
+	border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+	border-top-color: var(--accent);
+}
+
+.canvas-view.style-flowchart .canvas-node.is-done:not(.is-sub-node) {
+	border-color: color-mix(in srgb, #16a34a 34%, var(--border));
+	border-top-color: #16a34a;
+}
+
+.canvas-view.style-flowchart .canvas-node.is-blocked:not(.is-sub-node) {
+	border-color: color-mix(in srgb, #d97706 38%, var(--border));
+	border-top-color: #d97706;
+}
+
+.canvas-view.style-flowchart .canvas-node.kind-milestone.is-todo:not(.is-sub-node) {
+	border-top-color: #7c3aed;
+}
+
+.canvas-view.style-flowchart .canvas-node.kind-decision.is-todo:not(.is-sub-node) {
+	border-top-color: #db2777;
+}
+
+.canvas-view.style-flowchart .canvas-node.kind-risk.is-todo:not(.is-sub-node) {
+	border-top-color: #dc2626;
+}
+
+.canvas-view.style-flowchart .canvas-node.kind-doc.is-todo:not(.is-sub-node) {
+	border-top-color: #0891b2;
+}
+
+.canvas-view.style-flowchart .canvas-node.kind-milestone:not(.is-sub-node) {
+	border-radius: 26px;
+}
+
+/* 2) 状态看板（style-kanban）：四栏看板槽 + 去重精简工单票据 */
+.canvas-lane.is-kanban {
+	border-style: solid;
+	border-color: color-mix(in srgb, var(--border) 88%, transparent);
+	border-radius: 14px;
+	background: color-mix(in srgb, var(--bg-elev-2) 56%, var(--bg-elev));
+}
+
+.canvas-lane.is-kanban.tone-doing {
+	background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
+	border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+
+.canvas-lane.is-kanban.tone-blocked {
+	background: color-mix(in srgb, #d97706 5%, var(--bg-elev));
+	border-color: color-mix(in srgb, #d97706 24%, var(--border));
+}
+
+.canvas-lane.is-kanban.tone-done {
+	background: color-mix(in srgb, #16a34a 5%, var(--bg-elev));
+	border-color: color-mix(in srgb, #16a34a 22%, var(--border));
+}
+
+.canvas-kanban-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	height: 36px;
+	padding: 0 12px;
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.canvas-kanban-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--text-faint);
+	flex: 0 0 auto;
+}
+
+.canvas-kanban-dot.is-doing {
+	background: var(--accent);
+}
+
+.canvas-kanban-dot.is-blocked {
+	background: #d97706;
+}
+
+.canvas-kanban-dot.is-done {
+	background: #16a34a;
+}
+
+.canvas-kanban-title {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.canvas-kanban-count {
+	margin-left: auto;
+	padding: 0 7px;
+	height: 18px;
+	line-height: 18px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	background: color-mix(in srgb, var(--text) 7%, transparent);
+	color: var(--text-dim);
+}
+
+.canvas-view.style-kanban .canvas-node:not(.is-sub-node) {
+	width: 232px;
+	border-radius: 10px;
+	padding: 10px 12px 9px;
+	border-style: solid;
+	border-left-width: 1px;
+	border-left-color: color-mix(in srgb, var(--border) 92%, var(--border-strong));
+	background: var(--bg-elev);
+}
+
+.canvas-view.style-kanban .canvas-node:not(.is-sub-node)::before {
+	display: none;
+}
+
+/* 看板列本身已经表达了状态，工单底部不再重复印「待办/已完成」，仅在有子步或产出按钮时保留底栏 */
+.canvas-view.style-kanban .canvas-node:not(.is-sub-node) .canvas-state-pill {
+	display: none;
+}
+
+.canvas-view.style-kanban .canvas-node:not(.is-sub-node) .canvas-node-state:not(:has(button)) {
+	display: none;
+}
+
+/* 3) 思维导图（style-mindmap）：轻量胶囊主题节点 + 主干根胶囊强调 */
+.canvas-view.style-mindmap .canvas-node:not(.is-sub-node) {
+	width: 212px;
+	padding: 8px 12px 7px;
+	border-radius: 16px;
+	border-left-width: 3px;
+	box-shadow: 0 2px 8px rgb(0 0 0 / 5%);
+}
+
+.canvas-view.style-mindmap .canvas-node.is-mind-root:not(.is-sub-node) {
+	border-radius: 20px;
+	border-width: 1.5px;
+	border-left-width: 4px;
+	padding: 10px 14px 9px;
+	box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 12%, rgb(0 0 0 / 6%));
+}
+
+.canvas-view.style-mindmap .canvas-node.is-mind-root:not(.is-sub-node) .canvas-node-title {
+	font-size: 13px;
+	font-weight: 700;
+}
+
+.canvas-view.style-mindmap .canvas-node:not(.is-sub-node) .canvas-node-state {
+	margin-top: 5px;
+	padding-top: 4px;
+	border-top: none;
+}
+
+/* 4) 阶段时间线（style-timeline）：顶部阶段编号轴 + 阶段列底框 + 顶边进度色卡 */
+.canvas-lane.is-timeline {
+	border-style: dashed;
+	border-color: color-mix(in srgb, var(--border-strong) 55%, transparent);
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--bg-elev) 42%, transparent);
+}
+
+.canvas-timeline-head {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	height: 34px;
+	padding: 0 10px;
+	border-bottom: 1px dashed color-mix(in srgb, var(--border-strong) 55%, transparent);
+}
+
+.canvas-timeline-step {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev));
+	color: var(--accent);
+	font-size: 10.5px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	flex: 0 0 auto;
+}
+
+.canvas-lane.is-timeline.tone-done .canvas-timeline-step {
+	background: #16a34a;
+	color: #fff;
+}
+
+.canvas-timeline-title {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.canvas-timeline-count {
+	margin-left: auto;
+	font-size: 10.5px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--text-faint);
+}
+
+.canvas-view.style-timeline .canvas-node:not(.is-sub-node) {
+	border-left-width: 1px;
+	border-left-color: color-mix(in srgb, var(--border) 92%, var(--border-strong));
+	border-top: 3px solid var(--border-strong);
+}
+
+.canvas-view.style-timeline .canvas-node.is-doing:not(.is-sub-node) {
+	border-top-color: var(--accent);
+}
+
+.canvas-view.style-timeline .canvas-node.is-done:not(.is-sub-node) {
+	border-top-color: #16a34a;
+}
+
+.canvas-view.style-timeline .canvas-node.is-blocked:not(.is-sub-node) {
+	border-top-color: #d97706;
+}
+
+/* 5) 待办核对单（style-checklist）：纸页容器 + 宽幅复选行 + 点击打勾与删除线 */
+.canvas-lane.is-checklist {
+	border-style: solid;
+	border-color: color-mix(in srgb, var(--border-strong) 75%, var(--border));
+	border-radius: 16px;
+	background: color-mix(in srgb, var(--bg-elev) 86%, var(--bg-elev-2));
+	box-shadow: 0 8px 28px rgb(0 0 0 / 6%);
+}
+
+.canvas-checklist-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 40px;
+	padding: 0 16px;
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.canvas-checklist-title {
+	font-size: 12.5px;
+	font-weight: 700;
+	color: var(--text);
+}
+
+.canvas-checklist-bar {
+	flex: 1 1 auto;
+	max-width: 160px;
+	margin-left: auto;
+	height: 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--text) 10%, transparent);
+	overflow: hidden;
+}
+
+.canvas-checklist-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: 999px;
+	background: #16a34a;
+	transition: width 0.3s ease;
+}
+
+.canvas-checklist-count {
+	font-size: 11.5px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--text-dim);
+}
+
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node) {
+	width: 440px;
+	padding: 10px 14px;
+	border-radius: 10px;
+	border-style: solid;
+	border-left-width: 1px;
+	border-left-color: color-mix(in srgb, var(--border) 92%, var(--border-strong));
+	box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+}
+
+/* 清单每一行保持统一的 10px 规整圆角与边框，不让里程碑/折角伪元素破坏列表对齐 */
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node)::before {
+	display: none;
+}
+
+.canvas-view.style-checklist .canvas-node.is-done:not(.is-sub-node) {
+	background: color-mix(in srgb, #16a34a 5%, var(--bg-elev));
+	border-color: color-mix(in srgb, #16a34a 24%, var(--border));
+}
+
+.canvas-view.style-checklist .canvas-node.is-done:not(.is-sub-node) .canvas-node-title {
+	text-decoration: line-through;
+	color: var(--text-dim);
+}
+
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node) .canvas-node-detail {
+	padding-left: 24px;
+	margin-top: 3px;
+}
+
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node) .canvas-state-pill {
+	display: none;
+}
+
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node) .canvas-node-state {
+	padding-left: 24px;
+	margin-top: 5px;
+	padding-top: 0;
+	border-top: none;
+}
+
+.canvas-view.style-checklist .canvas-node:not(.is-sub-node) .canvas-node-state:not(:has(button)) {
+	display: none;
+}
+
+/* 清单左侧可点击复选框 */
+.canvas-check-box {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	margin-top: 0;
+	padding: 0;
+	flex: 0 0 auto;
+	border-radius: 5px;
+	border: 1.5px solid var(--border-strong);
+	background: var(--bg-elev);
+	color: #fff;
+	font-size: 11.5px;
+	font-weight: 800;
+	line-height: 1;
+	cursor: pointer;
+	transition:
+		background-color 0.15s ease,
+		border-color 0.15s ease,
+		transform 0.12s ease;
+}
+
+.canvas-check-box:hover {
+	border-color: var(--accent);
+	transform: scale(1.06);
+}
+
+.canvas-check-box.is-doing {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.canvas-check-box.is-done {
+	background: #16a34a;
+	border-color: #16a34a;
+}
+
+.canvas-check-box.is-blocked {
+	background: #d97706;
+	border-color: #d97706;
+}
+
+.canvas-check-box.is-mini {
+	width: 15px;
+	height: 15px;
+	border-radius: 4px;
+	font-size: 10px;
+	margin-top: 1.5px;
+}
+
+/* 清单 / 看板卡片内嵌展开的子步骤列表 */
+.canvas-embed-subs {
+	margin-top: 8px;
+	margin-left: 24px;
+	padding-left: 10px;
+	border-left: 1.5px dashed color-mix(in srgb, #6366f1 42%, var(--border-strong));
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.canvas-view.style-kanban .canvas-embed-subs {
+	margin-left: 2px;
+}
+
+.canvas-embed-sub {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	padding: 5px 8px;
+	border-radius: 7px;
+	background: color-mix(in srgb, #6366f1 4%, var(--bg-elev-2));
+	border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+	cursor: pointer;
+	transition:
+		background-color 0.14s ease,
+		border-color 0.14s ease;
+}
+
+.canvas-embed-sub:hover {
+	border-color: color-mix(in srgb, #6366f1 45%, var(--border));
+	background: color-mix(in srgb, #6366f1 8%, var(--bg-elev));
+}
+
+.canvas-embed-sub.is-done {
+	background: color-mix(in srgb, #16a34a 5%, var(--bg-elev));
+	border-color: color-mix(in srgb, #16a34a 22%, var(--border));
+}
+
+.canvas-embed-sub.is-live {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.canvas-embed-sub-body {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.canvas-embed-sub-title {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--text);
+}
+
+.canvas-view.style-checklist .canvas-embed-sub.is-done .canvas-embed-sub-title {
+	text-decoration: line-through;
+	color: var(--text-dim);
+}
+
+.canvas-node-kind.is-mini {
+	width: 15px;
+	height: 15px;
+	border-radius: 4px;
+	font-size: 10px;
+}
+
+.canvas-embed-sub-detail {
+	margin-top: 2px;
+	font-size: 10.5px;
+	line-height: 1.4;
+	color: var(--text-dim);
+}
+
+.canvas-view.is-far .canvas-embed-subs {
+	display: none;
+}
+
+/* 缩略态下（k ≤ 0.4）所有视图的卡片高度统一锁回 34px，保证连线端点精准 */
+.canvas-view.is-far .canvas-node:not(.is-sub-node) {
+	height: 34px;
+	padding: 0 10px;
+}
+
+.canvas-view.is-far .canvas-check-box,
+.canvas-view.is-far .canvas-node::before {
+	display: none;
 }

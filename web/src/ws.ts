@@ -50,6 +50,8 @@ const BASE_BACKOFF_MS = 500;
  * sessionStorage 天然是「每个标签页一份」，刷新保留、新标签页新值。
  */
 const CLIENT_KEY = "pop-agent-client";
+const ENGINE_KEY = "pop-agent-engine";
+
 function clientId(): string {
 	let value = sessionStorage.getItem(CLIENT_KEY);
 	if (!value) {
@@ -57,6 +59,63 @@ function clientId(): string {
 		sessionStorage.setItem(CLIENT_KEY, value);
 	}
 	return value;
+}
+
+/** 暴露当前标签页唯一标识（给 iframe URL / 诊断用） */
+export function getClientId(): string {
+	return clientId();
+}
+
+/** 本标签页偏好的引擎：优先地址栏 `?engine=`，其次 `sessionStorage` 记住的本标签页选择 */
+function preferredEngineForTab(): string | null {
+	try {
+		const fromUrl = new URLSearchParams(window.location.search).get("engine")?.trim();
+		if (fromUrl) return fromUrl;
+		const saved = sessionStorage.getItem(ENGINE_KEY)?.trim();
+		return saved ? saved : null;
+	} catch {
+		return null;
+	}
+}
+
+function rememberTabEngine(engine: string): void {
+	try {
+		if (engine.trim() !== "") sessionStorage.setItem(ENGINE_KEY, engine.trim());
+	} catch {
+		// 隐私模式 / 单测环境无 sessionStorage 时静默忽略
+	}
+}
+
+let fetchWrapped = false;
+
+/**
+ * 给本标签页所有同源 `/api/` 请求自动补上 `x-agent-client` 头（若调用方没手动指定）。
+ *
+ * 多标签页同时看不同引擎时，MCP / 插件 / 额度 / 模型测速 / 删会话 / 定时任务选项等
+ * HTTP 路由就能靠这份头自动路由到「发起请求的那个标签页」自己的引擎，不串台。
+ */
+export function installClientFetchHeader(): void {
+	if (fetchWrapped || typeof window === "undefined" || typeof window.fetch !== "function") return;
+	fetchWrapped = true;
+	const nativeFetch = window.fetch.bind(window);
+	window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+		try {
+			const rawUrl =
+				typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const resolved = new URL(rawUrl, window.location.origin);
+			if (resolved.origin === window.location.origin && resolved.pathname.startsWith("/api/")) {
+				const baseHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+				const headers = new Headers(baseHeaders);
+				if (!headers.has("x-agent-client")) {
+					headers.set("x-agent-client", clientId());
+					return nativeFetch(input, { ...init, headers });
+				}
+			}
+		} catch {
+			// URL 解析异常时按原样转发，绝不挡正常请求
+		}
+		return nativeFetch(input, init);
+	};
 }
 
 /** 见 `startOnEmptyScreen`：第一帧快照要不要把屏幕留在「新会话」 */
@@ -142,7 +201,8 @@ export function connect(): void {
 	// `slim=1` 是客户端能力协商：告诉服务端「快照里可以省掉会话清单（变了再发）」——
 	// 那份清单上百 KB，而它几乎不变，每帧都发就是手机上切会话慢的主因。
 	// `sseUrl` 是同一条流的退路：代理挡掉 Upgrade 时自动换成它（见 stream.ts）。
-	const query = `client=${encodeURIComponent(clientId())}&slim=1`;
+	const tabEngine = preferredEngineForTab();
+	const query = `client=${encodeURIComponent(clientId())}&slim=1${tabEngine ? `&engine=${encodeURIComponent(tabEngine)}` : ""}`;
 	source = openStream({
 		wsPath: `/ws?${query}`,
 		sseUrl: `/api/events?${query}`,
@@ -504,10 +564,7 @@ function pinNewSessionOnTop(conversationId: unknown): void {
 const SWITCH_RETRY_MS = 1200;
 
 /** 改会话显示名：交给服务端写进 pi 的会话文件（session_info），本地不再存一份 */
-export function renameSession(
-	conversationId: string,
-	title: string,
-): Promise<{ ok: boolean; message?: string }> {
+export function renameSession(conversationId: string, title: string): Promise<{ ok: boolean; message?: string }> {
 	return send({ id: `req-${++seq}`, type: "rename_session", payload: { conversationId, title } });
 }
 
@@ -670,10 +727,10 @@ export function refreshActions(conversationId?: string, count?: number): Promise
 }
 
 /**
- * 切智能体引擎（顶栏切换面板）：服务端零重启换引擎，项目 / 模型 / 能力矩阵跟着变。
- * 回合在飞时服务端会拒绝（`engine.busy`），界面按 lastError 提示即可。
+ * 切智能体引擎（顶栏切换面板）：只切换本标签页视图，原引擎在服务端独立 Runtime 中继续后台运行。
  */
 export function setEngine(engine: string): void {
+	rememberTabEngine(engine);
 	send({ id: `req-${++seq}`, type: "set_engine", payload: { engine } });
 }
 
@@ -740,7 +797,7 @@ export async function canvasSuggest(conversationId: string, nodeIds: string[], p
 export function canvasUpdateNode(
 	conversationId: string,
 	nodeId: string,
-	patch: { title?: string; detail?: string },
+	patch: { title?: string; detail?: string; kind?: string },
 	parent?: string,
 ): void {
 	send({
@@ -845,10 +902,7 @@ export function canvasUnlink(conversationId: string, from: string, to: string, p
 	});
 }
 
-export function setModel(
-	modelId: string,
-	conversationId?: string | null,
-): Promise<{ ok: boolean; message?: string }> {
+export function setModel(modelId: string, conversationId?: string | null): Promise<{ ok: boolean; message?: string }> {
 	return send({
 		id: `req-${++seq}`,
 		type: "set_model",
@@ -991,6 +1045,127 @@ export async function probeModel(
 	}
 }
 
+export type ModelSpecPayload = {
+	contextWindow?: number | string | null;
+	maxTokens?: number | string | null;
+	cost?: {
+		input?: number | string | null;
+		output?: number | string | null;
+		cacheRead?: number | string | null;
+		cacheWrite?: number | string | null;
+	} | null;
+};
+
+/** 查 models.dev / 内置目录里的模型规格（非 pi 模型面板「自动获取」用） */
+export async function lookupModelSpec(modelId: string): Promise<{
+	ok: boolean;
+	spec?: {
+		contextWindow: number | null;
+		maxTokens: number | null;
+		cost: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+		source: "models.dev" | "builtin";
+	};
+	message?: string;
+}> {
+	try {
+		const response = await fetch(`/api/model-specs/lookup?model=${encodeURIComponent(modelId)}`);
+		const body = (await response.json()) as {
+			ok?: boolean;
+			spec?: {
+				contextWindow: number | null;
+				maxTokens: number | null;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+				source: "models.dev" | "builtin";
+			};
+			error?: { message?: string };
+		};
+		if (!response.ok || !body.ok || !body.spec) {
+			return { ok: false, message: body.error?.message ?? `HTTP ${response.status}` };
+		}
+		return { ok: true, spec: body.spec };
+	} catch (cause) {
+		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+	}
+}
+
+/** 保存单条非 pi 模型的规格覆写（写进 `<dataDir>/model-specs.json` 并刷新快照） */
+export async function saveModelSpec(
+	modelId: string,
+	payload: ModelSpecPayload,
+): Promise<{ ok: boolean; message?: string }> {
+	try {
+		const response = await fetch("/api/model-specs", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ modelId, ...payload }),
+		});
+		const body = (await response.json()) as { ok?: boolean; error?: { message?: string } };
+		if (!response.ok || !body.ok) return { ok: false, message: body.error?.message ?? `HTTP ${response.status}` };
+		return { ok: true };
+	} catch (cause) {
+		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+	}
+}
+
+/** 删除单条非 pi 模型的规格覆写（恢复自动匹配） */
+export async function resetModelSpec(modelId: string): Promise<{ ok: boolean; message?: string }> {
+	try {
+		const response = await fetch(`/api/model-specs?model=${encodeURIComponent(modelId)}`, { method: "DELETE" });
+		const body = (await response.json()) as { ok?: boolean; error?: { message?: string } };
+		if (!response.ok || !body.ok) return { ok: false, message: body.error?.message ?? `HTTP ${response.status}` };
+		return { ok: true };
+	} catch (cause) {
+		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+	}
+}
+
+export type EngineQuotaBucket = {
+	id: string;
+	name: string;
+	window?: string;
+	description?: string;
+	remainingFraction: number;
+	remainingPercent: number;
+	resetAt: string | null;
+};
+
+export type EngineQuotaGroup = {
+	name: string;
+	description?: string;
+	buckets: EngineQuotaBucket[];
+};
+
+export type EngineQuotaView = {
+	engine: string;
+	fetchedAt: number;
+	description?: string;
+	groups: EngineQuotaGroup[];
+};
+
+/** 查询当前引擎的账户剩余额度（agy 走官方 `agy usage --json`） */
+export async function fetchEngineQuota(force = false): Promise<{
+	ok: boolean;
+	supported?: boolean;
+	quota?: EngineQuotaView | null;
+	message?: string;
+}> {
+	try {
+		const response = await fetch(`/api/engine/quota${force ? "?refresh=1" : ""}`);
+		const body = (await response.json()) as {
+			ok?: boolean;
+			supported?: boolean;
+			quota?: EngineQuotaView | null;
+			error?: { message?: string };
+		};
+		if (!response.ok || !body.ok) {
+			return { ok: false, message: body.error?.message ?? `HTTP ${response.status}` };
+		}
+		return { ok: true, supported: body.supported === true, quota: body.quota ?? null };
+	} catch (cause) {
+		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+	}
+}
+
 /** 写回单个模型的规格（ADR-0026 A 期）：数值用字符串传，服务端做校验与归一化 */
 export function updateModel(provider: string, model: Record<string, unknown>): void {
 	send({ id: `req-${++seq}`, type: "update_model", payload: { provider, model } });
@@ -1107,14 +1282,17 @@ function handle(message: ServerMessage): void {
 		const pending = getAppState().pendingActive;
 		const preview = getAppState().preview;
 		const previous = getAppState().snapshot;
-		// 服务端可以省掉 pi 会话清单（只有变了才带）：缺了就沿用上一份，不能把侧栏清空。
-		const piProjects = message.snapshot.piProjects ?? previous?.piProjects ?? [];
+		const engineChanged = previous !== null && previous.engine !== message.snapshot.engine;
+		rememberTabEngine(message.snapshot.engine);
+		// 服务端可以省掉 pi 会话清单（只有变了才带）：缺了就沿用上一份，不能把侧栏清空；
+		// 但切引擎时旧引擎的会话清单必须丢弃，绝不能沿用。
+		const piProjects = message.snapshot.piProjects ?? (engineChanged ? [] : (previous?.piProjects ?? []));
 		/**
 		 * 这里必须过一道结构共享：服务端每帧都是一整棵新对象，直接盖下去会让
 		 * `memo(MessageView)` 与侧栏的 props 比较全部失效 —— 一帧快照 = 所有消息重新渲染 +
 		 * 所有 Markdown 重新解析（临时会话的长对话里就是肉眼可见的卡）。
 		 */
-		const nextSnapshot = shareSnapshot(previous, { ...message.snapshot, piProjects });
+		const nextSnapshot = shareSnapshot(engineChanged ? null : previous, { ...message.snapshot, piProjects });
 		/**
 		 * 「刚建的那条会话来了没有」——判据只有一条：**快照里的 active 换了**。
 		 *
@@ -1149,10 +1327,20 @@ function handle(message: ServerMessage): void {
 		 *   · 有乐观高亮、而快照还不是那条 → 这帧是**旧的**，交给后面那帧，现在切会把草稿来回抖；
 		 *   · 屏幕上还是「待建会话」那一格 → 草稿属于那一格，别被旧会话的流式快照拽走（`screenAfter` 见下）。
 		 */
-		if (!pending || pending === message.snapshot.active.conversationId) {
+		if (engineChanged && typeof window !== "undefined") {
+			try {
+				const nextUrl = sessionUrlFor(window.location.href, message.snapshot.active.conversationId ?? null);
+				if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+					window.history.replaceState(null, "", nextUrl);
+				}
+			} catch {
+				// 忽略非法 URL
+			}
+		}
+		if (engineChanged || !pending || pending === message.snapshot.active.conversationId) {
 			// 这一帧之后屏幕上是哪一屏：刚建好的会话（`closesNewSessionScreen`）或原本就没有新会话屏，
 			// 才把草稿交给 active 那条；否则人还在「待建会话」那一格，草稿得留在那儿。
-			const screenAfter = closesNewSessionScreen ? null : getAppState().newSession;
+			const screenAfter = engineChanged || closesNewSessionScreen ? null : getAppState().newSession;
 			if (!screenAfter) handoffDraft(message.snapshot.active.conversationId ?? null);
 		}
 		setAppState({
@@ -1163,11 +1351,11 @@ function handle(message: ServerMessage): void {
 			...(bootEmptyScreen ? { newSession: { workspace: message.snapshot.files?.root ?? null, ephemeral: false } } : {}),
 			// 新会话真切过来了：那一屏「新会话」到这里才结束（见 `newChat`）
 			...(newChatLanded ? { pendingNewChat: false } : {}),
-			...(closesNewSessionScreen ? { newSession: null } : {}),
-			// 服务端已经切过去了 → 乐观值可以退休
-			...(pending && message.snapshot.active.conversationId === pending ? { pendingActive: null } : {}),
-			// 权威快照到了 → 缓存副本不用再顶着了
-			...(preview && preview.conversationId === message.snapshot.active.conversationId ? { preview: null } : {}),
+			...(engineChanged || closesNewSessionScreen ? { newSession: null } : {}),
+			// 切引擎或服务端已经切过去了 → 乐观值可以退休
+			...(engineChanged || (pending && message.snapshot.active.conversationId === pending) ? { pendingActive: null } : {}),
+			// 切引擎或权威快照到了 → 缓存副本不用再顶着了
+			...(engineChanged || (preview && preview.conversationId === message.snapshot.active.conversationId) ? { preview: null } : {}),
 		});
 		// 顺手把这份正文写进本地缓存（节流）：下次点开就能立刻铺上
 		const activeConversation = message.snapshot.active.conversationId;

@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import type { AppearanceView, ProjectPrefs, PromptTemplate, QuickPhrase, SessionPrefs } from "../protocol.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 
 const SETTINGS_FILE = "settings.json";
 const SETTINGS_VERSION = 1;
@@ -69,10 +70,10 @@ const MAX_TEMPLATE_TEXT_CHARS = 2000;
  * 英文只是显示用的另一份；放两处、用 `id` 对齐，规则一眼能看清（见 `normalizeTemplates`）。
  */
 const BUILTIN_TEMPLATE_EN: Record<string, { name: string; description: string; text: string }> = {
-	"t-spec": {
-		name: "Spec to done",
-		description: "Implement test-first from the spec",
-		text: "Implement this spec: write the failing tests first, then implement until they pass. If anything in the spec is ambiguous, ask me instead of guessing.",
+	"t-flow": {
+		name: "Process canvas",
+		description: "Lay the whole flow onto the canvas",
+		text: "Lay the whole flow onto the canvas first: list each step in the order it actually runs, one concrete action per node, and mark the branches, the loops back for rework and the calls that need a human. Then start working. Mark a node done when you finish it and blocked when you are stuck.",
 	},
 	"t-review": {
 		name: "Code review",
@@ -133,11 +134,11 @@ const BUILTIN_TEMPLATE_EN: Record<string, { name: string; description: string; t
 
 export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 	{
-		id: "t-spec",
-		icon: "🏗",
-		name: "规格落地",
-		description: "按规格测试优先实现",
-		text: "按这份规格实现：先写失败的测试，再实现到测试通过。遇到规格里有歧义的地方先问我，别自己猜。",
+		id: "t-flow",
+		icon: "🧩",
+		name: "流程画布",
+		description: "把整个流程画到画布上",
+		text: "先把这个流程画到画布上：按实际执行顺序列出每一步（一个节点一个能做完的动作），标出分支、要返工的回退点和需要人拍板的地方，然后再动手。每完成一步就把节点标成完成，卡住就标 blocked。",
 	},
 	{
 		id: "t-review",
@@ -259,7 +260,7 @@ function normalizeDefaultModels(input: unknown): Record<string, string> {
 		const modelId = value.trim();
 		// 必须是 `provider/model`：只写一半的话服务端没法切
 		if (modelId === "" || !modelId.includes("/")) continue;
-		out[key] = modelId;
+		out[canonicalCwd(key)] = modelId;
 		if (Object.keys(out).length >= MAX_DEFAULT_MODELS) break;
 	}
 	return out;
@@ -279,8 +280,10 @@ function normalizeProjectPrefs(input: unknown): ProjectPrefs {
 		const out: string[] = [];
 		for (const item of value) {
 			if (typeof item !== "string") continue;
-			const path = item.trim();
-			if (!isAbsolute(path) || seen.has(path)) continue;
+			const rawPath = item.trim();
+			if (!isAbsolute(rawPath)) continue;
+			const path = canonicalCwd(rawPath);
+			if (seen.has(path)) continue;
 			seen.add(path);
 			out.push(path);
 			if (out.length >= MAX_PROJECT_PREFS) break;
@@ -292,7 +295,7 @@ function normalizeProjectPrefs(input: unknown): ProjectPrefs {
 		for (const [key, value] of Object.entries(record.aliases as Record<string, unknown>)) {
 			if (!isAbsolute(key) || typeof value !== "string") continue;
 			const name = value.trim().slice(0, MAX_ALIAS_CHARS);
-			if (name !== "") aliases[key] = name;
+			if (name !== "") aliases[canonicalCwd(key)] = name;
 		}
 	}
 	return { order: paths(record.order), pinned: paths(record.pinned), aliases, hidden: paths(record.hidden) };

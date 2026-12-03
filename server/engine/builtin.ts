@@ -7,6 +7,8 @@
  * 加一个引擎的完整动作仍然是：写 `server/engine/<name>.ts` + 在这个数组里加一项
  * （ADR-0024 §1）；前端不需要改 —— 切换面板读的是注册表。
  */
+import type { AgyClient } from "./agy-transport.js";
+import { createAgyEngine } from "./agy.js";
 import type { ClaudeClient } from "./claude-transport.js";
 import { createClaudeEngine } from "./claude.js";
 import { probeCliVersion, probePackageVersion } from "./cli-version.js";
@@ -20,6 +22,7 @@ import { createOpencodeEngine } from "./opencode.js";
 import { createPiSdkEngine } from "./pi-sdk.js";
 import { piSdkVersion } from "./pi-version.js";
 import { createEngineRegistry, FAKE_CAPABILITIES, PI_CAPABILITIES, type EngineRegistry } from "./registry.js";
+import type { SubagentPolicy } from "../subagents/policy.js";
 
 /**
  * ACP 适配器（claude-code-acp）的版本：它不认 `--version`（直接去握手），
@@ -48,15 +51,20 @@ export function createBuiltinEngineRegistry(options: {
 	cron?: () => import("../cron/tool.js").CronToolPort | null;
 	/** 外观字号工具（ADR-0050）：只给 pi（工具是 SDK 的扩展点） */
 	appearance?: () => import("../session/appearance.js").AppearancePort | null;
-	/** 画布工具：只给 pi；画布按会话存，端口自己带 conversationId */
+	/** 画布工具：pi 走内置扩展；ACP 引擎走 `acpMcpServers` 挂载的 `pop-canvas` MCP */
 	canvas?: () => import("../session/canvas.js").CanvasPort | null;
+	/** 后台任务与常驻脚本工具：pi 走内置扩展；ACP 引擎走 `acpMcpServers` */
+	backgroundTasks?: () => import("../session/background-tasks.js").BackgroundTaskPort | null;
+	/** 按会话提供注入给 ACP 引擎的内置 MCP 列表（例如 `pop-canvas`） */
+	acpMcpServers?: (conversationId: string) => unknown[];
+	/** 引擎在 `session/new` 自建会话 id 时，将预分配 id 映射到真实会话 id */
+	aliasSession?: (fromId: string, toId: string) => void;
 	/** pi 的告警同时要进日志（引擎层的 notify 不带 logger） */
 	onLog?: (text: string, meta?: Record<string, unknown>) => void;
+	/** 跨引擎统一子代理策略（从 `~/.pi/agent/agents` 实时读取模板与并发上限） */
+	subagentPolicy?: () => SubagentPolicy;
 	/**
 	 * codex 的 app-server 客户端（与会话清单提供者共享同一个进程）；不给就不注册 codex。
-	 *
-	 * `subagentPolicy`：宿主从模板库读出来的子代理策略。codex 的委派是它自己发起的
-	 * （spawn_agent 那套），我们能做的是「把模板按会话注入 + 把运行显示出来 + 允许停掉」。
 	 */
 	codex?: { client: CodexClient; bin?: string; description?: string; subagentPolicy?: () => CodexSubagentPolicy };
 	/** dsh 的 ACP 客户端；不给就不注册 dsh */
@@ -65,6 +73,15 @@ export function createBuiltinEngineRegistry(options: {
 	opencode?: { client: OpencodeClient; bin?: string; args?: string[]; model?: string | null; description?: string };
 	/** Claude Code 的 ACP 客户端（claude-code-acp）；不给就不注册 claude */
 	claude?: { client: ClaudeClient; bin?: string; args?: string[]; model?: string | null; description?: string };
+	/** Antigravity 的 ACP 客户端（agy acp）；不给就不注册 agy */
+	agy?: {
+		client: AgyClient;
+		bin?: string;
+		appDataDir?: string | null;
+		args?: string[];
+		model?: string | null;
+		description?: string;
+	};
 }): EngineRegistry {
 	return createEngineRegistry([
 		{
@@ -92,6 +109,7 @@ export function createBuiltinEngineRegistry(options: {
 					...(options.cron ? { cron: options.cron } : {}),
 					...(options.appearance ? { appearance: options.appearance } : {}),
 					...(options.canvas ? { canvas: options.canvas } : {}),
+					...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
 				}),
 		},
 		...(options.codex
@@ -111,6 +129,7 @@ export function createBuiltinEngineRegistry(options: {
 						capabilities: {
 							approvals: true,
 							tools: true,
+							canvas: Boolean(options.acpMcpServers),
 							modelSwitch: true,
 							thinkingLevel: true,
 							resume: true,
@@ -129,6 +148,48 @@ export function createBuiltinEngineRegistry(options: {
 								log: options.onLog,
 								...(options.codex?.subagentPolicy ? { subagentPolicy: options.codex.subagentPolicy } : {}),
 								...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
+							}),
+					},
+				]
+			: []),
+		...(options.agy
+			? [
+					{
+						name: "agy",
+						label: "Antigravity",
+						badge: "Agy",
+						description:
+							options.agy.description ??
+							"Google Antigravity（ACP）：官方 agy acp 引擎，模型与推理档可切、权限逐次确认，会话与 Antigravity 桌面端互通",
+						providerConfig: false,
+						version: () => probeCliVersion(options.agy?.bin ?? "agy"),
+						capabilities: {
+							approvals: true,
+							tools: true,
+							canvas: Boolean(options.acpMcpServers),
+							subagents: true,
+							subagentToolWhitelist: false,
+							modelSwitch: true,
+							thinkingLevel: true,
+							resume: true,
+							steer: true,
+							steerMode: "interrupt" as const,
+							modelProbe: true,
+						},
+						create: () =>
+							createAgyEngine({
+								client: options.agy?.client,
+								bin: options.agy?.bin,
+								appDataDir: options.agy?.appDataDir,
+								args: options.agy?.args,
+								model: options.agy?.model,
+								...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
+								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
+								log: options.onLog,
 							}),
 					},
 				]
@@ -150,6 +211,9 @@ export function createBuiltinEngineRegistry(options: {
 						capabilities: {
 							approvals: true,
 							tools: true,
+							canvas: Boolean(options.acpMcpServers),
+							subagents: true,
+							subagentToolWhitelist: false,
 							modelSwitch: true,
 							thinkingLevel: true,
 							resume: true,
@@ -157,7 +221,13 @@ export function createBuiltinEngineRegistry(options: {
 							steerMode: "interrupt" as const,
 						},
 						create: () =>
-							createDshEngine({ client: options.dsh?.client, model: options.dsh?.model, log: options.onLog }),
+							createDshEngine({
+								client: options.dsh?.client,
+								model: options.dsh?.model,
+								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
+								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								log: options.onLog,
+							}),
 					},
 				]
 			: []),
@@ -180,6 +250,9 @@ export function createBuiltinEngineRegistry(options: {
 						capabilities: {
 							approvals: true,
 							tools: true,
+							canvas: Boolean(options.acpMcpServers),
+							subagents: true,
+							subagentToolWhitelist: true,
 							modelSwitch: true,
 							thinkingLevel: true,
 							resume: true,
@@ -192,6 +265,8 @@ export function createBuiltinEngineRegistry(options: {
 								bin: options.opencode?.bin,
 								args: options.opencode?.args,
 								model: options.opencode?.model,
+								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
+								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
 								log: options.onLog,
 							}),
 					},
@@ -207,7 +282,7 @@ export function createBuiltinEngineRegistry(options: {
 						// 能力如实写：模型可切（session/set_model），**没有思考档**（协议不暴露），没有子代理面板
 						description:
 							options.claude.description ??
-							"Claude Code（ACP）：Anthropic 官方 agent，模型可切、工具逐次确认，会话与 claude CLI 共用；思考档与子代理面板不暴露",
+							"Claude Code（ACP）：Anthropic 官方 agent，模型可切、工具逐次确认、支持自定义子代理模板，会话与 claude CLI 共用；思考档不暴露",
 						providerConfig: false,
 						// 版本 = ACP 适配器（claude-code-acp）的版本，与握手给的 "agentInfo.version" 一致
 						version: () => claudeVersionOf(options.claude?.bin),
@@ -216,6 +291,9 @@ export function createBuiltinEngineRegistry(options: {
 						capabilities: {
 							approvals: true,
 							tools: true,
+							canvas: Boolean(options.acpMcpServers),
+							subagents: true,
+							subagentToolWhitelist: true,
 							modelSwitch: true,
 							thinkingLevel: false, // ACP 面里 Claude 不暴露 thinking/effort
 							resume: true,
@@ -228,6 +306,9 @@ export function createBuiltinEngineRegistry(options: {
 								bin: options.claude?.bin,
 								args: options.claude?.args,
 								model: options.claude?.model,
+								...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
+								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
 								log: options.onLog,
 							}),
 					},

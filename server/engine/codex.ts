@@ -34,6 +34,9 @@ import { createCodexClient, type CodexClient, type CodexNotification } from "./c
 import { codexMultiAgentConfig, codexSubagentGuidance, createCodexSubagents } from "./codex-subagents.js";
 import { registerCodexApprovals } from "./codex-approvals.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
+import type { AcpMcpStdioServer } from "../mcp/canvas-mcp-bridge.js";
+import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
+import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { ensureCodexProject } from "./codex-sessions.js";
@@ -146,7 +149,7 @@ export function probeMetrics(
 export type CodexSubagentPolicy = {
 	enabled: boolean;
 	concurrency: number;
-	profiles: { id: string; label: string; description: string }[];
+	profiles: { id: string; label: string; description: string; systemPrompt?: string; tools?: string[] }[];
 };
 
 type CodexEngineOptions = {
@@ -162,7 +165,40 @@ type CodexEngineOptions = {
 	 * 不给就按默认 4~5 条教模型（见 suggestion-guidance.ts）。
 	 */
 	thinkCount?: () => number;
+	/** 挂载本机 `pop-canvas` stdio MCP（提供 `canvas` 与 `background_task`），按会话注入 config 不写全局配置 */
+	mcpServers?: (conversationId: string) => unknown[];
+	/** 新建会话拿到真实 threadId 后登记预分配 id → threadId 别名，让 MCP 桥准确路由到本会话 */
+	aliasSession?: (fromId: string, toId: string) => void;
 };
+
+/**
+ * 把宿主 `pop-canvas` stdio MCP 描述转成 `codex app-server` 的 per-thread `config` 覆盖项
+ *（`mcp_servers.<name>`），只对当前 thread 生效，不修改用户 `~/.codex/config.toml`。
+ */
+export function codexMcpConfig(servers: unknown[]): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const raw of servers) {
+		if (!raw || typeof raw !== "object") continue;
+		const server = raw as Partial<AcpMcpStdioServer>;
+		if (typeof server.name !== "string" || typeof server.command !== "string") continue;
+		const key = server.name.trim().replace(/[^a-zA-Z0-9_]/g, "_");
+		if (!key) continue;
+		const env: Record<string, string> = {};
+		if (Array.isArray(server.env)) {
+			for (const entry of server.env) {
+				if (entry && typeof entry.name === "string" && typeof entry.value === "string") {
+					env[entry.name] = entry.value;
+				}
+			}
+		}
+		out[`mcp_servers.${key}`] = {
+			command: server.command,
+			args: Array.isArray(server.args) ? server.args : [],
+			...(Object.keys(env).length > 0 ? { env } : {}),
+		};
+	}
+	return out;
+}
 
 type CodexEngine = EnginePort & {
 	/** 会话清单提供者要跟引擎共用这一个客户端 */
@@ -399,12 +435,35 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		return [...(result?.data ?? [])].reverse();
 	};
 
+	const buildDeveloperInstructions = (hasMcp: boolean, plan: CodexSubagentPolicy): string =>
+		[
+			NARRATE_GUIDANCE,
+			suggestionGuidance(options.thinkCount?.() ?? null),
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			codexSubagentGuidance({ enabled: plan.enabled, profiles: plan.profiles }),
+		]
+			.filter((part): part is string => part !== null)
+			.join("\n\n");
+
 	/** 确保这个会话对应的 thread 已加载（历史会话要先 resume，否则无法开回合 / 改设置） */
 	const ensureLive = async (sessionId: string): Promise<Binding | null> => {
 		const binding = threadOf(sessionId);
 		if (!binding) return null;
 		if (binding.live) return binding;
-		await client.request("thread/resume", { threadId: binding.threadId, excludeTurns: true });
+		const plan = options.subagentPolicy
+			? options.subagentPolicy()
+			: { enabled: false, concurrency: 4, profiles: [] };
+		const mcpServers = options.mcpServers?.(binding.threadId) ?? [];
+		const mcpConfig = codexMcpConfig(mcpServers);
+		if (sessionId !== binding.threadId) {
+			options.aliasSession?.(sessionId, binding.threadId);
+		}
+		await client.request("thread/resume", {
+			threadId: binding.threadId,
+			excludeTurns: true,
+			...(Object.keys(mcpConfig).length > 0 ? { config: mcpConfig } : {}),
+			developerInstructions: buildDeveloperInstructions(mcpServers.length > 0, plan),
+		});
 		binding.live = true;
 		return binding;
 	};
@@ -418,41 +477,36 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			// 对齐原生：新会话落在 codex 的 project 里（没有就建一个，幂等键按目录）
 			const projectId = await ensureCodexProject(client, sessionOptions.workspace);
 			/**
-			 * 子代理（多代理）**按会话**开启：
-			 *   - `config.agents.*` / `features.multi_agent*` 是 `thread/start` 的按 thread 覆盖，
-			 *     所以模板与并发上限只对这条会话生效 —— 不写用户全局 config，Codex Desktop 不受影响；
-			 *   - `developerInstructions` 里告诉模型「有哪些子代理类型、什么时候该派活」。
-			 * 关掉时同样只影响这条会话：模型干脆没有 spawn 工具（而不是有个调不通的）。
+			 * 子代理（多代理）与工作台 MCP（`canvas` / `background_task`）**按会话**开启：
+			 *   - `config.agents.*` / `features.multi_agent*` / `mcp_servers.pop_canvas` 都是
+			 *     `thread/start` 的按 thread 覆盖，只对这条会话生效 —— 不写用户全局 config，Codex Desktop 不受影响；
+			 *   - `developerInstructions` 里告诉模型画布、后台任务和子代理的用法。
 			 */
 			const plan = policy();
+			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
+			const mcpConfig = codexMcpConfig(mcpServers);
 			const response = await client.request<{ thread?: { id?: string } }>("thread/start", {
 				cwd: sessionOptions.workspace,
 				...(projectId ? { projectId } : {}),
-				config: codexMultiAgentConfig({
-					enabled: plan.enabled,
-					concurrency: plan.concurrency,
-					profiles: plan.enabled
-						? plan.profiles.map((profile) => ({
-								id: profile.id,
-								label: profile.label,
-								description: profile.description,
-							}))
-						: [],
-				}),
-				// 「下一步建议」的写法一直带（ADR-0022，否则 codex 永远出不了建议按钮）；
-				// 开了子代理就把委派说明接在后面。两者都是 **thread 级**覆盖，
-				// 只对这条新会话生效 —— 不写用户的 `~/.codex/config.toml`，Codex Desktop 不受影响。
-				// 「动手前先说话」放在最前面：codex 自己的提示词也会讲，但会随版本漂移，这里兜一层。
-				developerInstructions: [
-					NARRATE_GUIDANCE,
-					suggestionGuidance(options.thinkCount?.() ?? null),
-					codexSubagentGuidance({ enabled: plan.enabled, profiles: plan.profiles }),
-				]
-					.filter((part): part is string => part !== null)
-					.join("\n\n"),
+				config: {
+					...codexMultiAgentConfig({
+						enabled: plan.enabled,
+						concurrency: plan.concurrency,
+						profiles: plan.enabled
+							? plan.profiles.map((profile) => ({
+									id: profile.id,
+									label: profile.label,
+									description: profile.description,
+								}))
+							: [],
+					}),
+					...mcpConfig,
+				},
+				developerInstructions: buildDeveloperInstructions(mcpServers.length > 0, plan),
 			});
 			const threadId = response?.thread?.id;
 			if (!threadId) throw new Error("codex 没有返回 thread id");
+			options.aliasSession?.(sessionOptions.sessionId, threadId);
 			const binding: Binding = { threadId, workspace: sessionOptions.workspace, live: true };
 			bindings.set(sessionOptions.sessionId, binding);
 			byThread.set(threadId, sessionOptions.sessionId);
@@ -560,6 +614,11 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		async readUiMessages(sessionId) {
 			const turns = await loadTurns(sessionId);
 			const now = Date.now();
+			for (const turn of turns) {
+				for (const item of turn.items ?? []) {
+					ingestSubagent(sessionId, item);
+				}
+			}
 			return sanitizeHistoricalActions(turns.flatMap((turn) => itemsToUiMessages(turn.items ?? [], turnTs(turn, now))));
 		},
 

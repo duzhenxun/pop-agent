@@ -12,6 +12,7 @@
  * 这一点也在两侧的提示文案里写明（界面说「可从磁盘恢复」还是「不可恢复」，必须跟这里一致）。
  */
 import { rename, unlink } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { EnginePort } from "../engine/port.js";
 import type { PiProject } from "../protocol.js";
 
@@ -139,11 +140,19 @@ export function createSessionDeleter(deps: {
 			return { ok: true, mode: "engine" };
 		}
 
-		const sessionPath = session.sessionPath ?? deps.handleOf(conversationId);
-		if (!sessionPath) {
+		const candidate = session.sessionPath ?? deps.handleOf(conversationId);
+		if (!candidate) {
 			// 列表里有、但没有可删的落盘文件：同样是「已经没了」，清场就完事
 			return finishGone(conversationId);
 		}
-		return byFile(sessionPath);
+		// 引擎没实现 deleteSession、会话也没有 sessionPath 时，handleOf 拿到的是引擎侧 ID（非绝对路径），
+		// 绝不能拿它去 unlink/rename（否则普通删除报 ENOENT，彻底删除还会被误判成 finishGone 假成功）
+		if (!isAbsolute(candidate)) {
+			return {
+				ok: false,
+				error: { code: "session.delete_unsupported", message: "当前引擎不支持删除会话" },
+			};
+		}
+		return byFile(candidate);
 	};
 }

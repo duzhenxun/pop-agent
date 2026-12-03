@@ -34,8 +34,8 @@ type JsonMcpShape = {
 };
 
 function createJsonMcpStore(options: {
-	engine: "claude" | "opencode";
-	/** 面板顶部那行的人话前缀（`Claude Code` / `opencode`） */
+	engine: "claude" | "opencode" | "agy";
+	/** 面板顶部那行的人话前缀（`Claude Code` / `opencode` / `Antigravity`） */
 	label: string;
 	globalPath: () => string;
 	projectPath: (workspace: string) => string;
@@ -296,6 +296,72 @@ export function createOpencodeMcpStore(options: { log?: (text: string) => void }
 		globalPath: () => opencodeConfigPath(),
 		projectPath: (workspace) => opencodeConfigPath(workspace),
 		shape: opencodeShape,
+		can: { add: true, remove: true, toggle: true },
+		...(options.log ? { log: options.log } : {}),
+	});
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity：`~/.gemini/config/mcp_config.json` 的 mcpServers + `<ws>/.agents/mcp_config.json`
+// ---------------------------------------------------------------------------
+
+function agyMcpConfigPath(home?: string): string {
+	return join(home?.trim() || homedir(), ".gemini", "config", "mcp_config.json");
+}
+
+const agyShape: JsonMcpShape = {
+	table: "mcpServers",
+	toInfo({ name, raw, source, scope }) {
+		if (raw === null || typeof raw !== "object") return null;
+		const entry = raw as Json;
+		const url =
+			typeof entry.url === "string" ? entry.url : typeof entry.serverUrl === "string" ? entry.serverUrl : undefined;
+		const headers = (entry.headers ?? {}) as Record<string, string>;
+		const env = (entry.env ?? {}) as Record<string, string>;
+		const disabled = entry.disabled === true || entry.enabled === false;
+		return engineServerInfo({
+			name,
+			scope,
+			source,
+			transport: url ? "http" : "stdio",
+			enabled: !disabled,
+			command: url ? undefined : (entry.command as string | undefined),
+			args: url ? undefined : ((entry.args as string[] | undefined) ?? []),
+			env,
+			url,
+			headers,
+			note: url ? "Antigravity Streamable HTTP 服务器" : "Antigravity stdio 服务器",
+		});
+	},
+	fromConfig(config) {
+		return config.url
+			? { url: config.url, ...(config.headers ? { headers: config.headers } : {}) }
+			: {
+					command: config.command ?? "",
+					args: config.args ?? [],
+					...(config.env && Object.keys(config.env).length > 0 ? { env: config.env } : {}),
+				};
+	},
+	isEnabled: (raw) => {
+		const entry = raw as Json;
+		return entry?.disabled !== true && entry?.enabled !== false;
+	},
+	withEnabled: (raw, enabled) => {
+		const next = { ...(raw as Json) };
+		delete next.enabled;
+		if (enabled) delete next.disabled;
+		else next.disabled = true;
+		return next;
+	},
+};
+
+export function createAgyMcpStore(options: { home?: string; log?: (text: string) => void } = {}): McpStore {
+	return createJsonMcpStore({
+		engine: "agy",
+		label: "Antigravity",
+		globalPath: () => agyMcpConfigPath(options.home),
+		projectPath: (workspace) => join(workspace, ".agents", "mcp_config.json"),
+		shape: agyShape,
 		can: { add: true, remove: true, toggle: true },
 		...(options.log ? { log: options.log } : {}),
 	});

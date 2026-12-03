@@ -17,6 +17,7 @@
  *     客户端必须回 `{"id":9,"result":{...}}`，否则那一轮会一直等。
  */
 import { createJsonRpcStdioClient, type JsonRpcNotification, type JsonRpcServerRequest } from "./jsonrpc-stdio.js";
+import { webVersion } from "../util/version.js";
 
 export type CodexNotification = JsonRpcNotification;
 export type CodexServerRequest = JsonRpcServerRequest;
@@ -56,7 +57,7 @@ export function createCodexClient(options: CodexClientOptions = {}): CodexClient
 				clientInfo: {
 					name: options.clientName ?? "pop-agent",
 					title: "pop-agent",
-					version: options.clientVersion ?? "0.1.0",
+					version: options.clientVersion ?? webVersion(),
 				},
 				// experimentalApi 打开隐藏方法（project/* 等）；实测 0.162/0.163 都支持
 				capabilities: { experimentalApi: true, requestAttestation: false },

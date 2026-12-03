@@ -67,6 +67,9 @@ import {
 	type OpencodeUpdate,
 	type ToolFacts,
 } from "./opencode-map.js";
+import { sanitizeHistoricalActions } from "../markers/actions.js";
+import type { SubagentPolicy } from "../subagents/policy.js";
+import { createAcpSubagents } from "./acp-subagents.js";
 import { deleteOpencodeSession, readOpencodeExport } from "./opencode-sessions.js";
 import { createOpencodeClient, type OpencodeClient } from "./opencode-transport.js";
 
@@ -102,6 +105,8 @@ type OpencodeEngineOptions = {
 	 * 建完临时会话也要靠它收尾，而清理一条临时会话时不该真起一个 opencode 进程。
 	 */
 	deleteSession?: (engineSessionId: string) => Promise<void>;
+	subagentPolicy?: () => SubagentPolicy;
+	mcpServers?: (conversationId: string) => unknown[];
 	log?: (text: string) => void;
 };
 
@@ -151,6 +156,22 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 	let lastConfig: OpencodeConfigOption[] = [];
 	/** 目录探针跑过没有（每个实例只探一次；`reloadModels` / `dispose` 重置） */
 	let catalogProbed = false;
+
+	const recycleIfIdle = (): void => {
+		if (active.size > 0 || !client.isReady()) return;
+		for (const binding of bindings.values()) binding.live = false;
+		client.close();
+	};
+
+	const subagents = createAcpSubagents({
+		engineLabel: "Opencode",
+		cancelSession: (conversationId) => {
+			const binding = bindings.get(conversationId);
+			if (binding) client.notify("session/cancel", { sessionId: binding.engineSessionId });
+		},
+		profileLabel: (id) => options.subagentPolicy?.().profiles.find((p) => p.id === id)?.label ?? null,
+		onConfigMutated: recycleIfIdle,
+	});
 
 	const rememberTool = (facts: ToolFacts): void => {
 		const previous = toolFacts.get(facts.toolCallId);
@@ -217,10 +238,11 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		const binding = bindingOf(conversationId);
 		if (!binding) return null;
 		if (binding.live) return binding;
+		const mcpServers = options.mcpServers?.(conversationId) ?? [];
 		const result = await client.request<{ configOptions?: OpencodeConfigOption[] }>("session/resume", {
 			sessionId: binding.engineSessionId,
 			cwd: binding.cwd,
-			mcpServers: [],
+			mcpServers,
 		});
 		binding.live = true;
 		applyConfig(binding, result?.configOptions);
@@ -257,6 +279,11 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		if (update.rawInput !== undefined) facts.rawInput = update.rawInput;
 		rememberTool(facts);
 		const merged = toolFacts.get(toolCallId) ?? facts;
+		subagents.onToolStart(conversationId, {
+			toolCallId,
+			title: merged.title,
+			rawInput: merged.rawInput,
+		});
 
 		const turn = active.get(conversationId);
 		if (!turn || turn.ended) return;
@@ -270,7 +297,15 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		}
 		if (!isFinalToolStatus(update.status) || turn.finished.has(toolCallId)) return;
 		turn.finished.add(toolCallId);
-		turn.onEvent(toolEndEvent(update));
+		const ended = toolEndEvent(update);
+		if (ended.type === "tool_end") {
+			subagents.onToolEnd(conversationId, {
+				toolCallId,
+				status: ended.status,
+				output: ended.output,
+			});
+		}
+		turn.onEvent(ended);
 	};
 
 	const handleNotification = (notification: { method: string; params: Record<string, unknown> }): void => {
@@ -294,7 +329,7 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		if (turn && !turn.ended) turn.onEvent(event);
 	};
 
-	const handlePermission = async (id: number, params: OpencodePermissionRequest): Promise<void> => {
+	const handlePermission = async (id: number | string, params: OpencodePermissionRequest): Promise<void> => {
 		const facts = params.toolCall?.toolCallId ? toolFacts.get(params.toolCall.toolCallId) : undefined;
 		// 带上会话归属：宿主收尾时只收这个会话的审批（不然会误伤并行会话，见 approval-bridge）
 		const owner = params.sessionId ? byEngineSession.get(params.sessionId) : undefined;
@@ -339,6 +374,7 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 
 	return {
 		client,
+		subagents,
 		version: () => client.version(),
 
 		async prewarm() {
@@ -359,10 +395,11 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
+			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
 			const created = await client
 				.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/new", {
 					cwd: sessionOptions.workspace,
-					mcpServers: [],
+					mcpServers,
 				})
 				.catch((error: unknown) => {
 					throw new Error(friendlyOpencodeError(error));
@@ -456,8 +493,11 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 				markTurnSettled(sessionId);
 				const usage = usageEventOf(result);
 				if (usage && !turn.ended) onEvent(usage);
-				if (!turn.ended) onEvent({ type: "turn_end", reason: stopReasonToTurnEnd(result?.stopReason) });
+				const reason = stopReasonToTurnEnd(result?.stopReason);
+				subagents.onTurnEnd(sessionId, reason);
+				if (!turn.ended) onEvent({ type: "turn_end", reason });
 			} catch (error) {
+				subagents.onTurnEnd(sessionId, "error");
 				invalidateExport(sessionId);
 				throw new Error(friendlyOpencodeError(error));
 			} finally {
@@ -526,6 +566,7 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 			exportCache.clear();
 			settledAt.clear();
 			catalogProbed = false; // 探针会话随进程一起没了：下次切回来重新探
+			subagents.dispose?.();
 			client.close();
 		},
 
@@ -571,7 +612,9 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 
 		/** 历史回放：走 `opencode export`（ACP 的 load 会重放事件但会占写句柄，不适合只读） */
 		async readUiMessages(sessionId) {
-			return exportToUiMessages(await exportOf(sessionId));
+			const messages = sanitizeHistoricalActions(exportToUiMessages(await exportOf(sessionId)));
+			subagents.restoreFromMessages(sessionId, messages);
+			return messages;
 		},
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {

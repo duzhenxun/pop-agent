@@ -16,8 +16,8 @@
  *   - **没有 steer**（回合中插队）：ACP 没有这个语义 → 宿主按普通一轮排队；
  *   - **没有子代理面板**：Claude 的 Task 子代理在 ACP 里就是一张工具卡片（`kind:"think"`），
  *     拿不到「谁在跑」的运行视图 → `subagents` 不实现；
- *   - **不能改会话名 / 不能 plan 模式切换**：ACP 这边没有 rename 方法；`session/set_mode`
- *     虽然存在，但 port 没有「模式」这个概念（切了要在界面上有对应控件才不算骗人）→ 不接。
+ *   - **不能 plan 模式切换**：`session/set_mode` 虽然存在，但 port 没有「模式」这个概念
+ *     （切了要在界面上有对应控件才不算骗人）→ 不接；重命名通过向 JSONL 追加原生 `custom-title` 实现。
  */
 import type {
 	ApprovalHandler,
@@ -55,6 +55,7 @@ import {
 	deleteClaudeSession,
 	lastTurnUsage,
 	readTranscriptFile,
+	renameClaudeSession,
 	sessionModelOf,
 	transcriptStats,
 	transcriptToTranscript,
@@ -63,6 +64,13 @@ import {
 import { createClaudeClient, defaultClaudeBin, type ClaudeClient } from "./claude-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
 import { isScratchCwd } from "./scratch.js";
+import { sanitizeHistoricalActions } from "../markers/actions.js";
+import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
+import { suggestionGuidance } from "./suggestion-guidance.js";
+import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
+import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
+import { claudeSubagentGuidance, claudeSubagentOptions, type SubagentPolicy } from "../subagents/policy.js";
+import { createAcpSubagents } from "./acp-subagents.js";
 
 type Binding = {
 	engineSessionId: string;
@@ -99,6 +107,9 @@ type ClaudeEngineOptions = {
 	log?: (text: string) => void;
 	/** Claude 数据目录（`CLAUDE_CONFIG_DIR`）；不给就用 ~/.claude */
 	home?: string;
+	thinkCount?: () => number;
+	subagentPolicy?: () => SubagentPolicy;
+	mcpServers?: (conversationId: string) => unknown[];
 };
 
 type ClaudeEngine = EnginePort & { client: ClaudeClient };
@@ -135,6 +146,18 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	let lastModels: ClaudeModels = {};
 	/** 目录探针跑过没有（每个实例只探一次；`reloadModels` / `dispose` 重置） */
 	let catalogProbed = false;
+
+	const currentPolicy = (): SubagentPolicy =>
+		options.subagentPolicy?.() ?? { enabled: subagents.enabled(), concurrency: subagents.concurrency(), profiles: [] };
+
+	const subagents = createAcpSubagents({
+		engineLabel: "Claude Code",
+		cancelSession: (conversationId) => {
+			const binding = bindings.get(conversationId);
+			if (binding) client.notify("session/cancel", { sessionId: binding.engineSessionId });
+		},
+		profileLabel: (id) => options.subagentPolicy?.().profiles.find((p) => p.id === id)?.label ?? null,
+	});
 
 	const rememberTool = (facts: ToolFacts): void => {
 		const previous = toolFacts.get(facts.toolCallId);
@@ -207,11 +230,36 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	 * `session/load` 是备用路径：老版本适配器只注册了 load，它会**重放历史** ——
 	 * 重放发生在 request 返回之前，此时该会话还没有 active turn，事件会被丢掉（不会串到界面里）。
 	 */
+	const buildSessionMeta = (hasMcp: boolean): Record<string, unknown> | undefined => {
+		const plan = currentPolicy();
+		const appendPrompt = [
+			suggestionGuidance(options.thinkCount?.() ?? null),
+			NARRATE_GUIDANCE,
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(options.subagentPolicy ? [claudeSubagentGuidance(plan)] : []),
+		]
+			.filter((part) => part.trim() !== "")
+			.join("\n\n");
+		const claudeOptions = options.subagentPolicy ? claudeSubagentOptions(plan) : undefined;
+		if (!appendPrompt && !claudeOptions) return undefined;
+		return {
+			...(appendPrompt ? { systemPrompt: { append: appendPrompt } } : {}),
+			...(claudeOptions ? { claudeCode: { options: claudeOptions } } : {}),
+		};
+	};
+
 	const ensureLive = async (conversationId: string): Promise<Binding | null> => {
 		const binding = bindingOf(conversationId);
 		if (!binding) return null;
 		if (binding.live) return binding;
-		const params = { sessionId: binding.engineSessionId, cwd: binding.cwd, mcpServers: [] };
+		const mcpServers = options.mcpServers?.(conversationId) ?? [];
+		const meta = buildSessionMeta(mcpServers.length > 0);
+		const params = {
+			sessionId: binding.engineSessionId,
+			cwd: binding.cwd,
+			mcpServers,
+			...(meta ? { _meta: meta } : {}),
+		};
 		const resume = (method: string) =>
 			client.request<ClaudeSessionResult>(method, params, { timeoutMs: 120_000 }).catch((error: unknown) => {
 				throw error;
@@ -233,6 +281,12 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		if (!facts) return;
 		rememberTool(facts);
 		const merged = toolFacts.get(facts.toolCallId) ?? facts;
+		subagents.onToolStart(conversationId, {
+			toolCallId: facts.toolCallId,
+			toolName: merged.toolName,
+			title: merged.title,
+			rawInput: merged.rawInput,
+		});
 
 		const turn = active.get(conversationId);
 		if (!turn || turn.ended) return;
@@ -244,7 +298,15 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		}
 		if (!isFinalToolStatus(update.status) || turn.finished.has(facts.toolCallId)) return;
 		turn.finished.add(facts.toolCallId);
-		turn.onEvent(toolEndEvent(update));
+		const ended = toolEndEvent(update);
+		if (ended.type === "tool_end") {
+			subagents.onToolEnd(conversationId, {
+				toolCallId: facts.toolCallId,
+				status: ended.status,
+				output: ended.output,
+			});
+		}
+		turn.onEvent(ended);
 	};
 
 	const handleNotification = (notification: { method: string; params: Record<string, unknown> }): void => {
@@ -264,7 +326,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		if (turn && !turn.ended) turn.onEvent(event);
 	};
 
-	const handlePermission = async (id: number, params: ClaudePermissionRequest): Promise<void> => {
+	const handlePermission = async (id: number | string, params: ClaudePermissionRequest): Promise<void> => {
 		const toolCallId = params.toolCall?.toolCallId;
 		const facts = typeof toolCallId === "string" ? toolFacts.get(toolCallId) : undefined;
 		// 带上会话归属：宿主收尾时只收这个会话的审批（不然会误伤并行会话，见 approval-bridge）
@@ -295,6 +357,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 
 	const engine: ClaudeEngine = {
 		client,
+		subagents,
 		version: () => client.version(),
 
 		async prewarm() {
@@ -315,10 +378,16 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
+			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
+			const meta = buildSessionMeta(mcpServers.length > 0);
 			const created = await client
 				.request<ClaudeSessionResult>(
 					"session/new",
-					{ cwd: sessionOptions.workspace, mcpServers: [] },
+					{
+						cwd: sessionOptions.workspace,
+						mcpServers,
+						...(meta ? { _meta: meta } : {}),
+					},
 					{ timeoutMs: 120_000 },
 				)
 				.catch((error: unknown) => {
@@ -419,8 +488,11 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 				// `session/prompt` 不返回 usage：从 JSONL 里把这一轮加起来，界面上的 token 才会动
 				const usage = lastTurnUsage(entriesOf(sessionId));
 				if (usage && !turn.ended) onEvent({ type: "usage", ...usage, final: true });
-				if (!turn.ended) onEvent({ type: "turn_end", reason: stopReasonToTurnEnd(result?.stopReason) });
+				const reason = stopReasonToTurnEnd(result?.stopReason);
+				subagents.onTurnEnd(sessionId, reason);
+				if (!turn.ended) onEvent({ type: "turn_end", reason });
 			} catch (error) {
+				subagents.onTurnEnd(sessionId, "error");
 				throw new Error(friendlyClaudeError(error));
 			} finally {
 				turn.ended = true;
@@ -479,6 +551,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			toolFacts.clear();
 			settledAt.clear();
 			catalogProbed = false; // 探针会话随适配器进程一起没了：下次切回来重新探
+			subagents.dispose?.();
 			client.close();
 		},
 
@@ -538,7 +611,9 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 
 		/** 历史回放：直接读 JSONL（ACP 的 load 会重放事件并占一个活句柄，不适合只读） */
 		async readUiMessages(sessionId) {
-			return transcriptToUiMessages(entriesOf(sessionId));
+			const messages = sanitizeHistoricalActions(transcriptToUiMessages(entriesOf(sessionId)));
+			subagents.restoreFromMessages(sessionId, messages);
+			return messages;
 		},
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {
@@ -559,6 +634,13 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 				if (last.contextTokens !== 0 || last.assistantMessages !== first.assistantMessages) break;
 			}
 			return last;
+		},
+
+		/** 重命名会话：向 JSONL 追加 Claude Code 原生 `custom-title` 条目 */
+		async renameSession(handle, name) {
+			const binding = bindingOf(handle);
+			const file = binding?.sessionPath ?? claudeSessionFile(handle, { cwd: binding?.cwd, home: options.home });
+			renameClaudeSession(handle, name, { cwd: binding?.cwd, home: options.home, sessionPath: file });
 		},
 
 		/** Claude 没有删除会话的命令（`/clear` 只是开新的）：直接删掉那个 JSONL */

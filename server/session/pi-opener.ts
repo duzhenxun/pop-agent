@@ -6,6 +6,7 @@
  */
 import type { EnginePort } from "../engine/port.js";
 import type { PiProject, UiMessage } from "../protocol.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 
 type PiSessionInfo = { title: string; workspace: string; model?: string | null };
 
@@ -143,9 +144,10 @@ export function createPiSessionOpener(options: PiSessionOpenerOptions): PiSessio
 
 	return {
 		register(input) {
+			const workspace = canonicalCwd(input.workspace);
 			if (input.sessionPath) pathById.set(input.id, input.sessionPath);
 			if (input.engineSessionId) engineIdById.set(input.id, input.engineSessionId);
-			infoById.set(input.id, { title: input.title, workspace: input.workspace, model: input.model ?? null });
+			infoById.set(input.id, { title: input.title, workspace, model: input.model ?? null });
 			opened.add(input.id); // createSession 已经把它建好了
 		},
 
@@ -165,7 +167,7 @@ export function createPiSessionOpener(options: PiSessionOpenerOptions): PiSessio
 			}
 		},
 
-		projectModel: (workspace) => modelByWorkspace.get(workspace)?.model ?? null,
+		projectModel: (workspace) => modelByWorkspace.get(canonicalCwd(workspace))?.model ?? null,
 
 		forget: (conversationId) => {
 			pathById.delete(conversationId);

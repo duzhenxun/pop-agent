@@ -114,7 +114,9 @@ export const FAKE_CAPABILITIES: EngineCapabilities = {
 /** pi：能力全开，而且**只有它真能插队**（`streamingBehavior: "steer"`，见 ADR-0043） */
 export const PI_CAPABILITIES: EngineCapabilities = {
 	...ALL_ON,
+	canvas: true,
 	subagents: true,
+	subagentToolWhitelist: true,
 	steer: true,
 	// 「完整历史」（pi 的会话导出页）与「系统提示词」（resourceLoader 拼完的那段）只有 pi 给得出
 	historyExport: true,

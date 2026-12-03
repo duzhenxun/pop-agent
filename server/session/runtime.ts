@@ -39,6 +39,7 @@ import {
 import { createSubagentBridge } from "./subagents.js";
 import { createSwitchConversation } from "./switch-conversation.js";
 import { createModelController, createModelRefresher } from "./model-controller.js";
+import { enrichModelOptions } from "../util/model-specs.js";
 import { createPiSessionOpener } from "./pi-opener.js";
 import { createSessionDeleter } from "./delete-session.js";
 import { createSessionMover } from "./move-session.js";
@@ -54,6 +55,7 @@ import { createSwitchableEngine } from "../engine/switchable.js";
 import { createEngineVersionProber } from "../engine/engine-versions.js";
 import { conversationId as newConversationId, makeIdFactory } from "../util/ids.js";
 import {
+	actionsOf,
 	approvalModeOf,
 	buildSnapshot,
 	createServerState,
@@ -148,11 +150,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	): Result => {
 		const read = options.canvasOf;
 		const write = options.canvasWrite;
-		if (!read || !write) return { ok: false, error: { code: "canvas.unavailable", message: "画布没接上（宿主没提供画布存储）" } };
+		if (!read || !write)
+			return { ok: false, error: { code: "canvas.unavailable", message: "画布没接上（宿主没提供画布存储）" } };
 		const current = read(conversationId);
 		if (current === null) return { ok: false, error: { code: "canvas.missing", message: "这条会话还没有画布" } };
 		const next = mutate(current);
-		if (next === null) return { ok: false, error: { code: "canvas.no_such_node", message: "没有这个节点（可能刚被删掉）" } };
+		if (next === null)
+			return { ok: false, error: { code: "canvas.no_such_node", message: "没有这个节点（可能刚被删掉）" } };
 		// 落盘是同步的（store.save），推快照会自己走下一帧；这里不用 await
 		void Promise.resolve(write(conversationId, next)).catch(() => undefined);
 		return { ok: true };
@@ -416,6 +420,22 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			// 先推进画布（同步、幂等），再把事件交给宿主（推送通知等）
 			advanceCanvasNode(info);
 			options.onTurnFinished?.(info);
+			/**
+			 * 所有引擎统一对标 pi：只要本轮正常结束、没有排队下一条，且模型没在正文末尾写出
+			 * `[[action:suggest:…]]`（例如 opencode，或续接的历史会话），后台自动补一批 1~5 条建议按钮。
+			 */
+			if (
+				!info.failed &&
+				!info.interrupted &&
+				actionsOf(state, info.conversationId).length === 0 &&
+				!turns.has(info.conversationId) &&
+				!state.queued.some((item) => item.conversationId === info.conversationId) &&
+				(state.messages[info.conversationId] ?? []).some((msg) => msg.role === "assistant" && msg.blocks.length > 0)
+			) {
+				void refreshActions(info.conversationId, state.settings.thinkCount, { onlyIfIdle: true }).catch(
+					() => undefined,
+				);
+			}
 		},
 		touchConversation: (conversationId) => touchConversation(conversationId),
 		refreshStats: (id) => void refreshStats(id),
@@ -464,6 +484,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				.join("\n");
 		},
 		nextId: () => nextId("action"),
+		isBusy: (conversationId) => turns.has(conversationId),
 		// 设置里的「最大超时」优先；没有/非法就退回启动参数（默认 20s）
 		timeoutMs: () => {
 			const seconds = state.settings.thinkTimeoutSec;
@@ -514,8 +535,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		state.queued = state.queued.filter((item) => item.conversationId !== conversationId);
 		setRunning(state, conversationId, null);
 		turns.delete(conversationId);
-		// 会话没了，它的审批模式与统计缓存也一起丢掉（别留指向不存在会话的记录）
+		// 会话没了，它的审批模式、画布存储与统计缓存也一起丢掉（别留指向不存在会话的记录）
 		forgetApprovalModeOf(state, conversationId);
+		canvasRunningNode.delete(conversationId);
+		options.canvasForget?.(conversationId);
 		delete state.statsByConversation[conversationId];
 		if (state.activeId === conversationId) {
 			state.activeId = state.conversations[0]?.id ?? null;
@@ -628,6 +651,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	 * `session_info`，侧栏 / 顶栏 / CLI 看到的是同一个名字。
 	 */
 	const suggestSessionTitle = createTitleSuggester({
+		canRename: () => typeof engine.renameSession === "function",
 		messagesOf: async (conversationId) => {
 			const loaded = state.messages[conversationId];
 			if (loaded && loaded.length > 0) return loaded;
@@ -675,14 +699,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			await apiRef?.refreshProviders();
 			pushSnapshot();
 			// 引擎版本表：后台探，探到就推一帧（探不到就不动 —— 面板只是少一行字）
-			void engineVersions
-				.refresh()
-				.then((map) => {
-					state.engineVersions = { ...map, ...state.engineVersions };
-					rebuildEngineOptions();
-					pushSnapshot();
-				})
-				.catch(() => undefined);
+			if (!options.skipVersionProbe) {
+				void engineVersions
+					.refresh()
+					.then((map) => {
+						state.engineVersions = { ...map, ...state.engineVersions };
+						rebuildEngineOptions();
+						pushSnapshot();
+					})
+					.catch(() => undefined);
+			}
+		},
+
+		syncSettings(next) {
+			state.settings = structuredClone(next);
+			pushSnapshot();
 		},
 
 		async applySettings(patch) {
@@ -719,6 +750,17 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			const ownConfig = options.engines?.get(state.engine)?.descriptor.providerConfig !== false;
 			if (options.loadProviders && ownConfig) state.providers = await options.loadProviders();
 		},
+		refreshModelSpecs: async () => {
+			if (state.models.length > 0) {
+				state.models = enrichModelOptions(state.models);
+			}
+			const ids = new Set<string>(Object.keys(state.statsByConversation));
+			if (state.activeId) ids.add(state.activeId);
+			for (const id of ids) {
+				await refreshStats(id).catch(() => undefined);
+			}
+			pushSnapshot();
+		},
 
 		snapshot: () => buildSnapshot(state),
 		snapshotFor: createSnapshotFor({
@@ -729,8 +771,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			// 画布节点上的实时进度靠它：客户端据此知道"这一轮在干哪一步"
 			canvasRunningNodeOf: (conversationId) =>
 				conversationId === null ? null : (canvasRunningNode.get(conversationId)?.nodeId ?? null),
+			canvasRunningParentOf: (conversationId) =>
+				conversationId === null ? null : (canvasRunningNode.get(conversationId)?.parent ?? null),
 			// 撤回 / 前进按钮的置灰靠它：栈在存储层，这里只把“还能撒几步”带给界面
 			...(options.canvasHistoryOf ? { canvasHistoryOf: options.canvasHistoryOf } : {}),
+			...(options.backgroundTasksOf ? { backgroundTasksOf: options.backgroundTasksOf } : {}),
+			...(options.backgroundTaskCounts ? { backgroundTaskCounts: options.backgroundTaskCounts } : {}),
 		}),
 		clientView,
 		state: () => state,
@@ -876,7 +922,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			if (doc === null) return { ok: false, error: { code: "canvas.missing", message: "这条会话还没有画布" } };
 			const levelNodes = parent === null ? doc.nodes : (doc.nodes.find((each) => each.id === parent)?.sub?.nodes ?? []);
 			const node = levelNodes.find((each) => each.id === nodeId);
-			if (node === undefined) return { ok: false, error: { code: "canvas.no_such_node", message: "没有这个节点（可能刚被删掉）" } };
+			if (node === undefined)
+				return { ok: false, error: { code: "canvas.no_such_node", message: "没有这个节点（可能刚被删掉）" } };
 
 			/**
 			 * 一条会话同一时刻只能跑一个回合，所以也只能有一个节点在"做"。
@@ -890,8 +937,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				canvasRunningNode.delete(conversationId);
 			}
 			if (turns.has(conversationId)) {
-				const runningId = canvasRunningNode.get(conversationId)?.nodeId;
-				const runningTitle = runningId === undefined ? null : (doc.nodes.find((each) => each.id === runningId)?.title ?? null);
+				const runningBound = canvasRunningNode.get(conversationId);
+				const runningPool = runningBound?.parent
+					? (doc.nodes.find((each) => each.id === runningBound.parent)?.sub?.nodes ?? [])
+					: doc.nodes;
+				const runningTitle =
+					runningBound === undefined
+						? null
+						: (runningPool.find((each) => each.id === runningBound.nodeId)?.title ?? null);
 				return {
 					ok: false,
 					error: {
@@ -918,6 +971,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				editCanvas(conversationId, (current) => setStatus(current, nodeId, node.status, parent));
 			}
 			return result;
+		},
+
+		completeWithEngine: async (conversationId, prompt, system) => {
+			if (!engine.completeText) return null;
+			return engine.completeText(conversationId, prompt, system);
 		},
 
 		setEngine: async (name) => {

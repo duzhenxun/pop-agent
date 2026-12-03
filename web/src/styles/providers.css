@@ -751,10 +751,16 @@
 	min-width: 0;
 }
 
+.engine-model-item {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
 .engine-model-row {
 	display: flex;
 	align-items: center;
-	gap: 10px;
+	gap: 8px;
 	padding: 7px 10px;
 	border-radius: 8px;
 	border: 1px solid transparent;
@@ -772,7 +778,7 @@
 
 .engine-model-name {
 	flex: none;
-	max-width: 40%;
+	max-width: 30%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -789,19 +795,240 @@
 	font-size: 12px;
 }
 
-/* 测速结果 / 按钮：贴行尾，固定一档宽度，不跟着模型名抖动 */
+.engine-model-override-badge {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	color: var(--accent);
+	background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+}
+
+.engine-model-specs {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	margin-left: auto;
+	font-size: 12px;
+	color: var(--text-dim);
+}
+
+.engine-model-spec-chip {
+	padding: 2px 6px;
+	border-radius: 6px;
+	background: var(--bg-soft);
+	white-space: nowrap;
+}
+
+.engine-model-spec-empty {
+	color: var(--text-dim);
+	opacity: 0.7;
+	white-space: nowrap;
+}
+
+/* 编辑 / 测速按钮：贴行尾 */
 .engine-model-probe {
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
 	gap: 6px;
 	flex: none;
-	margin-left: auto;
-	min-width: 150px;
 }
 
 .engine-model-probe .prov-latency {
 	max-width: none;
+}
+
+.engine-model-editor {
+	margin: 4px 0 8px;
+	padding: 12px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev-1, var(--bg-soft));
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.engine-model-editor-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px 12px;
+}
+
+.engine-model-editor-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+/* ---- 非 pi 引擎（agy）左栏独立额度入口 + 账户剩余额度卡片 ---- */
+.prov-quota-nav {
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--border);
+	flex: none;
+}
+
+.prov-quota-icon {
+	flex: none;
+	font-size: 13px;
+	line-height: 1;
+	color: var(--accent);
+}
+
+.engine-quota-section {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin-bottom: 14px;
+}
+
+.engine-quota-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.engine-quota-bar-desc {
+	font-size: 12px;
+	color: var(--text-dim);
+	min-width: 0;
+}
+
+.engine-quota-bar-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.engine-quota-state {
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev-1, var(--bg-soft));
+	font-size: 13px;
+	color: var(--text-dim);
+}
+
+.engine-quota-groups {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.engine-quota-group {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.engine-quota-group-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.engine-quota-group-title {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.engine-quota-info {
+	font-size: 12px;
+	color: var(--text-dim);
+	cursor: help;
+	line-height: 1;
+}
+
+.engine-quota-card {
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--bg-elev-1, var(--bg-soft));
+	overflow: hidden;
+}
+
+.engine-quota-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 14px;
+}
+
+.engine-quota-row + .engine-quota-row {
+	border-top: 1px solid var(--border);
+}
+
+.engine-quota-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.engine-quota-label {
+	font-size: 14px;
+	font-weight: 500;
+	color: var(--text);
+}
+
+.engine-quota-desc {
+	font-size: 12px;
+	color: var(--text-dim);
+	line-height: 1.45;
+}
+
+.engine-quota-meter {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex: none;
+}
+
+.engine-quota-pct {
+	font-size: 15px;
+	font-weight: 700;
+	color: var(--text);
+	min-width: 40px;
+	text-align: right;
+}
+
+.engine-quota-ring {
+	width: 24px;
+	height: 24px;
+	transform: rotate(-90deg);
+	flex: none;
+}
+
+.engine-quota-ring-bg {
+	fill: none;
+	stroke: var(--border);
+	stroke-width: 2.8;
+}
+
+.engine-quota-ring-fg {
+	fill: none;
+	stroke-width: 2.8;
+	stroke-linecap: round;
+	transition: stroke-dasharray 0.25s ease;
+}
+
+.engine-quota-ring-good .engine-quota-ring-fg {
+	stroke: #4c9a42;
+}
+
+.engine-quota-ring-warn .engine-quota-ring-fg {
+	stroke: #d97706;
+}
+
+.engine-quota-ring-low .engine-quota-ring-fg {
+	stroke: #dc2626;
 }
 
 /* ---- 左栏模型：名称可点编辑，右侧独立开关控制启用 ---- */

@@ -32,21 +32,85 @@ export function decodePathOnce(value: string): string {
 	}
 }
 
+/**
+ * 把 `file://` URL 或带 `#L10-L20` 行号锚点的本地链接拆成干净的本地路径 + 可选起始行号。
+ *
+ * 识别并处理：
+ *   - `file:///Users/me/Desktop/海报.png` / `file://localhost/Users/me/a.html`
+ *   - Windows `file:///C:/Users/me/a.png`（剥掉盘符前多余的 `/`）
+ *   - Markdown 解析器百分号编码过的中文（`%E5%90%8E…` → 解码一层）
+ *   - 行号锚点（`#L123`、`#L123-L145`）
+ *
+ * 拒绝非本地协议（`http(s):` / `mailto:` / `javascript:` / `data:` / `vbscript:`）与纯页内锚点（`#section`）。
+ */
+export function parseLocalFileHref(raw: string): { path: string; line?: number } | null {
+	const trimmed = raw.trim().replace(/^<+|>+$/g, "");
+	if (trimmed === "" || trimmed.startsWith("#")) return null;
+	if (/^(https?|mailto|javascript|data|vbscript|ircs?|xmpp):/i.test(trimmed)) return null;
+
+	// 先分离 `#...` 锚点（优先提取 `#L123` / `#L123-L456` 起始行号）
+	const hashIndex = trimmed.indexOf("#");
+	const withoutHash = hashIndex >= 0 ? trimmed.slice(0, hashIndex) : trimmed;
+	const fragment = hashIndex >= 0 ? trimmed.slice(hashIndex + 1) : "";
+	const lineMatch = /^L(\d+)(?:-L?\d+)?$/i.exec(fragment);
+	const line = lineMatch ? Number.parseInt(lineMatch[1]!, 10) : undefined;
+
+	let local = withoutHash;
+	if (/^file:\/\//i.test(local)) {
+		local = local.slice("file://".length);
+		if (/^localhost\//i.test(local)) local = local.slice("localhost".length);
+		// Windows `file:///C:/x.png` → `C:/x.png`
+		local = local.replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+	} else if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(local) && !/^[A-Za-z]:[\\/]/.test(local)) {
+		// 其它未知 scheme（非 Windows 盘符）不按本地文件处理
+		return null;
+	}
+
+	const decoded = decodePathOnce(local).trim();
+	if (decoded === "") return null;
+	return line && Number.isFinite(line) && line > 0 ? { path: decoded, line } : { path: decoded };
+}
+
+/**
+ * 传给 `<ReactMarkdown urlTransform={...}>` 的安全 URL 清洗函数。
+ *
+ * `react-markdown` 内置的 `defaultUrlTransform` 只放行 `http(s)/mailto/irc/xmpp`，
+ * 会把模型常用的 `file:///Users/...` 整个清空成 `""` → 本地图片被误报「图片已拦截」、
+ * 本地文件链接丢失真实绝对路径。这里显式放行 `file://` 与相对/绝对本地路径，
+ * 同时继续严拦 `javascript:` / `vbscript:` / `data:` 等危险协议。
+ */
+export function safeMarkdownUrlTransform(url: string): string {
+	const value = url.trim();
+	if (value === "") return "";
+	if (/^(https?|mailto|file):/i.test(value)) return value;
+	// Windows 盘符绝对路径（`C:/...` 或 `C:\...`）
+	if (/^[A-Za-z]:[\\/]/.test(value)) return value;
+	// 其它显式 scheme（含 javascript: / vbscript: / data:）一律拦截
+	const colon = value.indexOf(":");
+	if (colon >= 0) {
+		const slash = value.indexOf("/");
+		const question = value.indexOf("?");
+		const hash = value.indexOf("#");
+		const firstDelimiter = Math.min(
+			slash >= 0 ? slash : Number.POSITIVE_INFINITY,
+			question >= 0 ? question : Number.POSITIVE_INFINITY,
+			hash >= 0 ? hash : Number.POSITIVE_INFINITY,
+		);
+		if (colon < firstDelimiter) return "";
+	}
+	return value;
+}
+
 /** 纯函数：把 markdown 的 img src 变成可用的地址（返回 null = 不显示） */
 export function imageSrcOf(src: string): string | null {
 	const value = src.trim();
 	if (value === "") return null;
 	if (/^https?:\/\//i.test(value)) return value;
 	if (value.startsWith("/api/uploads/") || value.startsWith("/api/files/raw")) return value;
-	// file:// 形式（模型有时会把本地路径写成链接）
-	// Windows 的 file URL 会多一个前导斜杠（`file:///C:/x.png`）：不剥掉服务端就认不出盘符
-	const local = value.startsWith("file://")
-		? value.slice("file://".length).replace(/^\/(?=[A-Za-z]:[\\/])/, "")
-		: value;
-	if (/^(javascript|data|vbscript):/i.test(local)) return null;
-	// 绝对路径或相对路径 → 交给服务端在工作区内解析
-	// 先解一层：解析器已经把非 ASCII 编码过了，不再解就会变成双重编码（见 decodePathOnce）
-	return `/api/files/raw?path=${encodeURIComponent(decodePathOnce(local).replace(/^\.\//, ""))}`;
+	const local = parseLocalFileHref(value);
+	if (!local) return null;
+	// 绝对路径或相对路径 → 交给服务端在工作区内（或工作区外白名单只读）解析
+	return `/api/files/raw?path=${encodeURIComponent(local.path.replace(/^\.\//, ""))}`;
 }
 
 /**
@@ -66,13 +130,15 @@ const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "
 /** 图片 token 的尾巴（供两个正则共用，避免两处各写一遍后缀列表） */
 const IMAGE_SUFFIX = "\\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico)";
 
-/** 纯函数：这一整段文字是不是一个图片文件路径（`/tmp/a.png`、`~/x.JPG`、`C:\\a.png`、`shot.webp`） */
+/** 纯函数：这一整段文字是不是一个图片文件路径（`/tmp/a.png`、`~/x.JPG`、`C:\\a.png`、`file:///a.png`） */
 export function isImagePath(value: string): boolean {
-	// 链接可能被尖括号包着（`![](<…>)` 的写法），也允许反引号残留
+	// 链接可能被尖括号包着（`![](<…>)` 的写法），也允许反引号残留，末尾可能带 `#...` 锚点
 	const token = value
 		.trim()
 		.replace(/^<+|>+$/g, "")
-		.replace(/^`+|`+$/g, "");
+		.replace(/^`+|`+$/g, "")
+		.split("#")[0]!
+		.trim();
 	if (token === "" || /\s/.test(token)) return false;
 	const match = /\.([A-Za-z0-9]{2,5})$/.exec(token);
 	return match ? IMAGE_EXTENSIONS.has(match[1]!.toLowerCase()) : false;
@@ -105,11 +171,14 @@ const TOKEN_LEAD = /^[\s，。、；：！？,;!?…—·（）【】「」『�
 /** 已经是 markdown 图片/链接的 `[…](…)` 或裸路径的行内代码：把它当图 */
 function promotePlain(segment: string): string {
 	if (segment === "") return segment;
-	// 1) 链接指向本地图片：`[名字](/abs/a.png)` → `![名字](</abs/a.png>)`
-	//    负向断言 `(?<!!)`：本来就是 `![alt](path)` 的图片语法不要再包一层
-	const linked = segment.replace(/(?<!!)\[([^\]\n]*)\]\(([^)\s]+)\)/g, (whole, label: string, href: string) =>
-		isImagePath(href) ? imageMarkdownOf(href, label) : whole,
-	);
+	// 1) 链接指向本地图片：`[名字](/abs/a.png)` / `[名字](file:///abs/a.png)` → `![名字](</abs/a.png>)`
+	//    负向断言 `(?<!!)`：本来就是 `![alt](path)` 的图片语法不要再包一层；跳过 http(s) 远程链接
+	const linked = segment.replace(/(?<!!)\[([^\]\n]*)\]\(([^)\s]+)\)/g, (whole, label: string, href: string) => {
+		if (/^https?:\/\//i.test(href.replace(/^<+|>+$/g, ""))) return whole;
+		if (!isImagePath(href)) return whole;
+		const local = parseLocalFileHref(href);
+		return imageMarkdownOf(local ? local.path : href.replace(/^<+|>+$/g, ""), label);
+	});
 	// 2) 光秃秃的路径：`已保存到 /tmp/a.png`
 	return linked.replace(IMAGE_TOKEN, (token: string, offset: number) => {
 		const before = offset > 0 ? linked[offset - 1]! : "";

@@ -26,6 +26,7 @@
  * 本模块全是纯函数：不读 process.env、不碰文件系统 —— 便于守卫复用。
  */
 import { join, resolve, sep } from "node:path";
+import { canonicalCwd } from "./canonical-cwd.js";
 import { isDesktopMode } from "./desktop.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -73,6 +74,14 @@ export type Config = {
 	claudeArgs: string[];
 	/** 新会话优先用的 Claude 模型（`anthropic/opus` 或裸别名 `opus`）；不给就用 Claude 自己的默认 */
 	claudeModel: string | null;
+	/** Antigravity CLI 可执行文件（默认 PATH 里的 agy） */
+	agyBin: string;
+	/** Antigravity 数据目录名或路径（默认自动对齐 `~/.gemini/antigravity` 桌面端） */
+	agyAppDataDir: string | null;
+	/** 额外的 `agy acp` 参数（空格分隔） */
+	agyArgs: string[];
+	/** 新会话优先用的 Antigravity 模型（`google/gemini-4-carbon` 或裸名）；不给就用其默认 */
+	agyModel: string | null;
 	/**
 	 * 桌面 App 模式（ADR-0051）：壳把运行时打进包里、自己设 `POP_AGENT_APP=1`。
 	 * 只用来关掉「npm 自更新」这类**只对 npm 安装有意义**的动作，不改变服务行为。
@@ -192,7 +201,7 @@ export function readConfig(env: EnvLike, options: ReadConfigOptions): ConfigResu
 		env[DATA_DIR_ENV] && env[DATA_DIR_ENV] !== ""
 			? resolve(env[DATA_DIR_ENV] as string)
 			: join(options.home, DEFAULT_DATA_DIR_NAME);
-	let workspace = explicitWorkspace ? resolve(env.POP_AGENT_CWD as string) : resolve(options.cwd);
+	let workspace = canonicalCwd(explicitWorkspace ? (env.POP_AGENT_CWD as string) : options.cwd);
 
 	/**
 	 * 刚装完的人最常见的一条：在家目录里敲 `pop`。
@@ -204,7 +213,7 @@ export function readConfig(env: EnvLike, options: ReadConfigOptions): ConfigResu
 	const notes: string[] = [];
 	let workspaceFallback = false;
 	if (!explicitWorkspace && isForbiddenWorkspaceRoot(workspace, options.home)) {
-		workspace = join(dataDir, "workspace");
+		workspace = canonicalCwd(join(dataDir, "workspace"));
 		workspaceFallback = true;
 		notes.push(
 			`当前目录是家目录 / 文件系统根，不能当工作区（ADR-0006）：已改用 ${workspace}。` +
@@ -244,6 +253,13 @@ export function readConfig(env: EnvLike, options: ReadConfigOptions): ConfigResu
 				.map((item) => item.trim())
 				.filter((item) => item !== ""),
 			claudeModel: env.POP_AGENT_CLAUDE_MODEL?.trim() || null,
+			agyBin: env.POP_AGENT_AGY_BIN?.trim() || "agy",
+			agyAppDataDir: env.POP_AGENT_AGY_APP_DATA_DIR?.trim() || null,
+			agyArgs: (env.POP_AGENT_AGY_ARGS ?? "")
+				.split(" ")
+				.map((item) => item.trim())
+				.filter((item) => item !== ""),
+			agyModel: env.POP_AGENT_AGY_MODEL?.trim() || null,
 			app: isDesktopMode(env),
 			runtimeDir: env.POP_AGENT_RUNTIME_DIR?.trim() || null,
 			password,
@@ -255,9 +271,9 @@ export function readConfig(env: EnvLike, options: ReadConfigOptions): ConfigResu
 	};
 }
 
-/** 去掉尾部分隔符（保留根目录 `/`），便于比较 */
+/** 去掉尾部分隔符（保留根目录 `/`），并解析软链接便于比较 */
 function normalizeDir(path: string): string {
-	const resolved = resolve(path);
+	const resolved = canonicalCwd(path);
 	if (resolved === sep) return sep;
 	return resolved.endsWith(sep) ? resolved.slice(0, -1) : resolved;
 }

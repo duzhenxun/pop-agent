@@ -10,6 +10,7 @@ import { FilesRail } from "./FilesRail.tsx";
 import { SessionHistory } from "./SessionHistory.tsx";
 import { SystemPromptView } from "./SystemPromptView.tsx";
 import { CanvasView } from "./CanvasView.tsx";
+import { BackgroundTasksView } from "./BackgroundTasksView.tsx";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { hostOf } from "../url-bar.ts";
 import { disposeSideChannel } from "../side-chat.ts";
@@ -58,7 +59,9 @@ export type PanelItem =
 	 * 画布：把会话摊在一块可平移 / 缩放的平面上（见 `components/CanvasView.tsx`）。
 	 * 同一时刻只开一张（再点入口就切回去）—— 它是「看全局」的窗口，不需要多开。
 	 */
-	| { id: string; kind: "canvas" };
+	| { id: string; kind: "canvas" }
+	/** 当前会话的后台任务与常驻脚本：仅本会话有任务时按需出现 */
+	| { id: string; kind: "tasks" };
 
 /** 落地页上能点的工具 */
 export type WorkTool = "files" | "terminal" | "side" | "web" | "canvas";
@@ -110,6 +113,7 @@ function readWidth(): number | null {
 function tabTextOf(
 	item: PanelItem,
 	t: (zh: string, en: string) => string,
+	bgTaskCounts?: { running: number; total: number },
 ): { icon: string; label: string; title: string } {
 	if (item.kind === "terminal") {
 		return {
@@ -153,6 +157,15 @@ function tabTextOf(
 			icon: "◎",
 			label: t("画布", "Canvas"),
 			title: t("画布：把会话摊在一块平面上", "Canvas: sessions laid out on a plane"),
+		};
+	}
+	if (item.kind === "tasks") {
+		const running = bgTaskCounts?.running ?? 0;
+		const suffix = running > 0 ? ` (${running})` : "";
+		return {
+			icon: "⚙",
+			label: `${t("后台任务", "Tasks")}${suffix}`,
+			title: t("当前会话的后台任务与常驻脚本（按会话隔离）", "Background tasks for this conversation"),
 		};
 	}
 	const icon = /\.[jt]sx?$/i.test(item.path)
@@ -243,6 +256,7 @@ export function PreviewPanel({
 	showSplitButton = true,
 	onWebNote,
 	conversationId = null,
+	bgTaskCounts,
 }: {
 	items: PanelItem[];
 	activeId: string;
@@ -303,6 +317,8 @@ export function PreviewPanel({
 	 * 跟着**当前会话**走（而不是开标签时的那个）—— 切了会话，这两张「看当前会话内部」的卡片就该跟着变。
 	 */
 	conversationId?: string | null;
+	/** 当前会话的后台任务数量（用于右栏页签角标） */
+	bgTaskCounts?: { running: number; total: number };
 }) {
 	const t = useT();
 	const [width, setWidth] = useState(() => readWidth() ?? 620);
@@ -652,7 +668,7 @@ export function PreviewPanel({
 				 * 跟「＋」要一直留在原地，不能跟着标签一起被推出去 */}
 				<div className="preview-tabs-strip" ref={stripRef}>
 					{items.map((item) => {
-						const { icon, label, title } = tabTextOf(item, t);
+						const { icon, label, title } = tabTextOf(item, t, bgTaskCounts);
 						return (
 							<span
 								className={`preview-tab${item.id === active?.id && !showLanding ? " preview-tab-on" : ""}${
@@ -827,8 +843,10 @@ export function PreviewPanel({
 									onClick={() => onPickTool(card.tool)}
 									title={t(card.hintZh, card.hintEn)}
 								>
-									<span className="work-tool-icon">{card.icon}</span>
-									<span className="work-tool-label">{t(card.zh, card.en)}</span>
+									<span className="work-tool-head">
+										<span className="work-tool-icon">{card.icon}</span>
+										<span className="work-tool-label">{t(card.zh, card.en)}</span>
+									</span>
 									<span className="work-tool-hint">{t(card.hintZh, card.hintEn)}</span>
 								</button>
 							))}
@@ -868,7 +886,9 @@ export function PreviewPanel({
 						) : item.kind === "prompt" ? (
 							<SystemPromptView conversationId={conversationId} active={item.id === active?.id && !showLanding} />
 						) : item.kind === "canvas" ? (
-							<CanvasView root={root} onOpenFile={onOpenFile} />
+							<CanvasView root={root} onOpenFile={onOpenFile} active={item.id === active?.id && !showLanding} />
+						) : item.kind === "tasks" ? (
+							<BackgroundTasksView conversationId={conversationId} active={item.id === active?.id && !showLanding} />
 						) : (
 							<SideChat itemId={item.id} />
 						)}

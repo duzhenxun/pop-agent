@@ -6,6 +6,7 @@ import type { Express } from "express";
 import type { ProviderStore } from "../providers/provider-store.js";
 import type { ProviderAuthPort } from "../engine/port.js";
 import { registerCatalogRoutes, registerImportRoutes } from "../providers/import-routes.js";
+import { registerModelSpecRoutes } from "../providers/model-specs-routes.js";
 import { registerProbeRoutes } from "../providers/probe-routes.js";
 import { registerSubscriptionRoutes } from "../providers/subscription-routes.js";
 import { createCatalogLookup } from "../providers/catalog.js";
@@ -33,6 +34,10 @@ export function registerAuxRoutes(
 	options: {
 		providerStore: ProviderStore;
 		onChange: () => void | Promise<void>;
+		/** 非 pi 模型规格覆写变更后刷新快照（不触发引擎重连） */
+		onModelSpecsChange?: () => void | Promise<void>;
+		/** 查询当前引擎账户额度（agy 支持 `agy usage --json`） */
+		engineQuota?: (options: { force: boolean }) => Promise<import("../engine/agy-usage.js").EngineQuotaView | null>;
 		workspaceOf: () => string | null;
 		projects: () => import("../protocol.js").PiProject[];
 		/** 删会话：引擎原生删除 or 文件改名（`purge` 为真时真删），由 runtime 决定 */
@@ -151,6 +156,7 @@ export function registerAuxRoutes(
 		store: options.providerStore,
 		onChange: options.onChange,
 		...(options.builtinProviders ? { builtinProviders: options.builtinProviders } : {}),
+		...(options.probeModel ? { probeModel: options.probeModel } : {}),
 		catalog: catalogLookup,
 	});
 	if (options.probeModel) {
@@ -164,6 +170,11 @@ export function registerAuxRoutes(
 		// 凭证不在工作台手里（环境变量 / 引擎自己的登录）时，逐模型测试交给引擎自己跑
 		...(options.probeModel ? { probeModel: options.probeModel } : {}),
 		...(options.engineModels ? { engineModels: options.engineModels } : {}),
+	});
+	registerModelSpecRoutes(app, {
+		catalog: catalogLookup,
+		onChange: options.onModelSpecsChange ?? options.onChange,
+		...(options.engineQuota ? { engineQuota: options.engineQuota } : {}),
 	});
 
 	return { watchTerminal: terminal.watchTerminal };

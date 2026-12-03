@@ -22,8 +22,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { killTree, resolveCli } from "../util/spawn-cli.js";
 
+export type JsonRpcRequestId = number | string;
 export type JsonRpcNotification = { method: string; params: Record<string, unknown> };
-export type JsonRpcServerRequest = { id: number; method: string; params: Record<string, unknown> };
+export type JsonRpcServerRequest = { id: JsonRpcRequestId; method: string; params: Record<string, unknown> };
 
 type Pending = {
 	method: string;
@@ -35,10 +36,10 @@ type Pending = {
 type JsonRpcStdioOptions = {
 	/** 可执行文件（PATH 里的名字或绝对路径） */
 	bin: string;
-	/** 启动参数（如 ["app-server"] / ["--profile","acp"]） */
-	args: string[];
-	/** 额外环境变量（codex 的 CODEX_HOME / dsh 的 DSH_HOME） */
-	env?: Record<string, string | undefined>;
+	/** 启动参数（如 ["app-server"] / ["--profile","acp"]；支持传函数以每次拉起现算） */
+	args: string[] | (() => string[]);
+	/** 额外环境变量（codex 的 CODEX_HOME / dsh 的 DSH_HOME / opencode 的 OPENCODE_CONFIG_CONTENT；支持每次拉起现算） */
+	env?: Record<string, string | undefined> | (() => Record<string, string | undefined>);
 	/**
 	 * 子进程的工作目录。不传 = 继承宿主进程的 cwd。
 	 *
@@ -67,9 +68,9 @@ type JsonRpcStdioClient = {
 	 * ACP 的 `session/cancel` 就是通知：发成请求会被对端当成「没注册的方法」直接丢掉。
 	 */
 	notify: (method: string, params?: unknown) => void;
-	/** 回复服务端请求（审批 / 权限） */
-	respond: (id: number, result: unknown) => void;
-	respondError: (id: number, code: number, message: string) => void;
+	/** 回复服务端请求（审批 / 权限；JSON-RPC 2.0 允许数字或字符串 id，agy acp 权限请求发的是字符串） */
+	respond: (id: JsonRpcRequestId, result: unknown) => void;
+	respondError: (id: JsonRpcRequestId, code: number, message: string) => void;
 	onNotification: (listener: (notification: JsonRpcNotification) => void) => () => void;
 	onServerRequest: (listener: (request: JsonRpcServerRequest) => void) => () => void;
 	onExit: (listener: (error: Error) => void) => () => void;
@@ -90,7 +91,7 @@ export function createJsonRpcStdioClient(options: JsonRpcStdioOptions): JsonRpcS
 	let seq = 0;
 	let version: string | null = null;
 	let buffer = "";
-	const pending = new Map<number, Pending>();
+	const pending = new Map<JsonRpcRequestId, Pending>();
 	const notificationListeners = new Set<(notification: JsonRpcNotification) => void>();
 	const serverRequestListeners = new Set<(request: JsonRpcServerRequest) => void>();
 	const exitListeners = new Set<(error: Error) => void>();
@@ -111,7 +112,7 @@ export function createJsonRpcStdioClient(options: JsonRpcStdioOptions): JsonRpcS
 		child.stdin.write(`${JSON.stringify(options.jsonrpc ? { jsonrpc: "2.0", ...payload } : payload)}\n`);
 	};
 
-	const respond = (id: number, result: unknown): void => {
+	const respond = (id: JsonRpcRequestId, result: unknown): void => {
 		try {
 			send({ id, result });
 		} catch (error) {
@@ -128,7 +129,7 @@ export function createJsonRpcStdioClient(options: JsonRpcStdioOptions): JsonRpcS
 			options.log?.(`${prefix}: 收到非 JSON 帧（已忽略）：${line.slice(0, 120)}`);
 			return;
 		}
-		const id = typeof message.id === "number" ? message.id : null;
+		const id = typeof message.id === "number" || typeof message.id === "string" ? message.id : null;
 		const method = typeof message.method === "string" ? message.method : null;
 
 		if (method && id !== null) {
@@ -233,12 +234,14 @@ export function createJsonRpcStdioClient(options: JsonRpcStdioOptions): JsonRpcS
 		starting = (async () => {
 			if (!child) {
 				const env = { ...process.env };
-				for (const [key, value] of Object.entries(options.env ?? {})) {
+				const extraEnv = typeof options.env === "function" ? options.env() : options.env;
+				for (const [key, value] of Object.entries(extraEnv ?? {})) {
 					if (value === undefined) delete env[key];
 					else env[key] = value;
 				}
+				const spawnArgs = typeof options.args === "function" ? options.args() : options.args;
 				// Windows 上 codex/dsh 是 .cmd shim：resolveCli 负责改成 cmd.exe /c
-				const command = resolveCli(options.bin, options.args, env);
+				const command = resolveCli(options.bin, spawnArgs, env);
 				const next = spawn(command.file, command.args, {
 					...command.options,
 					env,

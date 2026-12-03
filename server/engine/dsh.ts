@@ -25,6 +25,7 @@ import type {
 	EnginePort,
 	EngineSessionOptions,
 } from "./port.js";
+import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDshClient, type DshClient } from "./dsh-transport.js";
@@ -32,6 +33,8 @@ import { withProbeCwd } from "./catalog-probe.js";
 import { deleteDshSession, locateSessionFile, readSessionHeader, readSessionLog } from "./dsh-log.js";
 import { logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
+import type { SubagentPolicy } from "../subagents/policy.js";
+import { createAcpSubagents } from "./acp-subagents.js";
 import {
 	currentModelId,
 	currentThinkingLevel,
@@ -71,6 +74,8 @@ type DshEngineOptions = {
 	home?: string;
 	/** 新会话优先用的模型路由（`provider/model`），默认挑账号路由 */
 	model?: string | null;
+	subagentPolicy?: () => SubagentPolicy;
+	mcpServers?: (conversationId: string) => unknown[];
 	log?: (text: string) => void;
 };
 
@@ -106,6 +111,22 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 	let lastConfig: DshConfigOption[] = [];
 	/** 目录探针跑过没有（每个实例只探一次；`reloadModels` / `dispose` 重置） */
 	let catalogProbed = false;
+
+	const recycleIfIdle = (): void => {
+		if (active.size > 0 || !client.isReady()) return;
+		for (const binding of bindings.values()) binding.live = false;
+		client.close();
+	};
+
+	const subagents = createAcpSubagents({
+		engineLabel: "DSH",
+		cancelSession: (conversationId) => {
+			const binding = bindings.get(conversationId);
+			if (binding) client.notify("session/cancel", { sessionId: binding.sessionId });
+		},
+		profileLabel: (id) => options.subagentPolicy?.().profiles.find((p) => p.id === id)?.label ?? null,
+		onConfigMutated: recycleIfIdle,
+	});
 
 	const rememberTool = (id: string, update: DshUpdate): void => {
 		toolFacts.set(id, { title: update.title, rawInput: update.rawInput });
@@ -169,10 +190,11 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		const binding = bindingOf(conversationId);
 		if (!binding) return null;
 		if (binding.live) return binding;
+		const mcpServers = options.mcpServers?.(conversationId) ?? [];
 		const result = await client.request<{ configOptions?: DshConfigOption[] }>("session/resume", {
 			sessionId: binding.sessionId,
 			cwd: binding.cwd,
-			mcpServers: [],
+			mcpServers,
 		});
 		binding.live = true;
 		applyConfig(binding, result?.configOptions);
@@ -213,16 +235,29 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		const update = (params.update ?? {}) as DshUpdate;
 		if (update.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
 			rememberTool(update.toolCallId, update);
+			subagents.onToolStart(conversationId, {
+				toolCallId: update.toolCallId,
+				toolName: update.title,
+				title: update.title,
+				rawInput: update.rawInput,
+			});
 		}
 		if (update.sessionUpdate === "config_option_update") {
 			applyConfig(bindingOf(conversationId) ?? undefined, (update as { configOptions?: unknown }).configOptions);
 		}
 		const event = updateToEvent(update);
+		if (event?.type === "tool_end" && typeof update.toolCallId === "string") {
+			subagents.onToolEnd(conversationId, {
+				toolCallId: update.toolCallId,
+				status: event.status,
+				output: event.output,
+			});
+		}
 		const turn = active.get(conversationId);
 		if (event && turn && !turn.ended) turn.onEvent(event);
 	};
 
-	const handlePermission = async (id: number, params: DshPermissionRequest): Promise<void> => {
+	const handlePermission = async (id: number | string, params: DshPermissionRequest): Promise<void> => {
 		const facts = params.toolCall?.toolCallId ? toolFacts.get(params.toolCall.toolCallId) : undefined;
 		// 带上会话归属：宿主收尾时只收这个会话的审批（不然会误伤并行会话，见 approval-bridge）
 		const owner = params.sessionId ? bySession.get(params.sessionId) : undefined;
@@ -250,6 +285,7 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 
 	return {
 		client,
+		subagents,
 		version: () => client.version(),
 
 		async prewarm() {
@@ -270,9 +306,10 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
+			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
 			const created = await client.request<{ sessionId?: string; configOptions?: DshConfigOption[] }>("session/new", {
 				cwd: sessionOptions.workspace,
-				mcpServers: [],
+				mcpServers,
 			});
 			const sessionId = created?.sessionId;
 			if (!sessionId) throw new Error("dsh 没有返回 sessionId");
@@ -332,7 +369,12 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 					// 一轮跑很久是正常的（有工具调用）：给 30 分钟，别用默认 30 秒掐掉
 					{ timeoutMs: 30 * 60 * 1000 },
 				);
-				if (!turn.ended) onEvent({ type: "turn_end", reason: stopReasonToTurnEnd(result?.stopReason) });
+				const reason = stopReasonToTurnEnd(result?.stopReason);
+				subagents.onTurnEnd(sessionId, reason);
+				if (!turn.ended) onEvent({ type: "turn_end", reason });
+			} catch (error) {
+				subagents.onTurnEnd(sessionId, "error");
+				throw error;
 			} finally {
 				turn.ended = true;
 				// 兜底兑现 `settled`：不管正常结束、被打断还是抛错，等它的 interruptAndSettle 都不能永远挂着
@@ -391,6 +433,7 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			bySession.clear();
 			active.clear();
 			toolFacts.clear();
+			subagents.dispose?.();
 			client.close();
 		},
 
@@ -441,7 +484,9 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		async readUiMessages(sessionId) {
 			const file = logFileOf(bindingOf(sessionId), sessionId);
 			if (!file) return [];
-			return sanitizeHistoricalActions(logToUiMessages(readSessionLog(file)));
+			const messages = sanitizeHistoricalActions(logToUiMessages(readSessionLog(file)));
+			subagents.restoreFromMessages(sessionId, messages);
+			return messages;
 		},
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {
@@ -455,6 +500,28 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			const file = logFileOf(bindingOf(sessionId), sessionId);
 			if (!file) return null;
 			return statsFromLog(readSessionLog(file));
+		},
+
+		/** 删除 DSH 会话目录及投影缓存（先释放当前进程的活跃句柄，避免写回） */
+		async deleteSession(handle) {
+			if (!/^[A-Za-z0-9_-]{8,120}$/.test(handle)) {
+				throw new Error(`非法的 DSH 会话 id：${handle}`);
+			}
+			const ownerId = bySession.get(handle) ?? handle;
+			const binding = bindings.get(ownerId) ?? bindings.get(handle) ?? null;
+			if (binding) {
+				await this.closeSession?.(ownerId);
+			}
+			const removedDir = deleteDshSession(sessionsRoot, handle, binding?.cwd);
+			const projCacheFile = join(home, "storages", "session_projcache", "sessions", `${handle}.json`);
+			let removedCache = false;
+			if (existsSync(projCacheFile)) {
+				rmSync(projCacheFile, { force: true });
+				removedCache = true;
+			}
+			if (!removedDir && !removedCache) {
+				throw new Error(`找不到这条会话：${handle}`);
+			}
 		},
 	};
 }

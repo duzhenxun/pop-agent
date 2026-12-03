@@ -19,8 +19,26 @@
  *
  * 手势：空白左键拖 = 平移；**Shift / Alt + 拖 = 框选**；⌘/Ctrl + 滚轮 = 缩放；拖节点 = 移动。
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasDoc, CanvasNode, CanvasNodeStatus } from "../types.ts";
+import {
+	computeInlineSubLayout,
+	estimateSubNodeHeight,
+	SUB_NODE_WIDTH,
+	subNodeKey,
+	type InlineSubItem,
+} from "../canvas-inline-subs.ts";
+import {
+	checklistLayout,
+	flowchartLayout,
+	isLegacyCeilingCardLayout,
+	kanbanLayout,
+	mainNodeWidthOf,
+	tidyCardLayout,
+	timelineLayout,
+	type DiagramBand,
+	type LayoutStyle,
+} from "../canvas-layouts.ts";
 import { useAppState } from "../store.ts";
 import { requestInterruptSpeech } from "../speech-control.ts";
 import {
@@ -79,28 +97,258 @@ const DRAG_THRESHOLD = 5;
 const SNAP_PX = 6;
 /** 节点的世界宽度：和 CSS 里的 `.canvas-node` 保持一致（算连线端点要用） */
 const NODE_WIDTH = 240;
-/** 连线终点离卡片侧边留的空：箭头尖正好停在卡片外面，不压在边框和字上 */
-const ARROW_GAP = 7;
+/** 连线终点离卡片侧边留的微距：箭头尖贴近卡片外缘，不悬在半空也不压进边框 */
+const ARROW_GAP = 2.5;
 /** 同一列卡片之间至少留的空隙（世界坐标） */
 const COLUMN_GAP = 20;
+
+/** 句末标点：一句一件事，切开之后卡片上就不再是一整坨文字 */
+const SENTENCE_SEPS: ReadonlySet<string> = new Set(["。", "！", "？", "；"]);
+/** 并列项的分隔符 */
+const ITEM_SEPS: ReadonlySet<string> = new Set(["、"]);
+
+/** 在括号**外面**切：`（A、B）` / `(A, B)` 里的分隔符不算，否则会把括号撕开 */
+function splitOutsideBrackets(text: string, seps: ReadonlySet<string>): string[] {
+	const out: string[] = [];
+	let buffer = "";
+	let depth = 0;
+	for (const char of text) {
+		if (char === "（" || char === "(" || char === "【" || char === "[") depth += 1;
+		else if (char === "）" || char === ")" || char === "】" || char === "]") depth = Math.max(0, depth - 1);
+		buffer += char;
+		if (depth === 0 && seps.has(char)) {
+			out.push(buffer.trim());
+			buffer = "";
+		}
+	}
+	if (buffer.trim() !== "") out.push(buffer.trim());
+	return out.filter((each) => each !== "");
+}
+
+/** 去掉括号里的补充说明后还剩多少字：判「这一项算不算短」用，`礼物 A（占位 123）` 按 `礼物 A` 算 */
+function bareLength(text: string): number {
+	return text.replace(/[（(【][^）)】]*[）)】]/g, "").trim().length;
+}
+
+/** 切开之后行尾还挂着分隔符，看着像没写完：顿号 / 分号去掉，句号、问号、感叹号留着 */
+function trimTail(text: string, tails: string): string {
+	let out = text.trim();
+	while (out !== "" && tails.includes(out[out.length - 1] as string)) out = out.slice(0, -1).trimEnd();
+	return out;
+}
+
+/**
+ * 把一段说明拆成「一行一件事」。
+ *
+ * 用户 2026-12-01：「文案太多、堆积一块，看起来不友好，之间没有换行」——
+ * 原来 detail 是一整段直接塞进 div，靠自然折行断在任意位置，六件事糊成一块。
+ * 现在两刀：先按句末标点断句，句子里有 ≥3 个并列的短项时再一行一项。
+ * 只动**显示**：文档里存的 detail 原样保留，用户双击编辑看到的还是自己写的那段。
+ */
+function detailLinesOf(detail: string | undefined): string[] {
+	if (!detail) return [];
+	const lines: string[] = [];
+	for (const raw of detail.split(/\r?\n/)) {
+		const block = raw.trim();
+		if (block === "") continue;
+		for (const sentence of splitOutsideBrackets(block, SENTENCE_SEPS)) {
+			const trimmedSentence = trimTail(sentence, "；;");
+			const items = splitOutsideBrackets(trimmedSentence, ITEM_SEPS).map((each) => trimTail(each, "、"));
+			const listed = items.length >= 3 && items.every((each) => bareLength(each) <= 20);
+			if (listed) lines.push(...items);
+			else lines.push(trimmedSentence);
+		}
+	}
+	return lines;
+}
+
+/** 卡片 / 悬停预览共用：每条自己占一行（换行在 CSS 的 `.canvas-detail-line`） */
+function renderDetailLines(detail: string | undefined): ReactNode {
+	const lines = detailLinesOf(detail);
+	if (lines.length === 0) return null;
+	return lines.map((line, index) => (
+		<span className="canvas-detail-line" key={`${index}:${line.slice(0, 8)}`}>
+			{line}
+		</span>
+	));
+}
+
+/**
+ * 「依次做」的顺序：在从起点可达的子图上跑**拓扑序**（Kahn 算法）。
+ *
+ * 为什么不能用纯 BFS：菱形依赖（例如 A→B→C→D 且 A→E→D，D 必须等 C 和 E 都完成）下，
+ * 纯按跳数排会把 2 跳的 D 排在 3 跳的 C 前面，导致前置还没做完就先跑下游汇聚节点。
+ * 现在在可达子图内严格按入度归零放行，同批就绪的节点按「离起点跳数 → 节点顺序」排，
+ * 遇到环时挑跳数最小的一个破环兜底，既守住依赖先后，又不会死循环。
+ */
+function downstreamOrder(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	start: string,
+): string[] {
+	const known = new Set<string>(nodes.map((each) => each.id));
+	if (!known.has(start)) return [];
+	const kids = new Map<string, string[]>();
+	for (const edge of edges) {
+		if (!known.has(edge.from) || !known.has(edge.to)) continue;
+		const list = kids.get(edge.from) ?? [];
+		list.push(edge.to);
+		kids.set(edge.from, list);
+	}
+
+	const reachable = new Set<string>([start]);
+	const hop = new Map<string, number>([[start, 0]]);
+	const bfs = [start];
+	while (bfs.length > 0) {
+		const id = bfs.shift() as string;
+		const d = hop.get(id) ?? 0;
+		for (const kid of kids.get(id) ?? []) {
+			if (reachable.has(kid)) continue;
+			reachable.add(kid);
+			hop.set(kid, d + 1);
+			bfs.push(kid);
+		}
+	}
+
+	const indegree = new Map<string, number>();
+	for (const id of reachable) indegree.set(id, 0);
+	for (const from of reachable) {
+		for (const to of kids.get(from) ?? []) {
+			if (!reachable.has(to) || to === start) continue;
+			indegree.set(to, (indegree.get(to) ?? 0) + 1);
+		}
+	}
+
+	const nodeOrder = new Map<string, number>(nodes.map((each, index) => [each.id, each.order ?? index]));
+	const rank = (a: string, b: string) =>
+		(hop.get(a) ?? 0) - (hop.get(b) ?? 0) || (nodeOrder.get(a) ?? 0) - (nodeOrder.get(b) ?? 0);
+
+	const ready: string[] = [];
+	for (const [id, deg] of indegree) {
+		if (deg === 0) ready.push(id);
+	}
+	ready.sort(rank);
+
+	const order: string[] = [];
+	const placed = new Set<string>();
+	while (placed.size < reachable.size) {
+		let nextId = ready.shift();
+		if (nextId === undefined) {
+			nextId = [...reachable].filter((id) => !placed.has(id)).sort(rank)[0];
+			if (nextId === undefined) break;
+		}
+		if (placed.has(nextId)) continue;
+		placed.add(nextId);
+		order.push(nextId);
+		let pushed = false;
+		for (const kid of kids.get(nextId) ?? []) {
+			if (!reachable.has(kid) || placed.has(kid)) continue;
+			const left = (indegree.get(kid) ?? 1) - 1;
+			indegree.set(kid, left);
+			if (left <= 0) {
+				ready.push(kid);
+				pushed = true;
+			}
+		}
+		if (pushed) ready.sort(rank);
+	}
+	return order;
+}
+
+/**
+ * 一步做完到下一步开跑的间隔。
+ *
+ * 不能 0：上一个回合刚收尾，这一帧的产出、完成动画还在演；也不能太长，
+ * 800ms 左右刚好让人觉得「它在接着干」。
+ */
+const CHAIN_GAP_MS = 800;
+/** 发出 start 之后多久还没看到 doing 就当「没开起来」（见推进器里的起跑守卫） */
+const CHAIN_START_TIMEOUT_MS = 3000;
+/**
+ * 「刚完成」那颗灯亮多久。
+ *
+ * 和 CSS 里 `canvas-done-pop` / `canvas-done-ring` 的时长一致：动画演完就把类摘掉，
+ * 同一个节点第二次完成时才能再演一遍（类一直在的话动画不会重放）。
+ */
+const DONE_POP_MS = 820;
 
 /**
  * 还没量到真实高度时的估算：标题 + 说明按字数折行，再加状态行。
  * 只是第一帧的兜底 —— 渲染完 `useLayoutEffect` 会拿实测高度重排一次。
+ * 说明那部分按**拆行后**逐行折行算：不拆的话长段落会估矮一截，第一帧就摞在一起。
  */
 function estimateNodeHeight(node: CanvasNode): number {
 	const titleLines = Math.max(1, Math.ceil(node.title.length / 15));
-	const detailLines = node.detail ? Math.ceil(node.detail.length / 17) : 0;
+	const detailLines = detailLinesOf(node.detail).reduce(
+		(sum, line) => sum + Math.max(1, Math.ceil(line.length / 17)),
+		0,
+	);
 	return 46 + titleLines * 19 + detailLines * 19;
 }
 
-/** 布局风格（本机偏好，按会话存）：卡片 = 自由摆放；另外两种是客户端按依赖重排 */
-type LayoutStyle = "card" | "timeline" | "checklist" | "mindmap" | "swimlane";
 const STYLE_KEY = "pop-agent.canvas.style.v1";
 
+/** 7 种场景视图及各自最适合的研发/测试/业务场景说明 */
+const LAYOUT_SPECS: readonly { value: LayoutStyle; zh: string; en: string; hintZh: string; hintEn: string }[] = [
+	{
+		value: "card",
+		zh: "卡片",
+		en: "Cards",
+		hintZh: "自由画布：适合综合规划、架构草图与手工编排",
+		hintEn: "Freeform cards for general planning & architecture",
+	},
+	{
+		value: "flowchart",
+		zh: "流程图",
+		en: "Flowchart",
+		hintZh: "纵向流程：适合看代码调用链、分支判断与测试链路",
+		hintEn: "Top-down flowchart for call graphs, branches & test flows",
+	},
+	{
+		value: "kanban",
+		zh: "看板",
+		en: "Kanban",
+		hintZh: "状态看板：按待办/进行/卡住/完成四栏推进开发与提测",
+		hintEn: "4-column status board for daily dev & QA tracking",
+	},
+	{
+		value: "mindmap",
+		zh: "导图",
+		en: "Mind map",
+		hintZh: "思维导图：适合需求拆解、业务脑暴与模块梳理",
+		hintEn: "Topic tree for brainstorming & feature breakdown",
+	},
+	{
+		value: "timeline",
+		zh: "时间线",
+		en: "Timeline",
+		hintZh: "阶段时间线：适合排期节奏、里程碑与灰度发布步骤",
+		hintEn: "Staged timeline for schedules & rollout phases",
+	},
+	{
+		value: "checklist",
+		zh: "清单",
+		en: "Checklist",
+		hintZh: "待办核对单：适合自测用例、CR 检查与上线前逐项打勾",
+		hintEn: "Interactive checklist for QA, CR & launch checks",
+	},
+	{
+		value: "swimlane",
+		zh: "泳道",
+		en: "Swimlanes",
+		hintZh: "并行泳道：适合多端联调与前后端/测试分工协作",
+		hintEn: "Parallel lanes for multi-track collaboration",
+	},
+];
+
 /** 节点类型 → 图标 + 中文名。全是 task 的图读起来很闷，所以类型要能看出来 */
+/**
+ * 节点类型的图标。2026-12-02 试过一阵 emoji，在 20px 的方框里跟四周的色块撞色，
+ * 用户让改回来；后来又把 task 的圆点整个去掉（`icon` 为空 = 卡片头部不渲染图标，
+ * 把宽度还给标题）——普通待办卡是绝大多数，不该每个都顶着一颗点。
+ */
 const KIND_META: Record<string, { icon: string; zh: string; en: string }> = {
-	task: { icon: "•", zh: "待办项", en: "Task" },
+	task: { icon: "", zh: "待办项", en: "Task" },
 	milestone: { icon: "▲", zh: "里程碑", en: "Milestone" },
 	risk: { icon: "!", zh: "风险", en: "Risk" },
 	doc: { icon: "▤", zh: "参考", en: "Doc" },
@@ -164,34 +412,49 @@ function mindmapLayout(
 		children.set(edge.from, list);
 	}
 
-	const COLUMN = 340; // 240 卡片宽 + 100 连线空间
-	const GAP = 20;
+	const COLUMN = 288; // 212 导图胶囊宽 + 76 分支空间
+	const GAP = 14;
 	const left = 40;
 	const top = 64;
 
 	const placed = new Set<string>();
 	let cursorY = top;
 
-	/** 后序：先把子树排完，再把自己对准子节点中点 */
-	const visit = (id: string, depth: number, stack: Set<string>): number => {
+	/** 后序：先把子树排完，再把自己对准子节点中点；父卡比子树更高时整体下推防互压 */
+	const visit = (id: string, depth: number, stack: Set<string>, subtreeOut?: string[]): number => {
 		if (placed.has(id)) return map.get(id)?.y ?? cursorY;
 		if (stack.has(id)) return cursorY; // 环：就地兜住，不递归
 		stack.add(id);
 		placed.add(id);
+		subtreeOut?.push(id);
 
+		const branchFloor = cursorY;
 		const kids = (children.get(id) ?? []).filter((kid) => !placed.has(kid) && !stack.has(kid));
 		let y: number;
 		if (kids.length === 0) {
 			y = cursorY;
 			cursorY += heightOf(id) + GAP;
 		} else {
-			const kidYs = kids.map((kid) => visit(kid, depth + 1, stack));
+			const subtreeIds: string[] = [];
+			const kidYs = kids.map((kid) => visit(kid, depth + 1, stack, subtreeIds));
+			for (const subId of subtreeIds) subtreeOut?.push(subId);
 			// 子节点各自的**中线**取平均，再把自己对到那个中线上 —— 别混自己的高度，
 			// 混了之后父节点会往下漂、压住上面那条支（用户 2026-11-23 报的"容易压住"）。
 			const firstMid = kidYs[0]! + heightOf(kids[0]!) / 2;
 			const lastKid = kids[kids.length - 1]!;
 			const lastMid = kidYs[kidYs.length - 1]! + heightOf(lastKid) / 2;
 			y = (firstMid + lastMid) / 2 - heightOf(id) / 2;
+			// 若父卡片自身很高、上沿越过了本支起点，把整棵子树同步下移，既保住居中又不压上一支
+			if (y < branchFloor) {
+				const shift = branchFloor - y;
+				for (const subId of subtreeIds) {
+					const pos = map.get(subId);
+					if (pos) map.set(subId, { x: pos.x, y: pos.y + shift });
+				}
+				y = branchFloor;
+				cursorY += shift;
+			}
+			cursorY = Math.max(cursorY, y + heightOf(id) + GAP);
 		}
 		stack.delete(id);
 		map.set(id, { x: left + depth * COLUMN, y });
@@ -212,23 +475,13 @@ function mindmapLayout(
 	return map;
 }
 
-/** 泳道的一条带（渲染成世界坐标里的一块底色 + 标题） */
-type LaneBand = { x: number; y: number; w: number; h: number; label: string };
-
-/**
- * 泳道图：**根节点的每个一级分支 = 一条泳道**，支里的步骤按深度从左到右排。
- *
- * 为什么拿一级分支当泳道：节点上没有"负责人/模块"这种字段，凭空造一个还得让 agent 去填。
- * 而一张计划里，根下面那一层本来就是"并行推进的几摊事"——直接拿它当泳道，语义和视觉都对得上。
- * 掉不进任何分支的节点（环里的、孤立的）单独放在最后一条「其他」泳道。
- */
 function swimlaneLayout(
 	nodes: readonly CanvasNode[],
 	edges: readonly { from: string; to: string }[],
 	heightOf: (id: string) => number,
-): { positions: Map<string, Pos>; bands: LaneBand[] } {
+): { positions: Map<string, Pos>; bands: DiagramBand[] } {
 	const positions = new Map<string, Pos>();
-	const bands: LaneBand[] = [];
+	const bands: DiagramBand[] = [];
 	if (nodes.length === 0) return { positions, bands };
 
 	const children = new Map<string, string[]>();
@@ -295,11 +548,14 @@ function swimlaneLayout(
 		const maxDepth = depths[depths.length - 1] ?? 0;
 		const minDepth = depths[0] ?? 0;
 		bands.push({
+			key: `swimlane-${bands.length}-${label}`,
 			x: LEFT - BAND_PAD,
 			y: cursorY,
 			w: (maxDepth - minDepth + 1) * COLUMN + BAND_PAD * 2,
 			h: bandHeight,
 			label,
+			variant: "swimlane",
+			count: ids.length,
 		});
 		for (const id of ids) {
 			positions.set(id, {
@@ -348,6 +604,29 @@ function swimlaneLayout(
 
 /** 非卡片样式下"手摆的位置"存本机：会话 → 样式 → 节点 id → 坐标 */
 const MOVES_KEY = "pop-agent.canvas.moves.v1";
+/** 主画布就地展开的子步骤底框与单张子卡的手动拖拽偏移（按会话存本机） */
+const SUB_OFFSETS_KEY = "pop-agent.canvas.sub-offsets.v1";
+type SubOffsetsForConv = { groups?: Record<string, Pos>; items?: Record<string, Pos> };
+type StoredSubOffsets = Record<string, SubOffsetsForConv>;
+
+function loadSubOffsets(): StoredSubOffsets {
+	try {
+		const raw = localStorage.getItem(SUB_OFFSETS_KEY);
+		if (raw === null) return {};
+		const value = JSON.parse(raw) as unknown;
+		return typeof value === "object" && value !== null ? (value as StoredSubOffsets) : {};
+	} catch {
+		return {};
+	}
+}
+
+function saveSubOffsets(next: StoredSubOffsets): void {
+	try {
+		localStorage.setItem(SUB_OFFSETS_KEY, JSON.stringify(next));
+	} catch {
+		// 忽略隐私模式配额限制
+	}
+}
 
 function loadMoves(): Record<string, Record<string, Record<string, Pos>>> {
 	try {
@@ -376,7 +655,12 @@ function loadStyle(conversationId: string | null): LayoutStyle {
 		if (raw === null || conversationId === null) return "card";
 		const value = JSON.parse(raw) as Record<string, unknown> | null;
 		const stored = value?.[conversationId];
-		return stored === "timeline" || stored === "checklist" || stored === "mindmap" || stored === "swimlane"
+		return stored === "flowchart" ||
+			stored === "kanban" ||
+			stored === "timeline" ||
+			stored === "checklist" ||
+			stored === "mindmap" ||
+			stored === "swimlane"
 			? stored
 			: "card";
 	} catch {
@@ -452,9 +736,21 @@ function bestSnap(moving: number[], targets: number[], tolerance: number): { del
 	return best;
 }
 
-export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (path: string) => void }) {
+export function CanvasView({
+	onOpenFile,
+	active = true,
+}: {
+	root: string | null;
+	onOpenFile: (path: string) => void;
+	active?: boolean;
+}) {
 	const t = useT();
 	const { snapshot, newSession, pendingNewChat } = useAppState();
+	const activeRef = useRef(active);
+	useLayoutEffect(() => {
+		activeRef.current = active;
+	}, [active]);
+	const hasCanvasTool = snapshot?.engineCapabilities?.canvas === true || (snapshot?.engine ?? "pi") === "pi";
 	/**
 	 * 「新会话界面」上服务端**什么都还没建**，快照里 `active` 还是上一条会话 ——
 	 * 直接拿它的话，新建会话时右边会挂着上一个会话的画布（用户 2026-11-22 报的）。
@@ -470,9 +766,20 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 */
 	const [path, setPath] = useState<string[]>([]);
 	const parentId = path.length === 0 ? null : (path[path.length - 1] ?? null);
-	/** 换会话就回到主图（**不能把 parentId 写进依赖**：一进子层它就会变，立刻被弹回去） */
+	/** 主画布上以思维导图形式就地展开的子计划父节点 id 集合 */
+	const [expandedSubs, setExpandedSubs] = useState<ReadonlySet<string>>(() => new Set());
+	const toggleSubExpand = useCallback((nodeId: string) => {
+		setExpandedSubs((current) => {
+			const next = new Set(current);
+			if (next.has(nodeId)) next.delete(nodeId);
+			else next.add(nodeId);
+			return next;
+		});
+	}, []);
+	/** 换会话就回到主图并收起展开态（**不能把 parentId 写进依赖**：一进子层它就会变，立刻被弹回去） */
 	useEffect(() => {
 		setPath([]);
+		setExpandedSubs(new Set());
 	}, [conversationId]);
 	const level = useMemo(() => {
 		if (doc === null)
@@ -509,8 +816,13 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 */
 	const [pending, setPending] = useState<Record<string, Pos>>({});
 
-	/** 右键菜单：`nodeId` 为 null 表示点在空白处 */
-	const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null);
+	/** 右键菜单：`nodeId` 为 null 表示点在空白处；`subParentId` 非空表示点在主图就地展开的子卡上 */
+	const [menu, setMenu] = useState<{
+		x: number;
+		y: number;
+		nodeId: string | null;
+		subParentId?: string | null;
+	} | null>(null);
 	/**
 	 * 菜单的**实际落点**：必须量出来再定。
 	 *
@@ -521,7 +833,9 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	const [menuBox, setMenuBox] = useState<{ left: number; top: number; flipX: boolean; flipY: boolean } | null>(null);
 	const menuElRef = useRef<HTMLDivElement | null>(null);
 	/** 「N 项产出」弹层：1:1 时悬停预览不出现，产出得有别的入口 */
-	const [artifactsOf, setArtifactsOf] = useState<{ id: string; x: number; y: number } | null>(null);
+	const [artifactsOf, setArtifactsOf] = useState<{ id: string; parentId: string | null; x: number; y: number } | null>(
+		null,
+	);
 	/** 「就这几步说两句」的候选指令（AI 生成，失败时服务端退回固定候选） */
 	const [suggestions, setSuggestions] = useState<string[]>([]);
 	const [suggesting, setSuggesting] = useState(false);
@@ -530,28 +844,39 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 「就这几步说两句」的输入框：`nodeIds` = 这次要带的选区（右键的那个节点不在选区里时，就只有它）。
 	 * 发出去是一条普通消息，但正文里带着节点 id 和现状 —— 让 agent 知道"只改这几个"。
 	 */
-	const [ask, setAsk] = useState<{ x: number; y: number; nodeIds: string[]; text: string } | null>(null);
+	const [ask, setAsk] = useState<{
+		x: number;
+		y: number;
+		nodeIds: string[];
+		parentId: string | null;
+		text: string;
+	} | null>(null);
 
 	/**
-	 * 「开始做这一步」的二次确认：存的是那个节点的 id。
+	 * 「开始做这一步」的二次确认：存的是目标节点 id 与可选的父节点作用域。
 	 *
 	 * 为什么双击要挡一道：双击是全图最容易被误触的手势（想钻进子计划、想放大、手抖点了两下），
 	 * 而它会让 agent 真的开跑一轮、把节点标成「正在做」—— 先问一句比事后去中断一轮便宜得多。
 	 */
-	const [confirmStart, setConfirmStart] = useState<string | null>(null);
+	const [confirmStart, setConfirmStart] = useState<{ id: string; parentId: string | null } | null>(null);
 
 	/** 重命名（内联输入）：先摆出当前值，Enter 保存 / Esc 取消 */
-	const [editing, setEditing] = useState<{ id: string; title: string; detail: string } | null>(null);
+	const [editing, setEditing] = useState<{ id: string; parentId: string | null; title: string; detail: string } | null>(
+		null,
+	);
 
 	/** 右键位置换算成"相对画布容器"的坐标（菜单是容器的子元素，不能直接用 clientX/Y） */
-	const openMenuAt = useCallback((event: React.MouseEvent, nodeId: string | null = null) => {
-		const rect = rootRef.current?.getBoundingClientRect();
-		const x = event.clientX - (rect?.left ?? 0);
-		const y = event.clientY - (rect?.top ?? 0);
-		// 落点要重量：新菜单高度不一样，上一次算出来的位置不一定是这一次的
-		setMenuBox(null);
-		return { x, y, nodeId };
-	}, []);
+	const openMenuAt = useCallback(
+		(event: React.MouseEvent, nodeId: string | null = null, subParentId: string | null = null) => {
+			const rect = rootRef.current?.getBoundingClientRect();
+			const x = event.clientX - (rect?.left ?? 0);
+			const y = event.clientY - (rect?.top ?? 0);
+			// 落点要重量：新菜单高度不一样，上一次算出来的位置不一定是这一次的
+			setMenuBox(null);
+			return { x, y, nodeId, subParentId };
+		},
+		[],
+	);
 
 	/** 菜单渲出来以后再量一次宽高，然后夹进视口；往哪边翻要记下来，小三角跟着走 */
 	useLayoutEffect(() => {
@@ -700,9 +1025,17 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 
 	/**
 	 * 这一轮正在做画布上的哪一步（宿主在图一开跑时记下的）+ 这条会话的运行态。
-	 * 节点上的实时进度就靠这两个：正在跑什么工具、跑了多久。
+	 * 子计划与主图的节点都可能叫 `n1`：必须对上 `canvasRunningParentId` 才点亮当前层节点；
+	 * 如果正在跑的是某个节点的子步骤，主图上就点亮它的父节点，而不是同名的主图 `n1`。
 	 */
-	const runningNodeId = snapshot?.canvasRunningNodeId ?? null;
+	const rawRunningNodeId = snapshot?.canvasRunningNodeId ?? null;
+	const runningParentId = snapshot?.canvasRunningParentId ?? null;
+	const runningNodeId =
+		runningParentId === parentId
+			? rawRunningNodeId
+			: parentId === null && rawRunningNodeId !== null
+				? runningParentId
+				: null;
 	/**
 	 * 画布撤回 / 前进：栈在服务端（`server/session/canvas-store.ts`），快照只告诉我们还剩几步。
 	 * 按钮据此置灰；“用户手改”和“agent 重排”进的是同一个栈，所以撤回真的会把图改回去。
@@ -716,6 +1049,14 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		if (conversationId !== null) canvasRedo(conversationId);
 	};
 	const run = conversationId === null ? undefined : snapshot?.runningByConversation?.[conversationId];
+	/**
+	 * 这条会话还在跑回合吗。
+	 *
+	 * 「依次做」要拿它当门：上一步的状态刚变 done 的那一刻，服务端回合表可能还没松手，
+	 * 这时候发下一步的 start 会被拒（表现就是「第一步完了，第二步一直不动」）。
+	 * 等它变 idle 再开，就不会白撞一次。
+	 */
+	const runBusy = run !== undefined && run.status !== "idle";
 	/** 秒表：只有真有节点在跑时才每秒滴答一次（不跑的时候不制造重渲染） */
 	const [, setTick] = useState(0);
 	useEffect(() => {
@@ -743,7 +1084,9 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 后两种是**客户端按依赖重排**的只读视图 —— 那种排法里"拖"没有意义，所以禁拖。
 	 */
 	const [style, setStyle] = useState<LayoutStyle>(() => loadStyle(conversationId));
+	const mainNodeWidth = mainNodeWidthOf(style);
 	const styleRef = useRef(style);
+	const pendingStyleFitRef = useRef(false);
 	useLayoutEffect(() => {
 		styleRef.current = style;
 	}, [style]);
@@ -755,55 +1098,52 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		(next: LayoutStyle) => {
 			setStyle(next);
 			saveStyle(conversationId, next);
+			pendingStyleFitRef.current = true;
 		},
 		[conversationId],
 	);
 
+	/** 入度为 0 的根节点集合：思维导图和流程图里根节点给主视觉强调 */
+	const rootNodeIds = useMemo(() => {
+		const incoming = new Set<string>();
+		for (const edge of level.edges) {
+			if (edge.from !== edge.to) incoming.add(edge.to);
+		}
+		const roots = new Set<string>();
+		for (const node of level.nodes) {
+			if (!incoming.has(node.id)) roots.add(node.id);
+		}
+		if (roots.size === 0 && level.nodes[0] !== undefined) roots.add(level.nodes[0].id);
+		return roots;
+	}, [level.edges, level.nodes]);
+
 	/**
-	 * 时间线 / 清单风格下算出来的坐标（卡片风格是 null，用服务端的）。
-	 *
-	 * 间距**按实测高度**堆：写死间距的话，标题一换行节点就 200 多高，卡片直接摞在一起
-	 * （用户 2026-11-22 报的"清单时距离太近"）。`heights` 是渲染后量出来的，
-	 * 第一帧还没量到时用估算值兜着，量到之后会再排一次。
+	 * 各场景视图的派生坐标与背景分区带（卡片风格为 null，用服务端坐标）。
 	 */
-	const layoutResult = useMemo((): { positions: Map<string, Pos> | null; bands: LaneBand[] } => {
+	const layoutResult = useMemo((): { positions: Map<string, Pos> | null; bands: DiagramBand[] } => {
 		if (style === "card" || doc === null) return { positions: null, bands: [] };
 		if (style === "swimlane") {
-			return swimlaneLayout(level.nodes, level.edges, (id) => heights[id] ?? 128);
+			return swimlaneLayout(level.nodes, level.edges, (id) => heights[id] ?? 116);
 		}
-		const depths = depthsOf(level.nodes, level.edges);
-		const ordered = [...level.nodes].sort(
-			(a, b) => (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) || (a.order ?? 0) - (b.order ?? 0),
-		);
-		/** 节点高度：优先实测，没量到就按"两行标题 + 说明"估 */
-		const heightOf = (id: string) => heights[id] ?? 128;
-		const GAP = 22;
-		const map = new Map<string, Pos>();
-
+		if (style === "flowchart") {
+			return flowchartLayout(level.nodes, level.edges, (id) => heights[id] ?? 100);
+		}
+		if (style === "kanban") {
+			return kanbanLayout(level.nodes, level.edges, (id) => heights[id] ?? 106, {
+				todo: t("待办", "To do"),
+				doing: t("进行中", "In progress"),
+				blocked: t("卡住", "Blocked"),
+				done: t("已完成", "Done"),
+			});
+		}
 		if (style === "mindmap") {
-			return { positions: mindmapLayout(level.nodes, level.edges, (id) => heights[id] ?? 128), bands: [] };
+			return { positions: mindmapLayout(level.nodes, level.edges, (id) => heights[id] ?? 68), bands: [] };
 		}
-
 		if (style === "timeline") {
-			// 每列自己往下堆
-			const cursor = new Map<number, number>();
-			for (const node of ordered) {
-				const depth = depths.get(node.id) ?? 0;
-				const y = cursor.get(depth) ?? 64;
-				map.set(node.id, { x: 40 + depth * 300, y });
-				cursor.set(depth, y + heightOf(node.id) + GAP);
-			}
-			return { positions: map, bands: [] };
-		} else {
-			// 清单：一列到底，按真实高度往下排
-			let y = 64;
-			for (const node of ordered) {
-				map.set(node.id, { x: 40, y });
-				y += heightOf(node.id) + GAP;
-			}
+			return timelineLayout(level.nodes, level.edges, (id) => heights[id] ?? 112, t("阶段", "Stage"));
 		}
-		return { positions: map, bands: [] };
-	}, [level, style, heights]);
+		return checklistLayout(level.nodes, level.edges, (id) => heights[id] ?? 64, t("核对清单", "Checklist"));
+	}, [doc, heights, level.edges, level.nodes, style, t]);
 
 	/** 派生布局的位置（卡片风格是 null，用服务端坐标） */
 	const derived = layoutResult.positions;
@@ -823,8 +1163,18 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 来判：同一列互压、错开半格、上下行错位都算在内，只搬「被压在下面」的那张，
 	 * 所以不会无缘无故拉出一片空白。
 	 */
+	const isLegacyCard = useMemo(() => style === "card" && isLegacyCeilingCardLayout(level.nodes), [level.nodes, style]);
+
 	const cardRelief = useMemo(() => {
 		if (style !== "card" || level.nodes.length === 0) return null;
+		// 若画布仍是旧版服务端「每列硬顶 y=64」的未拖动坐标，自动用对称重心布局规整，无需用户先点整理
+		if (isLegacyCard) {
+			return tidyCardLayout(
+				level.nodes,
+				level.edges,
+				(id) => heights[id] ?? estimateNodeHeight(level.nodes.find((n) => n.id === id) ?? level.nodes[0]!),
+			);
+		}
 		/** 从左上往右下放：先在上面的先占位，后面的给它让路 */
 		const nodes = [...level.nodes].sort((a, b) => a.y - b.y || a.x - b.x);
 		const placed: { x: number; y: number; w: number; h: number }[] = [];
@@ -848,7 +1198,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			placed.push({ x: node.x, y, w: NODE_WIDTH, h: height });
 		}
 		return map;
-	}, [heights, level.nodes, style]);
+	}, [heights, isLegacyCard, level.edges, level.nodes, style]);
 
 	/**
 	 * 非卡片样式下**手摆的位置**（本机，按 会话+样式 分别记）。
@@ -857,10 +1207,150 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 不该覆盖主数据。卡片样式仍然以服务端为准（那是这份计划的真实坐标）。
 	 */
 	const [moves, setMoves] = useState<Record<string, Record<string, Record<string, Pos>>>>(loadMoves);
-	const styleMoves = style === "card" ? undefined : moves[conversationId ?? ""]?.[style];
+	// 看板与核对清单都是结构化列表容器，不用本地自由拖拽偏移锁死（否则容易把某一行拖出外框或留出空洞）
+	const styleMoves =
+		style === "card" || style === "kanban" || style === "checklist" ? undefined : moves[conversationId ?? ""]?.[style];
+	/** 清单与看板视图下，子步骤直接在父卡片内部以缩进子列表展开，不弹外部悬浮框 */
+	const embedSubsInCard = style === "checklist" || style === "kanban";
 
-	/** 节点坐标：手摆（非卡片样式） > 派生布局 > 刚松手的乐观值 > 卡片防叠 > 服务端坐标 */
-	const posOf = useCallback(
+	/** 就地子步骤底框与子卡片的手拖偏移（本机按会话记忆 + 拖拽中实时增量） */
+	const [subOffsets, setSubOffsets] = useState<StoredSubOffsets>(loadSubOffsets);
+	const [liveSubDrag, setLiveSubDrag] = useState<{
+		kind: "group" | "item";
+		targetKey: string;
+		dx: number;
+		dy: number;
+	} | null>(null);
+	const subDragRef = useRef<{
+		pointerId: number;
+		kind: "group" | "item";
+		targetKey: string;
+		sx: number;
+		sy: number;
+		moved: boolean;
+	} | null>(null);
+
+	const beginSubDrag = useCallback(
+		(event: React.PointerEvent<HTMLElement>, kind: "group" | "item", targetKey: string) => {
+			if (zDownRef.current || zoomArmedRef.current) return;
+			if (event.button !== 0) return;
+			const target = event.target as HTMLElement;
+			if (target.closest("button, input, textarea, select")) {
+				event.stopPropagation();
+				return;
+			}
+			event.stopPropagation();
+			subDragRef.current = {
+				pointerId: event.pointerId,
+				kind,
+				targetKey,
+				sx: event.clientX,
+				sy: event.clientY,
+				moved: false,
+			};
+			event.currentTarget.setPointerCapture(event.pointerId);
+		},
+		[],
+	);
+
+	const moveSubDrag = useCallback((event: React.PointerEvent<HTMLElement>) => {
+		const drag = subDragRef.current;
+		if (drag === null || event.pointerId !== drag.pointerId) return;
+		const screenDx = event.clientX - drag.sx;
+		const screenDy = event.clientY - drag.sy;
+		if (!drag.moved && Math.hypot(screenDx, screenDy) < DRAG_THRESHOLD) return;
+		drag.moved = true;
+		const k = viewRef.current.k;
+		setLiveSubDrag({ kind: drag.kind, targetKey: drag.targetKey, dx: screenDx / k, dy: screenDy / k });
+		event.stopPropagation();
+	}, []);
+
+	const endSubDrag = useCallback(
+		(event: React.PointerEvent<HTMLElement>) => {
+			const drag = subDragRef.current;
+			if (drag === null || event.pointerId !== drag.pointerId) return;
+			subDragRef.current = null;
+			if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+				event.currentTarget.releasePointerCapture(event.pointerId);
+			}
+			const k = viewRef.current.k;
+			const dx = Math.round((event.clientX - drag.sx) / k);
+			const dy = Math.round((event.clientY - drag.sy) / k);
+			setLiveSubDrag(null);
+			if (!drag.moved || (dx === 0 && dy === 0) || conversationId === null) return;
+			setSubOffsets((current) => {
+				const prevConv = current[conversationId] ?? {};
+				let nextConv: SubOffsetsForConv;
+				if (drag.kind === "group") {
+					const prev = prevConv.groups?.[drag.targetKey] ?? { x: 0, y: 0 };
+					nextConv = {
+						...prevConv,
+						groups: { ...prevConv.groups, [drag.targetKey]: { x: prev.x + dx, y: prev.y + dy } },
+					};
+				} else {
+					const prev = prevConv.items?.[drag.targetKey] ?? { x: 0, y: 0 };
+					nextConv = {
+						...prevConv,
+						items: { ...prevConv.items, [drag.targetKey]: { x: prev.x + dx, y: prev.y + dy } },
+					};
+				}
+				const next = { ...current, [conversationId]: nextConv };
+				saveSubOffsets(next);
+				return next;
+			});
+		},
+		[conversationId],
+	);
+
+	const resetSubGroupOffset = useCallback(
+		(hostId: string) => {
+			if (conversationId === null) return;
+			setSubOffsets((current) => {
+				const prevConv = current[conversationId];
+				if (!prevConv) return current;
+				const nextGroups = { ...prevConv.groups };
+				delete nextGroups[hostId];
+				const nextItems: Record<string, Pos> = {};
+				const prefix = `${hostId}::`;
+				for (const [k, v] of Object.entries(prevConv.items ?? {})) {
+					if (!k.startsWith(prefix)) nextItems[k] = v;
+				}
+				const next = { ...current, [conversationId]: { groups: nextGroups, items: nextItems } };
+				saveSubOffsets(next);
+				return next;
+			});
+		},
+		[conversationId],
+	);
+
+	const effectiveSubGroupOffsets = useMemo(() => {
+		const map = new Map<string, Pos>();
+		const saved = conversationId ? subOffsets[conversationId]?.groups : undefined;
+		if (saved) {
+			for (const [k, v] of Object.entries(saved)) map.set(k, v);
+		}
+		if (liveSubDrag?.kind === "group") {
+			const prev = map.get(liveSubDrag.targetKey) ?? { x: 0, y: 0 };
+			map.set(liveSubDrag.targetKey, { x: prev.x + liveSubDrag.dx, y: prev.y + liveSubDrag.dy });
+		}
+		return map;
+	}, [conversationId, liveSubDrag, subOffsets]);
+
+	const effectiveSubItemOffsets = useMemo(() => {
+		const map = new Map<string, Pos>();
+		const saved = conversationId ? subOffsets[conversationId]?.items : undefined;
+		if (saved) {
+			for (const [k, v] of Object.entries(saved)) map.set(k, v);
+		}
+		if (liveSubDrag?.kind === "item") {
+			const prev = map.get(liveSubDrag.targetKey) ?? { x: 0, y: 0 };
+			map.set(liveSubDrag.targetKey, { x: prev.x + liveSubDrag.dx, y: prev.y + liveSubDrag.dy });
+		}
+		return map;
+	}, [conversationId, liveSubDrag, subOffsets]);
+
+	/** 节点基础坐标（不含子任务展开避让）：手摆（非卡片样式） > 派生布局 > 刚松手的乐观值 > 卡片防叠 > 服务端坐标 */
+	const basePosOf = useCallback(
 		(node: CanvasNode): Pos =>
 			styleMoves?.[node.id] ??
 			derived?.get(node.id) ??
@@ -868,6 +1358,73 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			cardRelief?.get(node.id) ?? { x: node.x, y: node.y },
 		[cardRelief, derived, pending, styleMoves],
 	);
+
+	/** 主画布就地展开子任务后的布局：默认上下正交挂靠避开主线路，并叠加手拖位置（清单/看板走卡内嵌列表） */
+	const inlineLayout = useMemo(() => {
+		const basePositions = new Map(level.nodes.map((node) => [node.id, basePosOf(node)]));
+		if (parentId !== null || embedSubsInCard || expandedSubs.size === 0 || level.nodes.length === 0) {
+			return { positions: basePositions, offsets: new Map<string, Pos>(), groups: [] };
+		}
+		return computeInlineSubLayout({
+			mainNodes: level.nodes,
+			mainEdges: level.edges,
+			basePositions,
+			expandedIds: expandedSubs,
+			groupOffsets: effectiveSubGroupOffsets,
+			itemOffsets: effectiveSubItemOffsets,
+			mainWidth: mainNodeWidth,
+			arrowGap: ARROW_GAP,
+			far,
+			farNodeHeight: FAR_NODE_HEIGHT,
+			heightOfMain: (node) => heights[node.id] ?? estimateNodeHeight(node),
+			heightOfSub: (key, subNode) => heights[key] ?? estimateSubNodeHeight(subNode),
+		});
+	}, [
+		basePosOf,
+		effectiveSubGroupOffsets,
+		effectiveSubItemOffsets,
+		embedSubsInCard,
+		expandedSubs,
+		far,
+		heights,
+		level.edges,
+		level.nodes,
+		mainNodeWidth,
+		parentId,
+	]);
+	const inlineSubGroups = inlineLayout.groups;
+	const inlineSubByKey = useMemo(() => {
+		const map = new Map<string, InlineSubItem>();
+		for (const group of inlineSubGroups) {
+			for (const item of group.items) map.set(item.key, item);
+		}
+		return map;
+	}, [inlineSubGroups]);
+	const allSubTethers = useMemo(() => inlineSubGroups.map((group) => group.tether), [inlineSubGroups]);
+	const allBranchEdges = useMemo(() => inlineSubGroups.flatMap((group) => group.branchEdges), [inlineSubGroups]);
+
+	/** 节点最终渲染坐标（含展开子任务时的临时避让偏移） */
+	const posOf = useCallback(
+		(node: CanvasNode): Pos => inlineLayout.positions.get(node.id) ?? basePosOf(node),
+		[basePosOf, inlineLayout.positions],
+	);
+
+	/** 动态兜底各分区外框高度：按内部卡片真实渲染坐标与实测高度自适应包住底边，绝不让末行卡片掉出框外 */
+	const finalLaneBands = useMemo(() => {
+		if (laneBands.length === 0) return laneBands;
+		return laneBands.map((band) => {
+			let maxBottom = band.y + band.h;
+			for (const node of level.nodes) {
+				const p = posOf(node);
+				if (p.x + mainNodeWidth <= band.x + 4 || p.x >= band.x + band.w - 4) continue;
+				if (p.y < band.y - 4) continue;
+				if (band.variant === "swimlane" && p.y > band.y + band.h + 40) continue;
+				const h = far ? FAR_NODE_HEIGHT : (heights[node.id] ?? estimateNodeHeight(node));
+				maxBottom = Math.max(maxBottom, p.y + h + 16);
+			}
+			return maxBottom > band.y + band.h ? { ...band, h: Math.round(maxBottom - band.y) } : band;
+		});
+	}, [far, heights, laneBands, level.nodes, mainNodeWidth, posOf]);
 	/** 现在所有样式都能拖（以前只有卡片能拖，用户 2026-11-23 要求其他样式也能） */
 	const canDrag = true;
 
@@ -879,7 +1436,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 */
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (!hoverRef.current) return;
+			if (!activeRef.current && document.fullscreenElement !== rootRef.current) return;
+			if (!hoverRef.current && !(rootRef.current?.contains(document.activeElement) ?? false)) return;
 			const target = event.target as HTMLElement | null;
 			if (target !== null && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
 			if (event.key === "Escape") {
@@ -948,7 +1506,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				Object.entries(next).every(([id, h]) => current[id] === h);
 			return same ? current : next;
 		});
-	}, [revision, pending, runningNodeId, run?.status, run?.activeTool?.name, style]);
+	}, [revision, pending, runningNodeId, run?.status, run?.activeTool?.name, style, parentId, expandedSubs]);
 
 	/* ── 视口绘制 ─────────────────────────────────────── */
 	const paint = useCallback(() => {
@@ -1057,7 +1615,13 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		// 连线模式（先点了某个圆点）下点另一张卡 = 连过去；点自己 = 取消
 		if (linkPick !== null && !zDownRef.current && !zoomArmedRef.current) {
 			event.stopPropagation();
-			if (linkPick.from !== id) commitLink(linkPick.from, id, linkPick.fromSide);
+			const hitPort = (event.target as HTMLElement).closest(".canvas-node-port");
+			const toSide = hitPort?.classList.contains("is-left")
+				? "left"
+				: hitPort?.classList.contains("is-right")
+					? "right"
+					: undefined;
+			if (linkPick.from !== id) commitLink(linkPick.from, id, linkPick.fromSide, toSide);
 			setLinkPick(null);
 			return;
 		}
@@ -1124,7 +1688,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				const height = element?.offsetHeight ?? heights[id] ?? 84;
 				minX = Math.min(minX, origin.x);
 				minY = Math.min(minY, origin.y);
-				maxX = Math.max(maxX, origin.x + NODE_WIDTH);
+				maxX = Math.max(maxX, origin.x + mainNodeWidth);
 				maxY = Math.max(maxY, origin.y + height);
 			}
 			if (!Number.isFinite(minX)) return;
@@ -1135,7 +1699,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				if (drag.origins.has(node.id)) continue;
 				const pos = posOf(node);
 				const height = nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84;
-				targetXs.push(pos.x, pos.x + NODE_WIDTH / 2, pos.x + NODE_WIDTH);
+				targetXs.push(pos.x, pos.x + mainNodeWidth / 2, pos.x + mainNodeWidth);
 				targetYs.push(pos.y, pos.y + height / 2, pos.y + height);
 			}
 
@@ -1152,7 +1716,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			}
 			showGuides(snapX?.at ?? null, snapY?.at ?? null);
 		},
-		[heights, level.nodes, posOf, showGuides],
+		[heights, level.nodes, mainNodeWidth, posOf, showGuides],
 	);
 
 	/** 框选放大：按住 Z 拖（或点工具条按钮切成常开） */
@@ -1287,12 +1851,15 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				const pos = posOf(node);
 				const nodeHeight = nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84;
 				const overlaps =
-					pos.x < worldRight && pos.x + NODE_WIDTH > worldLeft && pos.y < worldBottom && pos.y + nodeHeight > worldTop;
+					pos.x < worldRight &&
+					pos.x + mainNodeWidth > worldLeft &&
+					pos.y < worldBottom &&
+					pos.y + nodeHeight > worldTop;
 				if (overlaps) hits.push(node.id);
 			}
 			setSelected((current) => (additive ? [...new Set([...current, ...hits])] : hits));
 		},
-		[heights, level.nodes, posOf],
+		[heights, level.nodes, mainNodeWidth, posOf],
 	);
 
 	/** 把框选出来的那块屏幕矩形放大到铺满视口（框选放大） */
@@ -1343,13 +1910,42 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		return null;
 	}, []);
 
+	/** 指针落点对应的目标卡片及端口侧（落到左/右圆点上时顺手把 `toSide` 带上） */
+	const linkTargetAt = useCallback(
+		(clientX: number, clientY: number): { id: string; toSide?: "left" | "right" } | null => {
+			let toSide: "left" | "right" | undefined;
+			for (const element of document.elementsFromPoint(clientX, clientY)) {
+				const port = element.closest(".canvas-node-port");
+				if (port instanceof HTMLElement && toSide === undefined) {
+					if (port.classList.contains("is-left")) toSide = "left";
+					else if (port.classList.contains("is-right")) toSide = "right";
+				}
+				const card = element.closest(".canvas-node");
+				if (card instanceof HTMLElement && card.dataset.nodeId) {
+					return { id: card.dataset.nodeId, ...(toSide ? { toSide } : {}) };
+				}
+			}
+			return null;
+		},
+		[],
+	);
+
 	/** 真的把这条线发出去（拖和点两种入口共用） */
 	const commitLink = useCallback(
-		(from: string, to: string, fromSide?: "left" | "right") => {
+		(from: string, to: string, fromSide?: "left" | "right", toSide?: "left" | "right") => {
 			if (conversationId === null || from === to) return;
 			// 已经有这条就不重复发（服务端也会拒，但界面这边不该白跑一次请求）
 			if (level.edges.some((edge) => edge.from === from && edge.to === to)) return;
-			canvasLink(conversationId, from, to, fromSide === undefined ? {} : { fromSide }, parentId ?? undefined);
+			canvasLink(
+				conversationId,
+				from,
+				to,
+				{
+					...(fromSide === undefined ? {} : { fromSide }),
+					...(toSide === undefined ? {} : { toSide }),
+				},
+				parentId ?? undefined,
+			);
 		},
 		[conversationId, level.edges, parentId],
 	);
@@ -1360,6 +1956,13 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		fromSide: "left" | "right" = "right",
 	) => {
 		if (event.button !== 0) return;
+		if (linkPick !== null) {
+			event.preventDefault();
+			event.stopPropagation();
+			if (linkPick.from !== from) commitLink(linkPick.from, from, linkPick.fromSide, fromSide);
+			setLinkPick(null);
+			return;
+		}
 		// 不拦住的话这一下会变成「拖这张卡」
 		event.preventDefault();
 		event.stopPropagation();
@@ -1377,11 +1980,11 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 
 	const endLink = (event: React.PointerEvent<HTMLSpanElement>) => {
 		if (linking === null) return;
-		const target = nodeUnder(event.clientX, event.clientY);
+		const hit = linkTargetAt(event.clientX, event.clientY);
 		const { from, fromSide, sx, sy } = linking;
 		setLinking(null);
-		if (target !== null && target !== from) {
-			commitLink(from, target, fromSide);
+		if (hit !== null && hit.id !== from) {
+			commitLink(from, hit.id, fromSide, hit.toSide);
 			return;
 		}
 		// 没落到别的卡上、而且手几乎没动 → 当成「点了一下」，进连线模式等第二次点击。
@@ -1453,11 +2056,24 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		for (const [id, delta] of deltas) {
 			const origin = drag.origins.get(id);
 			if (!origin) continue;
-			const pos = { x: origin.x + delta.x, y: origin.y + delta.y };
+			// 扣除子任务展开时的临时避让偏移，避免把临时位移写进持久化坐标
+			const shift = inlineLayout.offsets.get(id);
+			const pos = { x: origin.x - (shift?.x ?? 0) + delta.x, y: origin.y - (shift?.y ?? 0) + delta.y };
 			moved[id] = pos;
 			moves.push({ id, ...pos });
 		}
 		if (style === "card") {
+			// 若首次在旧版顶边坐标图上手拖卡片，把其余卡片已规整的坐标也一并固化，防止其余卡片弹回 y=64
+			if (isLegacyCard && cardRelief !== null) {
+				for (const node of level.nodes) {
+					if (moved[node.id] !== undefined) continue;
+					const tidyPos = cardRelief.get(node.id);
+					if (tidyPos) {
+						moved[node.id] = tidyPos;
+						moves.push({ id: node.id, ...tidyPos });
+					}
+				}
+			}
 			// 先乐观摆上（不然会闪回原位），再回写服务端；rev 一变就清 pending
 			setPending((current) => ({ ...current, ...moved }));
 			if (conversationId !== null) canvasMoveNodes(conversationId, moves, parentId ?? undefined);
@@ -1508,6 +2124,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 又不会把 F、+/- 抢到别的面板去。
 	 */
 	const ownsKeys = () => {
+		// PreviewPanel 切标签是 display:none 保活：隐藏时绝不能抢全站快捷键
+		if (!activeRef.current && document.fullscreenElement !== rootRef.current) return false;
 		if (hoverRef.current) return true;
 		const root = rootRef.current;
 		return root !== null && root !== undefined && root.contains(document.activeElement);
@@ -1554,10 +2172,12 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 */
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
+			if (!ownsKeys()) return;
 			if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
 			if (event.key !== "z" && event.key !== "Z") return;
 			const target = event.target as HTMLElement | null;
 			if (target !== null && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+			if (event.shiftKey ? !canRedo : !canUndo) return;
 			event.preventDefault();
 			event.stopPropagation();
 			if (event.shiftKey) redoCanvas();
@@ -1565,7 +2185,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		};
 		window.addEventListener("keydown", onKeyDown, { capture: true });
 		return () => window.removeEventListener("keydown", onKeyDown, { capture: true } as EventListenerOptions);
-	}, [undoCanvas, redoCanvas]);
+	}, [canRedo, canUndo, undoCanvas, redoCanvas]);
 
 	/**
 	 * 框选放大的快捷键：**按住 Z 拖框**（和 Figma 的缩放工具一个手感）。
@@ -1628,8 +2248,20 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				const height = nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84;
 				minX = Math.min(minX, pos.x);
 				minY = Math.min(minY, pos.y);
-				maxX = Math.max(maxX, pos.x + NODE_WIDTH);
+				maxX = Math.max(maxX, pos.x + mainNodeWidth);
 				maxY = Math.max(maxY, pos.y + height);
+			}
+			for (const band of finalLaneBands) {
+				minX = Math.min(minX, band.x);
+				minY = Math.min(minY, band.y);
+				maxX = Math.max(maxX, band.x + band.w);
+				maxY = Math.max(maxY, band.y + band.h);
+			}
+			for (const group of inlineSubGroups) {
+				minX = Math.min(minX, group.box.x);
+				minY = Math.min(minY, group.box.y);
+				maxX = Math.max(maxX, group.box.x + group.box.w);
+				maxY = Math.max(maxY, group.box.y + group.box.h);
 			}
 			const pad = 40;
 			/**
@@ -1661,13 +2293,83 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			viewRef.current.y = Math.max(centeredY, pad - minY * k);
 			paint();
 		},
-		[heights, level.nodes, paint, posOf],
+		[finalLaneBands, heights, inlineSubGroups, level.nodes, mainNodeWidth, paint, posOf],
 	);
+
+	/** 用户主动切换视图类型后，等新宽度下的高度测量完自动居中框进视口，避免切完看到一片空白 */
+	useEffect(() => {
+		if (!pendingStyleFitRef.current) return;
+		if (level.nodes.length === 0) {
+			pendingStyleFitRef.current = false;
+			return;
+		}
+		const timer = window.requestAnimationFrame(() => {
+			pendingStyleFitRef.current = false;
+			fit(0.95);
+		});
+		return () => window.cancelAnimationFrame(timer);
+	}, [style, heights, fit, level.nodes.length]);
 
 	const reset = useCallback(() => {
 		viewRef.current = { x: 0, y: 0, k: 1 };
 		paint();
 	}, [paint]);
+
+	/**
+	 * 一键整理排版：
+	 *   - 卡片模式下：按实测高度计算对称重心 DAG 坐标并写入服务端（可 ⌘Z 撤回），同时把被手拉歪的连线复位；
+	 *   - 其它视图下：清掉当前视图手拖过的本机偏移，回到干净自动布局并居中适配。
+	 */
+	const tidyLayoutNow = useCallback(() => {
+		if (level.nodes.length === 0) return;
+		if (conversationId !== null) {
+			setSubOffsets((current) => {
+				if (!current[conversationId]) return current;
+				const next = { ...current };
+				delete next[conversationId];
+				saveSubOffsets(next);
+				return next;
+			});
+		}
+		if (style === "card") {
+			const nextMap = tidyCardLayout(
+				level.nodes,
+				level.edges,
+				(id) =>
+					nodeElsRef.current.get(id)?.offsetHeight ??
+					heights[id] ??
+					estimateNodeHeight(level.nodes.find((n) => n.id === id) ?? level.nodes[0]!),
+			);
+			const nextPending: Record<string, Pos> = {};
+			const batch: { id: string; x: number; y: number }[] = [];
+			for (const [id, pos] of nextMap) {
+				nextPending[id] = pos;
+				batch.push({ id, x: pos.x, y: pos.y });
+			}
+			setPending(nextPending);
+			if (conversationId !== null) {
+				canvasMoveNodes(conversationId, batch, parentId ?? undefined);
+				for (const edge of level.edges) {
+					if (edge.curve !== undefined) {
+						canvasCurve(conversationId, edge.from, edge.to, null, parentId ?? undefined);
+					}
+				}
+			}
+			pendingStyleFitRef.current = true;
+			return;
+		}
+		if (conversationId !== null) {
+			setMoves((current) => {
+				if (!current[conversationId]?.[style]) return current;
+				const nextForConv = { ...current[conversationId] };
+				delete nextForConv[style];
+				const next = { ...current, [conversationId]: nextForConv };
+				saveMoves(next);
+				return next;
+			});
+		}
+		pendingStyleFitRef.current = true;
+	}, [conversationId, heights, level.edges, level.nodes, parentId, style]);
 
 	/**
 	 * **只把画布全屏**（用户 2026-11-26：「我是要只画布全屏，放到画布里的这个里面」）。
@@ -1724,6 +2426,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	const openKey = `${conversationId ?? ""}|${parentId ?? ""}`;
 	const openedRef = useRef<string | null>(null);
 	useEffect(() => {
+		if (!active) return;
 		if (openedRef.current === openKey) return;
 		const viewport = viewportRef.current;
 		// 右栏收起来 / 切到别的标签时视口是 0，这时候 fit 算出来全是 NaN，等它真的显示出来再算
@@ -1733,14 +2436,27 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		if (!level.nodes.every((node) => heights[node.id] !== undefined)) return;
 		openedRef.current = openKey;
 		fit(0.8, 0.8);
-	}, [fit, heights, level.nodes, openKey]);
+	}, [active, fit, heights, level.nodes, openKey]);
 
-	/** 重命名提交：标题不能为空，说明可以清空 */
+	/** 按作用域（当前层或主图就地展开的子计划）取对应的节点与边列表 */
+	const resolveScope = useCallback(
+		(targetParentId: string | null) => {
+			if (targetParentId === null || targetParentId === parentId) {
+				return { nodes: level.nodes, edges: level.edges, host: level.host };
+			}
+			const host = doc?.nodes.find((each) => each.id === targetParentId) ?? null;
+			return { nodes: host?.sub?.nodes ?? [], edges: host?.sub?.edges ?? [], host };
+		},
+		[doc, level.edges, level.host, level.nodes, parentId],
+	);
+
+	/** 重命名提交：标题不能为空，说明可以清空（支持主图节点与就地展开子卡） */
 	const commitEditing = useCallback(() => {
 		const draft = editingRef.current;
 		setEditing(null);
 		if (draft === null || conversationId === null) return;
-		const node = level.nodes.find((each) => each.id === draft.id);
+		const scope = resolveScope(draft.parentId);
+		const node = scope.nodes.find((each) => each.id === draft.id);
 		if (node === undefined) return;
 		const title = draft.title.trim();
 		const detail = draft.detail.trim();
@@ -1748,11 +2464,11 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		if (title !== "" && title !== node.title) patch.title = title;
 		if (detail !== (node.detail ?? "")) patch.detail = detail;
 		if (patch.title !== undefined || patch.detail !== undefined)
-			canvasUpdateNode(conversationId, draft.id, patch, parentId ?? undefined);
-	}, [conversationId, level.nodes, parentId]);
+			canvasUpdateNode(conversationId, draft.id, patch, draft.parentId ?? undefined);
+	}, [conversationId, resolveScope]);
 
 	/** 右边菜单 / 内联编辑要用的"当前编辑值"，提交时不想因为闭包拿不到最新值 */
-	const editingRef = useRef<{ id: string; title: string; detail: string } | null>(null);
+	const editingRef = useRef<{ id: string; parentId: string | null; title: string; detail: string } | null>(null);
 	useLayoutEffect(() => {
 		editingRef.current = editing;
 	}, [editing]);
@@ -1762,7 +2478,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		if (ask === null || conversationId === null) return;
 		setSuggesting(true);
 		try {
-			const list = await canvasSuggest(conversationId, ask.nodeIds, parentId ?? undefined);
+			const effectiveParent = ask.parentId ?? parentId;
+			const list = await canvasSuggest(conversationId, ask.nodeIds, effectiveParent ?? undefined);
 			setSuggestions(list);
 		} finally {
 			setSuggesting(false);
@@ -1777,18 +2494,28 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		void loadSuggestions();
 		// 只在"打开输入框"时拉一次；ask.text 变化不该反复打模型
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [ask?.nodeIds.join(","), ask !== null]);
+	}, [ask?.nodeIds.join(","), ask?.parentId ?? "", ask !== null]);
 
-	/** 把「选区 + 我的要求」拼成一条消息发给 agent */
+	/** 把「选区 + 我的要求」拼成一条消息发给 agent（带上子计划作用域，并区分当前引擎是否有 canvas 工具） */
 	const sendAsk = useCallback(() => {
 		if (ask === null || conversationId === null) return;
+		const effectiveParent = ask.parentId ?? parentId;
+		const scope = resolveScope(effectiveParent);
 		const picked = ask.nodeIds
-			.map((id) => level.nodes.find((node) => node.id === id))
+			.map((id) => scope.nodes.find((node) => node.id === id))
 			.filter((node): node is CanvasNode => node !== undefined);
 		const requirement = ask.text.trim();
 		if (picked.length === 0 || requirement === "") return;
+		const scopeLine =
+			effectiveParent === null
+				? `【画布选区】针对这 ${picked.length} 个节点：`
+				: `【画布子计划选区（父节点 ${effectiveParent}${scope.host?.title ? ` · ${scope.host.title}` : ""}）】针对这 ${picked.length} 个子步骤：`;
+		const parentArg = effectiveParent === null ? "" : `（记得传 parent="${effectiveParent}"）`;
+		const tail = hasCanvasTool
+			? `只改这几个节点（用 canvas 工具的 update / status / add / remove 定位到上面的 id${parentArg}），别动其他节点；改完一句话说改了什么。`
+			: "请围绕上面这几个步骤处理我的要求，完成后用一句话说明结论。";
 		const lines = [
-			`【画布选区】针对这 ${picked.length} 个节点：`,
+			scopeLine,
 			...picked.map(
 				(node) =>
 					`- ${node.id}（${node.status}${node.kind ? `，${node.kind}` : ""}）：${node.title}${node.detail ? ` —— ${node.detail}` : ""}`,
@@ -1796,32 +2523,449 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 			"",
 			`我的要求：${requirement}`,
 			"",
-			"只改这几个节点（用 canvas 工具的 update / status / add 定位到上面的 id），别动其他节点；改完一句话说改了什么。",
+			tail,
 		];
 		// 发出去就是下一段了：上一条回复的朗读别接着响（同回车发送）
 		requestInterruptSpeech();
 		sendMessage(lines.join("\n"));
 		setAsk(null);
-	}, [ask, conversationId, level.nodes]);
+	}, [ask, conversationId, hasCanvasTool, parentId, resolveScope]);
 
 	/** 手改节点状态（服务端落盘 + 推快照，这里不做乐观更新：一次往返很快） */
 	const setNodeStatus = useCallback(
-		(node: CanvasNode, status: CanvasNodeStatus) => {
+		(node: CanvasNode, status: CanvasNodeStatus, explicitParentId: string | null = parentId) => {
 			if (conversationId === null || status === node.status) return;
-			canvasSetStatus(conversationId, node.id, status, parentId ?? undefined);
+			canvasSetStatus(conversationId, node.id, status, explicitParentId ?? undefined);
+		},
+		[conversationId, parentId],
+	);
+
+	/**
+	 * 依次做的一条链。
+	 *
+	 * `order` 是开工时算好的节点顺序，`cursor` 是现在做到第几个，
+	 * `hold` = 停下来的原因（不为 null 就是「卡住了，等你拍板」）。
+	 * **链只在界面这边推进**：每一步都是真的给 agent 发回合（canvas_start_node），
+	 * 等它把状态跑到 done 才轮到下一个 —— 不是“一次性把所有卡片标成已完成”。
+	 * （用户 2026-12-01：「还没做就变成了已完成，这是不对的」。）
+	 */
+	const [chain, setChain] = useState<{
+		order: string[];
+		parentId: string | null;
+		cursor: number;
+		hold: "blocked" | "start-failed" | null;
+	} | null>(null);
+	/** 待确认要依次做哪一步（右键菜单点了之后先问一句，不能偷偷连发好几个回合） */
+	const [confirmChain, setConfirmChain] = useState<{ id: string; parentId: string | null } | null>(null);
+	/** 这一格是否已经把 start 请求发出去过：快照回来之前状态还是 todo，没它就会重发 */
+	const chainFired = useRef<string | null>(null);
+	/** 这一格是否已经看到过 doing：区分「刚开跑」和「跑完卡住了」 */
+	const chainSeenDoing = useRef(false);
+
+	/** 起跑守卫的定时器：**挂在 ref 上**，不跟着效果重跑被清掉（见下面 armChainGuard 的说明） */
+	const chainGuard = useRef<number | null>(null);
+	/** 这一格已经试过几次起跑（自动重试一次，再不行才交给人工） */
+	const chainAttempt = useRef(0);
+
+	const clearChainGuard = useCallback(() => {
+		if (chainGuard.current !== null) {
+			window.clearTimeout(chainGuard.current);
+			chainGuard.current = null;
+		}
+	}, []);
+
+	/**
+	 * 起跑守卫：发过 start 之后盯着「有没有变成 doing」。
+	 *
+	 * 为什么必须存在：服务端拒掉一次 start（最常见是「这条会话正在跑别的回合」）只回一条
+	 * 异步 reply，链这边收不到；没有守卫的话界面会一直写「正在依次做 2/10」，
+	 * 看起来在干活，其实一步都没动（用户 2026-12-02：「不会接着做呢」）。
+	 *
+	 * 为什么必须放 ref：这个效果依赖 `level.nodes`，流式输出时快照每 60ms 推一次、
+	 * 效果跟着重跑一遍，挂在本轮清理函数里的定时器**第一次重跑就被清掉了** ——
+	 * 守卫等于不存在。定时器要活得比“这一轮渲染”长，所以放 ref，只在状态真的推进时清。
+	 */
+	const armChainGuard = useCallback(
+		(token: string, currentId: string, chainParentId: string | null) => {
+			if (conversationId === null) return;
+			clearChainGuard();
+			chainGuard.current = window.setTimeout(() => {
+				chainGuard.current = null;
+				if (chainFired.current !== token || chainSeenDoing.current) return;
+				// 没起来就自己再试一次：很多次是上一个回合还差几毫秒才彻底收尾
+				if (chainAttempt.current < 2) {
+					chainAttempt.current += 1;
+					canvasStartNode(conversationId, currentId, chainParentId ?? undefined);
+					armChainGuard(token, currentId, chainParentId);
+					return;
+				}
+				setChain((current) =>
+					current === null || current.hold !== null || current.order[current.cursor] !== currentId
+						? current
+						: { ...current, hold: "start-failed" },
+				);
+			}, CHAIN_START_TIMEOUT_MS);
+		},
+		[clearChainGuard, conversationId],
+	);
+
+	/**
+	 * 进度带的位置（相对画布容器的屏幕像素）。`null` = 默认吊在顶上居中。
+	 *
+	 * 用户 2026-12-02：「这个图你改成可移动位置」—— 顶上那块正好压住图的时候，
+	 * 人得能把它拖到空地方去看卡片。拖动的是**屏幕坐标**（它在世界层外面，不跟着缩放）。
+	 */
+	const [chainPos, setChainPos] = useState<{ x: number; y: number } | null>(null);
+	/** 拖拽起点相对进度带左上角的偏移：拖起来才不跳 */
+	const chainDrag = useRef<{ dx: number; dy: number } | null>(null);
+
+	const beginChainDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		// 点在按钮上是要按它，不是要拖
+		if ((event.target as HTMLElement).closest("button") !== null) return;
+		const host = rootRef.current;
+		if (host === null) return;
+		const box = event.currentTarget.getBoundingClientRect();
+		const frame = host.getBoundingClientRect();
+		chainDrag.current = { dx: event.clientX - box.left, dy: event.clientY - box.top };
+		// 先把它钉到当前位置，之后的样式是绝对 left/top，不再靠 translateX(-50%) 居中
+		setChainPos({ x: box.left - frame.left, y: box.top - frame.top });
+		event.currentTarget.setPointerCapture(event.pointerId);
+		event.stopPropagation();
+	}, []);
+
+	const moveChainDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		const drag = chainDrag.current;
+		const host = rootRef.current;
+		if (drag === null || host === null) return;
+		const frame = host.getBoundingClientRect();
+		const box = event.currentTarget.getBoundingClientRect();
+		// 留住 4px 边距：拖到边上也不会有一半藏在视口外、再也抓不回来
+		const maxX = Math.max(4, frame.width - box.width - 4);
+		const maxY = Math.max(4, frame.height - box.height - 4);
+		setChainPos({
+			x: Math.min(Math.max(4, event.clientX - frame.left - drag.dx), maxX),
+			y: Math.min(Math.max(4, event.clientY - frame.top - drag.dy), maxY),
+		});
+		event.stopPropagation();
+	}, []);
+
+	const endChainDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		if (chainDrag.current === null) return;
+		chainDrag.current = null;
+		if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+	}, []);
+
+	const startChain = useCallback(() => {
+		if (confirmChain === null) return;
+		const scope = resolveScope(confirmChain.parentId);
+		const node = scope.nodes.find((each) => each.id === confirmChain.id);
+		const targetParent = confirmChain.parentId;
+		setConfirmChain(null);
+		if (node === undefined || conversationId === null) return;
+		clearChainGuard();
+		chainFired.current = null;
+		chainSeenDoing.current = false;
+		chainAttempt.current = 0;
+		setChain({
+			order: downstreamOrder(scope.nodes, scope.edges, node.id),
+			parentId: targetParent,
+			cursor: 0,
+			hold: null,
+		});
+	}, [confirmChain, conversationId, clearChainGuard, resolveScope]);
+
+	/**
+	 * 链的推进器：看当前这一步的状态决定「继续跑 / 等一下 / 停下来问人」。
+	 *
+	 * 起跑前多一道「这条会话闲下来了吗」：状态刚变 done 的那一刻，上一个回合可能还没彻底
+	 * 松开（服务端的回合表比快照晚一拍），这时候发 start 会被拒 —— 就是我们看到的
+	 * 「第一步做完，第二步一直不动」。所以先等 run 变成 idle，再发。
+	 */
+	useEffect(() => {
+		if (chain === null || conversationId === null) return;
+		if (chain.hold !== null) return;
+		const currentId = chain.order[chain.cursor];
+		const scope = resolveScope(chain.parentId);
+		const node = scope.nodes.find((each) => each.id === currentId);
+		if (node === undefined) {
+			// 被删了 / 换层了：整条链收摊，不猜它接下来该做什么
+			clearChainGuard();
+			setChain(null);
+			return;
+		}
+		if (node.status === "done") {
+			// 这一步真做完了：停一拍让完成动效演完，再开下一步
+			const timer = window.setTimeout(() => {
+				clearChainGuard();
+				setChain((current) => {
+					if (current === null || current.cursor !== chain.cursor) return current;
+					const next = current.cursor + 1;
+					return next >= current.order.length ? null : { ...current, cursor: next };
+				});
+				chainFired.current = null;
+				chainSeenDoing.current = false;
+				chainAttempt.current = 0;
+			}, CHAIN_GAP_MS);
+			return () => window.clearTimeout(timer);
+		}
+		if (node.status === "doing") {
+			chainSeenDoing.current = true;
+			clearChainGuard();
+			return;
+		}
+		if (node.status === "blocked" && chainSeenDoing.current) {
+			// 跑过又落到 blocked：停下来等人确认，不自动重试
+			clearChainGuard();
+			setChain((current) => (current === null || current.hold !== null ? current : { ...current, hold: "blocked" }));
+			return;
+		}
+		// todo（或开跑前就已经是 blocked：那是上一次失败留下的，照样从它开跑）
+		const token = `${chain.parentId ?? ""}:${chain.cursor}:${currentId}`;
+		if (chainFired.current === token) return;
+		// 这条会话还在跑别的回合：等它（run 变化会让这个效果重跑一次）
+		if (runBusy) return;
+		chainFired.current = token;
+		chainAttempt.current = 1;
+		canvasStartNode(conversationId, currentId, chain.parentId ?? undefined);
+		armChainGuard(token, currentId, chain.parentId);
+	}, [chain, conversationId, runBusy, armChainGuard, clearChainGuard, resolveScope]);
+
+	const stopChain = useCallback(() => {
+		clearChainGuard();
+		setChain(null);
+		chainFired.current = null;
+		chainSeenDoing.current = false;
+		chainAttempt.current = 0;
+	}, [clearChainGuard]);
+	/** 卡住之后「重试这一步」：清掉暂停位，让推进器再发一次 start */
+	const retryChain = useCallback(() => {
+		clearChainGuard();
+		chainFired.current = null;
+		chainSeenDoing.current = false;
+		chainAttempt.current = 0;
+		setChain((current) => (current === null ? null : { ...current, hold: null }));
+	}, [clearChainGuard]);
+	/** 卡住之后「跳过这一步」：直接看下一个（它自己停在 blocked，由人后续处理） */
+	const skipChain = useCallback(() => {
+		clearChainGuard();
+		chainFired.current = null;
+		chainSeenDoing.current = false;
+		chainAttempt.current = 0;
+		setChain((current) => {
+			if (current === null) return null;
+			const next = current.cursor + 1;
+			return next >= current.order.length ? null : { ...current, cursor: next, hold: null };
+		});
+	}, []);
+	/**
+	 * 卡住之后人工判定「其实做完了」：这一步直接标完成，然后接着往下走。
+	 *
+	 * 为什么要先把光标推过去、而不是等快照回来看到 done 再推：
+	 * 现在 `hold` 还挂着，推进器被它挡住；先清 hold 的话它看到状态还是 blocked 又会立刻停回去。
+	 * 先把光标推一位，推进器下一帧看到的就是下一个节点，不会来回抖。
+	 */
+	const forceDoneChain = useCallback(() => {
+		if (conversationId === null || chain === null) return;
+		const currentId = chain.order[chain.cursor];
+		if (currentId === undefined) return;
+		clearChainGuard();
+		canvasSetStatus(conversationId, currentId, "done", chain.parentId ?? undefined);
+		chainFired.current = null;
+		chainSeenDoing.current = false;
+		chainAttempt.current = 0;
+		const next = chain.cursor + 1;
+		setChain(next >= chain.order.length ? null : { ...chain, cursor: next, hold: null });
+	}, [chain, conversationId, clearChainGuard]);
+	/** 换层 / 换会话就彻底收摊：清掉链与弹层，绝不在另一张图上接着开回合 */
+	const prevChainScopeRef = useRef(openKey);
+	useEffect(() => {
+		if (prevChainScopeRef.current !== openKey) {
+			prevChainScopeRef.current = openKey;
+			clearChainGuard();
+			chainFired.current = null;
+			chainSeenDoing.current = false;
+			chainAttempt.current = 0;
+			setChain(null);
+			setConfirmChain(null);
+			setConfirmStart(null);
+			setAsk(null);
+			setEditing(null);
+			setMenu(null);
+			setArtifactsOf(null);
+			setSelected([]);
+			setChosenEdge(null);
+			setLinkPick(null);
+			setLinking(null);
+		}
+		return () => {
+			if (chainGuard.current !== null) window.clearTimeout(chainGuard.current);
+			chainGuard.current = null;
+			chainFired.current = null;
+			chainSeenDoing.current = false;
+		};
+	}, [openKey, clearChainGuard]);
+
+	/**
+	 * 「刚完成」的节点：给卡片加一个落定动画（见 canvas.css 的 `canvas-done-pop`）。
+	 *
+	 * 只在 **todo / doing / blocked → done** 这**一下**亮：一开始就是 done 的节点不能弹
+	 * （每次刷新页面所有已完成的卡片都在抖一遍，那就成了噪声）。
+	 * 换会话或进出子计划时先把上一张图的记录清掉，防止同名 `n1` 误弹。
+	 */
+	const [justDone, setJustDone] = useState<ReadonlySet<string>>(() => new Set());
+	const prevTones = useRef(new Map<string, CanvasNodeStatus>());
+	const prevToneScopeRef = useRef(openKey);
+	const doneTimers = useRef(new Map<string, number>());
+	useEffect(() => {
+		if (prevToneScopeRef.current !== openKey) {
+			prevToneScopeRef.current = openKey;
+			prevTones.current.clear();
+			for (const timer of doneTimers.current.values()) window.clearTimeout(timer);
+			doneTimers.current.clear();
+			setJustDone((current) => (current.size === 0 ? current : new Set()));
+		}
+		const flipped: string[] = [];
+		const seen = new Set<string>();
+		for (const node of level.nodes) {
+			seen.add(node.id);
+			const before = prevTones.current.get(node.id);
+			prevTones.current.set(node.id, node.status);
+			if (before !== undefined && before !== "done" && node.status === "done") flipped.push(node.id);
+			if (parentId === null && node.sub !== undefined) {
+				for (const subNode of node.sub.nodes) {
+					const key = subNodeKey(node.id, subNode.id);
+					seen.add(key);
+					const subBefore = prevTones.current.get(key);
+					prevTones.current.set(key, subNode.status);
+					if (subBefore !== undefined && subBefore !== "done" && subNode.status === "done") flipped.push(key);
+				}
+			}
+		}
+		for (const id of prevTones.current.keys()) {
+			if (!seen.has(id)) prevTones.current.delete(id);
+		}
+		if (flipped.length === 0) return;
+		setJustDone((current) => {
+			const next = new Set(current);
+			for (const id of flipped) next.add(id);
+			return next;
+		});
+		for (const id of flipped) {
+			const running = doneTimers.current.get(id);
+			if (running !== undefined) window.clearTimeout(running);
+			const timer = window.setTimeout(() => {
+				doneTimers.current.delete(id);
+				setJustDone((current) => {
+					if (!current.has(id)) return current;
+					const next = new Set(current);
+					next.delete(id);
+					return next;
+				});
+			}, DONE_POP_MS);
+			doneTimers.current.set(id, timer);
+		}
+	}, [level.nodes, openKey]);
+	/**
+	 * 主图节点的「子步刚推进」提示：子计划里每完成一个子步，主图上的进度胶囊轻弹并扫过一道微光，
+	 * 让用户在主图视角也能立刻感知子级完成变化（全完成时还会叠加父节点的 `justDone` 落定绿光）。
+	 */
+	const [justSubTick, setJustSubTick] = useState<ReadonlySet<string>>(() => new Set());
+	const prevSubDone = useRef(new Map<string, number>());
+	const prevSubScopeRef = useRef(openKey);
+	const subTimers = useRef(new Map<string, number>());
+	useEffect(() => {
+		if (prevSubScopeRef.current !== openKey) {
+			prevSubScopeRef.current = openKey;
+			prevSubDone.current.clear();
+			for (const timer of subTimers.current.values()) window.clearTimeout(timer);
+			subTimers.current.clear();
+			setJustSubTick((current) => (current.size === 0 ? current : new Set()));
+		}
+		const ticked: string[] = [];
+		for (const node of level.nodes) {
+			const done = node.sub ? node.sub.nodes.filter((each) => each.status === "done").length : 0;
+			const before = prevSubDone.current.get(node.id);
+			prevSubDone.current.set(node.id, done);
+			if (before !== undefined && done > before) ticked.push(node.id);
+		}
+		for (const id of prevSubDone.current.keys()) {
+			if (!level.nodes.some((node) => node.id === id)) prevSubDone.current.delete(id);
+		}
+		if (ticked.length === 0) return;
+		setJustSubTick((current) => {
+			const next = new Set(current);
+			for (const id of ticked) next.add(id);
+			return next;
+		});
+		for (const id of ticked) {
+			const running = subTimers.current.get(id);
+			if (running !== undefined) window.clearTimeout(running);
+			const timer = window.setTimeout(() => {
+				subTimers.current.delete(id);
+				setJustSubTick((current) => {
+					if (!current.has(id)) return current;
+					const next = new Set(current);
+					next.delete(id);
+					return next;
+				});
+			}, DONE_POP_MS);
+			subTimers.current.set(id, timer);
+		}
+	}, [level.nodes, openKey]);
+	useEffect(() => {
+		return () => {
+			for (const timer of subTimers.current.values()) window.clearTimeout(timer);
+			subTimers.current.clear();
+		};
+	}, []);
+	/** 当前层级完成进度：用于子计划面包屑计数与「全部完成」收官提示条 */
+	const levelProgress = useMemo(() => {
+		const total = level.nodes.length;
+		const done = level.nodes.filter((each) => each.status === "done").length;
+		return { done, total, allDone: total > 0 && done === total };
+	}, [level.nodes]);
+	const [subBannerDismissedFor, setSubBannerDismissedFor] = useState<string | null>(null);
+	useEffect(() => {
+		if (!levelProgress.allDone) setSubBannerDismissedFor(null);
+	}, [levelProgress.allDone, openKey]);
+
+	useEffect(() => {
+		return () => {
+			for (const timer of doneTimers.current.values()) window.clearTimeout(timer);
+			doneTimers.current.clear();
+		};
+	}, []);
+
+	/**
+	 * 改节点类型（任务 / 里程碑 / 风险 / 参考 / 决策）。
+	 *
+	 * 用户 2026-12-02：「风险或是决策卡住等，如果解决了，能换正常的吗？」——
+	 * 状态能改回待办/已完成，但**类型**之前是建节点时定死的，处理完的风险卡想变回普通卡
+	 * 只能删了重画。类型和状态一样只是显示层的东西，补个入口。
+	 */
+	const setNodeKind = useCallback(
+		(node: CanvasNode, kind: string, explicitParentId: string | null = parentId) => {
+			if (conversationId === null || kindOf(node) === kind) return;
+			canvasUpdateNode(conversationId, node.id, { kind }, explicitParentId ?? undefined);
 		},
 		[conversationId, parentId],
 	);
 
 	/** 删一个节点（连带它上面的线由服务端处理） */
 	const deleteNode = useCallback(
-		(node: CanvasNode) => {
+		(node: CanvasNode, explicitParentId: string | null = parentId) => {
 			if (conversationId === null) return;
-			canvasDeleteNodes(conversationId, [node.id], parentId ?? undefined);
-			setSelected((current) => current.filter((id) => id !== node.id));
-			setHover((current) => (current?.id === node.id ? null : current));
+			canvasDeleteNodes(conversationId, [node.id], explicitParentId ?? undefined);
+			if (explicitParentId === parentId) {
+				setSelected((current) => current.filter((id) => id !== node.id));
+			}
+			setHover((current) =>
+				current?.id === node.id && (current.parentId ?? null) === (explicitParentId ?? null) ? null : current,
+			);
 		},
-		[conversationId],
+		[conversationId, parentId],
 	);
 
 	/** 产出清单（预览卡和「N 项产出」弹层共用一份） */
@@ -1868,24 +3012,29 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	 * 并记住这一轮干的是哪个节点，回合结束自动推到 done（失败则 blocked）。
 	 */
 	const startNode = useCallback(
-		(node: CanvasNode) => {
+		(node: CanvasNode, explicitParentId: string | null = parentId) => {
 			if (conversationId === null) return;
-			canvasStartNode(conversationId, node.id, parentId ?? undefined);
+			canvasStartNode(conversationId, node.id, explicitParentId ?? undefined);
 		},
-		[conversationId],
+		[conversationId, parentId],
 	);
 
 	const nodes = level.nodes;
 	const chosen = useMemo(() => new Set(selected), [selected]);
-	/** 确认框要显示的那个节点（被删/被重画掉时它就是 null，框自己收起来） */
-	const confirmNode = confirmStart === null ? null : (nodes.find((node) => node.id === confirmStart) ?? null);
+	/** 确认框要显示的那个节点（支持主图与就地展开子卡；被删/被重画掉时为 null，框自己收起） */
+	const confirmNode =
+		confirmStart === null
+			? null
+			: (resolveScope(confirmStart.parentId).nodes.find((node) => node.id === confirmStart.id) ?? null);
 
 	/** 二次确认里点了「开始做」：真开跑（节点可能在这一瞬间已经被删/被重画掉，找不到就当没点） */
 	const startConfirmed = useCallback(() => {
-		const node = confirmStart === null ? undefined : nodes.find((each) => each.id === confirmStart);
+		if (confirmStart === null) return;
+		const targetParent = confirmStart.parentId;
+		const node = resolveScope(targetParent).nodes.find((each) => each.id === confirmStart.id);
 		setConfirmStart(null);
-		if (node !== undefined) startNode(node);
-	}, [confirmStart, nodes, startNode]);
+		if (node !== undefined) startNode(node, targetParent);
+	}, [confirmStart, resolveScope, startNode]);
 
 	/**
 	 * 确认框的键盘：Enter = 开始做，Esc = 取消。
@@ -1908,9 +3057,37 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [confirmStart, startConfirmed]);
 
+	/** 依次做的确认框：和单个节点一样，Enter 开跑 / Esc 收摊 */
+	useEffect(() => {
+		if (confirmChain === null) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				setConfirmChain(null);
+				return;
+			}
+			if (event.key === "Enter") {
+				event.preventDefault();
+				startChain();
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [confirmChain, startChain]);
+
 	/** 悬停的节点（缩得很小时弹一张不缩放的预览卡，否则字永远看不清） */
-	const [hover, setHover] = useState<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
-	const hoverNode = hover === null ? null : (nodes.find((node) => node.id === hover.id) ?? null);
+	const [hover, setHover] = useState<{
+		id: string;
+		parentId: string | null;
+		x: number;
+		y: number;
+		w: number;
+		h: number;
+	} | null>(null);
+	/** 任意缩放下鼠标正指着哪张卡（主卡 id 或子卡组合键）：用来提亮关联连线、柔和淡化无关线 */
+	const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+	const hoverNode =
+		hover === null ? null : (resolveScope(hover.parentId).nodes.find((node) => node.id === hover.id) ?? null);
 	/**
 	 * 鼠标从节点移到预览卡上时，节点的 pointerleave 会先把卡清掉 —— 那就点不到「放大看」了。
 	 * 所以离场不是立刻清，而是挂一个短延时；进到卡上就取消它。
@@ -1934,27 +3111,49 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		}, 160);
 	}, [keepHover]);
 
-	/** 把一个节点放大到铺满视口（预览卡上的「放大」按钮） */
-	const zoomToNode = useCallback(
-		(node: CanvasNode) => {
+	/** 把一个节点放大到铺满视口（预览卡 / 右键菜单上的「聚焦」按钮） */
+	const zoomToBox = useCallback(
+		(pos: Pos, width: number, height: number) => {
 			const viewport = viewportRef.current;
 			if (!viewport) return;
-			const pos = posOf(node);
-			const height = nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84;
 			const pad = 60;
 			const k = clampK(
 				Math.min(
-					(viewport.clientWidth - pad * 2) / NODE_WIDTH,
+					(viewport.clientWidth - pad * 2) / Math.max(1, width),
 					(viewport.clientHeight - pad * 2) / Math.max(1, height),
 				),
 			);
 			viewRef.current.k = k;
-			viewRef.current.x = viewport.clientWidth / 2 - (pos.x + NODE_WIDTH / 2) * k;
+			viewRef.current.x = viewport.clientWidth / 2 - (pos.x + width / 2) * k;
 			viewRef.current.y = viewport.clientHeight / 2 - (pos.y + height / 2) * k;
 			paint();
 			setHover(null);
 		},
-		[heights, paint, posOf],
+		[paint],
+	);
+
+	const zoomToNode = useCallback(
+		(node: CanvasNode, explicitParentId: string | null = parentId) => {
+			if (explicitParentId !== null && explicitParentId !== parentId) {
+				const item = inlineSubByKey.get(subNodeKey(explicitParentId, node.id));
+				if (item) {
+					const height = nodeElsRef.current.get(item.key)?.offsetHeight ?? item.height;
+					zoomToBox(item.pos, SUB_NODE_WIDTH, height);
+					return;
+				}
+				const host = level.nodes.find((each) => each.id === explicitParentId);
+				if (host) {
+					const hostPos = posOf(host);
+					const hostH = nodeElsRef.current.get(host.id)?.offsetHeight ?? heights[host.id] ?? 84;
+					zoomToBox(hostPos, mainNodeWidth, hostH);
+				}
+				return;
+			}
+			const pos = posOf(node);
+			const height = nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84;
+			zoomToBox(pos, mainNodeWidth, height);
+		},
+		[heights, inlineSubByKey, mainNodeWidth, parentId, posOf, zoomToBox],
 	);
 
 	/** 预览卡的位置：优先放节点右侧，右侧放不下就翻到左侧；纵向夹在视口内 */
@@ -1969,24 +3168,32 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		return { left, top, width };
 	}, [hover]);
 
-	/** 连线：从源节点右边中点到目标节点左边中点的一条曲线 */
+	/** 连线：看板/清单视图隐藏跨栏杂线；纵向流程图走上下端口；其余横向视图走左右端口 */
 	const edges = useMemo(() => {
 		if (doc === null || level.edges.length === 0) return [];
+		if (style === "kanban" || style === "checklist") return [];
 		const posById = new Map(level.nodes.map((node) => [node.id, posOf(node)]));
 		const heightById = new Map(level.nodes.map((node) => [node.id, far ? FAR_NODE_HEIGHT : (heights[node.id] ?? 84)]));
 		const statusById = new Map(level.nodes.map((node) => [node.id, node.status]));
+		const boxes = [
+			...level.nodes.map((node) => {
+				const pos = posById.get(node.id) ?? { x: node.x, y: node.y };
+				const h = heightById.get(node.id) ?? 84;
+				return { id: node.id, left: pos.x, right: pos.x + mainNodeWidth, top: pos.y, bottom: pos.y + h };
+			}),
+			...inlineSubGroups.map((group) => ({
+				id: `sub-group:${group.host.id}`,
+				left: group.box.x,
+				right: group.box.x + group.box.w,
+				top: group.box.y,
+				bottom: group.box.y + group.box.h,
+			})),
+		];
 		return level.edges
 			.map((edge) => {
 				const from = posById.get(edge.from);
 				const to = posById.get(edge.to);
 				if (!from || !to) return null;
-				/**
-				 * 连线的颜色跟着**下游**走：这条依赖是为下游服务的，下游什么状态它就是什么状态。
-				 *   done    下游已完成 → 这条路走完了
-				 *   active  上游已完成 + 下游正在做 → 正在走的那一段
-				 *   blocked 下游卡住 → 琥珀色虚线
-				 *   idle    还没轮到 → 压暗，别和主线抢眼（十几条线一样亮就是一团灰）
-				 */
 				const fromStatus = statusById.get(edge.from) ?? "todo";
 				const toStatus = statusById.get(edge.to) ?? "todo";
 				const fromHeight = heightById.get(edge.from) ?? 84;
@@ -1999,44 +3206,90 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 							: toStatus === "doing" && fromStatus === "done"
 								? "active"
 								: "idle";
-				/**
-				 * 出口 / 入口各只有**一个点**：卡片右侧中点出、左侧中点进。
-				 *
-				 * 以前同一个节点的多条线会沿侧边均分（为了"数得出几条依赖"），
-				 * 但线一多就这样：入口被推到卡片下部，一根线看着像从上面拐到下面去了
-				 * （用户 2026-11-26：「这些都集中到一个小圆点里面就好了，就一个，出进一个」）。
-				 */
-				// 目标整体在左边时默认把出/进边翻过来，别画一条横穿整张图的线
-				const backwards = to.x + NODE_WIDTH < from.x + NODE_WIDTH;
-				/**
-				 * 出线 / 进线用哪条边：**用户指定的优先**（他手画时从左边那颗圆点拖出来就是 left），
-				 * 没指定才按位置自动判断（右出左进；目标在左边时反过来）。
-				 * 用户 2026-11-27：「2 个卡片相联时，可以指定连的是左边还是右边」。
-				 */
-				const exitRight = (edge.fromSide ?? (backwards ? "left" : "right")) === "right";
-				const entryRight = (edge.toSide ?? (backwards ? "right" : "left")) === "right";
-				const y1 = from.y + fromHeight / 2;
-				const y2 = to.y + toHeight / 2;
-				const sx = exitRight ? from.x + NODE_WIDTH : from.x;
-				const ex = entryRight ? to.x + NODE_WIDTH : to.x;
-				/**
-				 * 收一点点，把箭头留在卡片外面。
-				 * 不收回来的话箭头尖会顶在卡片边框上、一半压在字上，反而更像"接错了"。
-				 */
-				const tip = entryRight ? ex + ARROW_GAP : ex - ARROW_GAP;
-				/**
-				 * 线的形状。
-				 *
-				 * 默认是一条 S 形三次曲线（`bend` 让它在卡片之间横着走）；
-				 * 用户拖过之后（`edge.curve`，控制点相对两端中点的偏移）就由那个偏移决定 ——
-				 * **拖成什么样就是什么样**，不再有"自动好看"的修正。
-				 *
-				 * 统一都按三次贝塞尔算：二次控制点换算成两个三次控制点（标准换算），
-				 * 这样"曲线上 t 处的点"只有一个算法，把手和 ✕ 都钉在曲线上。
-				 */
 				const draft =
 					curveDraft !== null && curveDraft.from === edge.from && curveDraft.to === edge.to ? curveDraft : null;
-				const curve = draft !== null ? { dx: draft.dx, dy: draft.dy } : edge.curve;
+				// 服务端持久化的手拉弧度与左右端口是针对自由「卡片」坐标调的；切到导图/时间线/流程图/泳道等派生视图时不混入，保证自动排布分支对称利落
+				const useSavedManual = style === "card";
+				const curve = draft !== null ? { dx: draft.dx, dy: draft.dy } : useSavedManual ? edge.curve : undefined;
+
+				// 纵向流程图默认从源卡片底边中点出发、目标卡片顶边中点进入；回跳边走右侧外绕回弧
+				if (style === "flowchart" && (!useSavedManual || (edge.fromSide === undefined && edge.toSide === undefined))) {
+					const downward = to.y >= from.y + fromHeight - 12;
+					let sx: number;
+					let sy: number;
+					let tipX: number;
+					let tipY: number;
+					let c1x: number;
+					let c1y: number;
+					let c2x: number;
+					let c2y: number;
+					if (downward) {
+						sx = from.x + mainNodeWidth / 2;
+						sy = from.y + fromHeight;
+						tipX = to.x + mainNodeWidth / 2;
+						tipY = to.y - ARROW_GAP;
+						if (curve !== undefined) {
+							const rawCx = (sx + tipX) / 2 + curve.dx;
+							const rawCy = (sy + tipY) / 2 + curve.dy;
+							const minSpanY = Math.max(16, (tipY - sy) * 0.2);
+							const clampedCy = Math.max(sy + minSpanY, Math.min(tipY - minSpanY, rawCy));
+							const maxDx = Math.max(24, Math.abs(tipY - clampedCy) * 0.9);
+							const clampedCx = tipX + Math.max(-maxDx, Math.min(maxDx, rawCx - tipX));
+							c1x = sx + (2 / 3) * (clampedCx - sx);
+							c1y = sy + (2 / 3) * (clampedCy - sy);
+							c2x = tipX + (2 / 3) * (clampedCx - tipX);
+							c2y = tipY + (2 / 3) * (clampedCy - tipY);
+						} else {
+							const bendY = Math.min(84, Math.max(20, (tipY - sy) * 0.46));
+							c1x = sx;
+							c1y = sy + bendY;
+							c2x = tipX;
+							c2y = tipY - bendY;
+						}
+					} else {
+						sx = from.x + mainNodeWidth;
+						sy = from.y + fromHeight / 2;
+						tipX = to.x + mainNodeWidth + ARROW_GAP;
+						tipY = to.y + toHeight / 2;
+						const outerX = Math.max(sx, tipX) + 52;
+						c1x = outerX;
+						c1y = sy;
+						c2x = outerX;
+						c2y = tipY;
+					}
+					const atV = (t: number): Pos => {
+						const u = 1 - t;
+						return {
+							x: u * u * u * sx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * tipX,
+							y: u * u * u * sy + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * tipY,
+						};
+					};
+					return {
+						key: `${edge.from}->${edge.to}`,
+						from: edge.from,
+						to: edge.to,
+						d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tipX} ${tipY}`,
+						label: edge.label,
+						tone,
+						mid: atV(0.5),
+						kill: atV(0.32),
+						ends: { sx, sy, ex: tipX, ey: tipY },
+						joint: { x: tipX, y: tipY, side: "top" },
+					};
+				}
+
+				// 同列或水平区间重叠：若用户未显式指定左右侧，走「同侧外缘弧线」（右出右进）
+				const overlapX = from.x < to.x + mainNodeWidth - 24 && to.x < from.x + mainNodeWidth - 24;
+				const backwards = !overlapX && to.x + mainNodeWidth <= from.x + 24;
+				const defaultFromSide = overlapX ? "right" : backwards ? "left" : "right";
+				const defaultToSide = overlapX ? "right" : backwards ? "right" : "left";
+				const exitRight = ((useSavedManual ? edge.fromSide : undefined) ?? defaultFromSide) === "right";
+				const entryRight = ((useSavedManual ? edge.toSide : undefined) ?? defaultToSide) === "right";
+				const y1 = from.y + fromHeight / 2;
+				const y2 = to.y + toHeight / 2;
+				const sx = exitRight ? from.x + mainNodeWidth : from.x;
+				const ex = entryRight ? to.x + mainNodeWidth : to.x;
+				const tip = entryRight ? ex + ARROW_GAP : ex - ARROW_GAP;
 				const chordMidX = (sx + ex) / 2;
 				const chordMidY = (y1 + y2) / 2;
 				let c1x: number;
@@ -2044,19 +3297,61 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				let c2x: number;
 				let c2y: number;
 				if (curve !== undefined) {
-					const cx = chordMidX + curve.dx;
-					const cy = chordMidY + curve.dy;
-					c1x = sx + (2 / 3) * (cx - sx);
-					c1y = y1 + (2 / 3) * (cy - y1);
-					c2x = tip + (2 / 3) * (cx - tip);
-					c2y = y2 + (2 / 3) * (cy - y2);
+					// 单拱二次升阶贝塞尔：将控制点 X 约束在起止区间内（零拐点、X 单调不回折），同时限制入卡斜率防止箭头竖直扎边
+					const rawCx = chordMidX + curve.dx;
+					const rawCy = chordMidY + curve.dy;
+					let clampedCx = rawCx;
+					if (exitRight && !entryRight && tip > sx + 36) {
+						const margin = Math.min(24, (tip - sx) * 0.25);
+						clampedCx = Math.max(sx + margin, Math.min(tip - margin, rawCx));
+					} else if (!exitRight && entryRight && sx > tip + 36) {
+						const margin = Math.min(24, (sx - tip) * 0.25);
+						clampedCx = Math.max(tip + margin, Math.min(sx - margin, rawCx));
+					}
+					const maxEndDy = Math.max(28, Math.abs(clampedCx - tip) * 0.95);
+					const clampedCy = y2 + Math.max(-maxEndDy, Math.min(maxEndDy, rawCy - y2));
+					c1x = sx + (2 / 3) * (clampedCx - sx);
+					c1y = y1 + (2 / 3) * (clampedCy - y1);
+					c2x = tip + (2 / 3) * (clampedCx - tip);
+					c2y = y2 + (2 / 3) * (clampedCy - y2);
+				} else if (exitRight === entryRight) {
+					// 同侧连接（同列上下或用户手动同侧连）：贴着卡片外侧划一道干净的小弧
+					const spanY = Math.abs(y2 - y1);
+					const arch = Math.min(84, Math.max(36, spanY * 0.28));
+					const outerX = exitRight ? Math.max(sx, tip) + arch : Math.min(sx, tip) - arch;
+					c1x = outerX;
+					c1y = y1;
+					c2x = outerX;
+					c2y = y2;
 				} else {
-					const bend = Math.max(48, Math.abs(tip - sx) * 0.45);
-					// 控制点朝卡片外侧伸：出线在右边就向右伸，进线在右边就向右伸
+					// 跨列常规连接：控制臂严格不超过 0.46 * spanX，近距离分支也绝不交叉回折
+					const spanX = Math.abs(tip - sx);
+					const bend = Math.min(120, Math.max(18, spanX * 0.46));
 					c1x = sx + bend * (exitRight ? 1 : -1);
 					c1y = y1;
 					c2x = tip + bend * (entryRight ? 1 : -1);
 					c2y = y2;
+					// 仅当真正跨越至少一整列（中间有足够宽度摆得下障碍卡片）时才做对称绕行，相邻列绝不误触发驼峰绕行
+					if (spanX > mainNodeWidth + 32) {
+						const minX = Math.min(sx, tip) + 16;
+						const maxX = Math.max(sx, tip) - 16;
+						const padY = 18;
+						const blockers = boxes.filter((box) => {
+							if (box.id === edge.from || box.id === edge.to || box.id === `sub-group:${edge.from}`) return false;
+							if (box.right <= minX || box.left >= maxX) return false;
+							const tAtBox = ((box.left + box.right) / 2 - sx) / (tip - sx || 1);
+							const lineY = y1 + (y2 - y1) * Math.max(0, Math.min(1, tAtBox));
+							return lineY >= box.top - padY && lineY <= box.bottom + padY;
+						});
+						if (blockers.length > 0) {
+							const topClear = Math.min(...blockers.map((b) => b.top)) - 26;
+							const bottomClear = Math.max(...blockers.map((b) => b.bottom)) + 26;
+							const midY = (y1 + y2) / 2;
+							const bypassY = Math.abs(topClear - midY) <= Math.abs(bottomClear - midY) ? topClear : bottomClear;
+							c1y = bypassY;
+							c2y = bypassY;
+						}
+					}
 				}
 				/** 曲线上 t 处的点 */
 				const at = (t: number): Pos => {
@@ -2079,6 +3374,8 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					kill: at(0.32),
 					/** 两端点：拖把手时用它反推控制点 */
 					ends: { sx, sy: y1, ex: tip, ey: y2 },
+					/** 实际入边贴卡坐标：画汇合圆点用，左右侧都准确贴边 */
+					joint: { x: ex, y: y2, side: entryRight ? "right" : "left" },
 				};
 			})
 			.filter(
@@ -2094,29 +3391,13 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					mid: Pos;
 					kill: Pos;
 					ends: { sx: number; sy: number; ex: number; ey: number };
+					joint: { x: number; y: number; side: string };
 				} => edge !== null,
 			);
-	}, [curveDraft, doc, level, heights, far, posOf]);
+	}, [curveDraft, doc, far, heights, inlineSubGroups, level, mainNodeWidth, posOf, style]);
 
-	/**
-	 * 有入线的节点：在它**左边缘中点**画一个小圆点，几条线都收在这一个点上。
-	 *
-	 * 为什么要这个点：线全都落在同一处，不给个"接头"的话，好几条箭头挤在卡片边上看着像没连上。
-	 * 用户 2026-11-26：「都集中到一个小圆点里面就好了」。
-	 */
-	const edgeJoints = useMemo(() => {
-		if (doc === null || level.edges.length === 0) return [];
-		const targets = new Set(level.edges.map((edge) => edge.to));
-		const posById = new Map(level.nodes.map((node) => [node.id, posOf(node)]));
-		const joints: { id: string; x: number; y: number }[] = [];
-		for (const id of targets) {
-			const pos = posById.get(id);
-			if (pos === undefined) continue;
-			const height = far ? FAR_NODE_HEIGHT : (heights[id] ?? 84);
-			joints.push({ id, x: pos.x, y: pos.y + height / 2 });
-		}
-		return joints;
-	}, [doc, far, heights, level, posOf]);
+	/** 当前聚焦节点（鼠标悬停优先，其次单选中的节点）：用于连线关联高亮与无关线淡化 */
+	const focusNodeId = hoveredNodeId ?? (selected.length === 1 ? (selected[0] ?? null) : null);
 
 	/**
 	 * 连线层的视口范围（世界坐标）。
@@ -2130,18 +3411,30 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 		const pad = 400;
 		let minX = 0;
 		let minY = 0;
-		let maxX = NODE_WIDTH;
+		let maxX = mainNodeWidth;
 		let maxY = 200;
 		for (const node of level.nodes) {
 			const pos = posOf(node);
 			const height = heights[node.id] ?? 84;
 			minX = Math.min(minX, pos.x);
 			minY = Math.min(minY, pos.y);
-			maxX = Math.max(maxX, pos.x + NODE_WIDTH);
+			maxX = Math.max(maxX, pos.x + mainNodeWidth);
 			maxY = Math.max(maxY, pos.y + height);
 		}
+		for (const band of finalLaneBands) {
+			minX = Math.min(minX, band.x);
+			minY = Math.min(minY, band.y);
+			maxX = Math.max(maxX, band.x + band.w);
+			maxY = Math.max(maxY, band.y + band.h);
+		}
+		for (const group of inlineSubGroups) {
+			minX = Math.min(minX, group.box.x);
+			minY = Math.min(minY, group.box.y);
+			maxX = Math.max(maxX, group.box.x + group.box.w);
+			maxY = Math.max(maxY, group.box.y + group.box.h);
+		}
 		return { x: minX - pad, y: minY - pad, width: maxX - minX + pad * 2, height: maxY - minY + pad * 2 };
-	}, [heights, level.nodes, posOf]);
+	}, [finalLaneBands, heights, inlineSubGroups, level.nodes, mainNodeWidth, posOf]);
 
 	/* 空状态：还没有画布 */
 	if (doc === null || nodes.length === 0) {
@@ -2159,10 +3452,15 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				<div className="canvas-empty-card">
 					<div className="canvas-empty-title">{t("画布还空着", "The canvas is empty")}</div>
 					<div className="canvas-empty-body">
-						{t(
-							"在左边对话里说一句你要做什么，比如「我要做一个签到活动，帮我把要做的事画出来」，agent 会把它拆成一张图放到这里。",
-							"Tell the agent what you want to build (e.g. “I'm shipping a check-in campaign — map out what needs to happen”), and it will lay the work out here.",
-						)}
+						{hasCanvasTool
+							? t(
+									"在左边对话里说一句你要做什么，比如「我要做一个签到活动，帮我把要做的事画出来」，agent 会把它拆成一张图放到这里。",
+									"Tell the agent what you want to build (e.g. “I'm shipping a check-in campaign — map out what needs to happen”), and it will lay the work out here.",
+								)
+							: t(
+									"当前引擎没有内置 canvas 绘图工具；可切到 Pi / Antigravity / Claude Code / Opencode 等支持画布的引擎让它直接画出来，画好后任意引擎都能双击步骤执行。",
+									"The current engine does not include the built-in canvas planning tool. Switch to Pi, Antigravity, Claude Code, or Opencode to generate a plan, then run its steps with any engine.",
+								)}
 					</div>
 				</div>
 			</div>
@@ -2170,7 +3468,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 	}
 
 	return (
-		<div className="canvas-view" ref={rootRef}>
+		<div className={`canvas-view style-${style}`} ref={rootRef}>
 			<div
 				className="canvas-viewport"
 				ref={viewportRef}
@@ -2192,18 +3490,113 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 				}}
 			>
 				<div className="canvas-world" ref={worldRef}>
-					{/* 泳道底色带：在节点和连线下面，标出"这一摊事" */}
-					{laneBands.map((band) => (
+					{/* 视图分区带：看板四列、时间线阶段轴、核对清单纸、并行泳道 */}
+					{finalLaneBands.map((band) => (
 						<div
-							className="canvas-lane"
-							key={`${band.label}-${band.y}`}
+							className={`canvas-lane is-${band.variant}${band.tone ? ` tone-${band.tone}` : ""}`}
+							key={band.key}
 							style={{ left: band.x, top: band.y, width: band.w, height: band.h }}
 						>
-							<span className="canvas-lane-label">{band.label}</span>
+							{band.variant === "kanban" ? (
+								<div className="canvas-kanban-head">
+									<span className={`canvas-kanban-dot is-${band.tone ?? "todo"}`} />
+									<span className="canvas-kanban-title">{band.label}</span>
+									<span className="canvas-kanban-count">{band.count ?? 0}</span>
+								</div>
+							) : band.variant === "timeline" ? (
+								<div className="canvas-timeline-head">
+									<span className="canvas-timeline-step">{String(band.stepNum ?? 1).padStart(2, "0")}</span>
+									<span className="canvas-timeline-title">{band.label}</span>
+									{band.total !== undefined ? (
+										<span className="canvas-timeline-count">
+											{band.count ?? 0}/{band.total}
+										</span>
+									) : null}
+								</div>
+							) : band.variant === "checklist" ? (
+								<div className="canvas-checklist-head">
+									<span className="canvas-checklist-title">{band.label}</span>
+									{band.total !== undefined && band.total > 0 ? (
+										<>
+											<span className="canvas-checklist-bar" aria-hidden="true">
+												<span style={{ width: `${Math.round(((band.count ?? 0) / band.total) * 100)}%` }} />
+											</span>
+											<span className="canvas-checklist-count">
+												{band.count ?? 0}/{band.total}
+											</span>
+										</>
+									) : null}
+								</div>
+							) : (
+								<span className="canvas-lane-label">{band.label}</span>
+							)}
 						</div>
 					))}
-					{/* 连线画在世界坐标系里，跟着一起缩放。
-					 * 没有任何线时也要留这一层：正在手画的那条临时线得有个地方画。 */}
+					{/* 就地展开的子步骤分组底框：按住标题栏或空白处可整组自由拖动，带「归位 / 单开 / 收起」 */}
+					{inlineSubGroups.map((group) => {
+						const isDraggingGroup = liveSubDrag?.kind === "group" && liveSubDrag.targetKey === group.host.id;
+						return (
+							<div
+								key={`sub-group-${group.host.id}`}
+								className={`canvas-sub-group${group.allDone ? " is-complete" : ""}${isDraggingGroup ? " is-dragging" : ""}`}
+								style={{
+									left: group.box.x,
+									top: group.box.y,
+									width: group.box.w,
+									height: group.box.h,
+								}}
+								title={t("按住可拖动整组子步骤到任意位置", "Drag to move this sub-steps group anywhere")}
+								onPointerDown={(event) => beginSubDrag(event, "group", group.host.id)}
+								onPointerMove={moveSubDrag}
+								onPointerUp={endSubDrag}
+								onPointerCancel={endSubDrag}
+							>
+								<div className="canvas-sub-group-head">
+									<span className="canvas-sub-group-grip" aria-hidden="true">
+										⋮⋮
+									</span>
+									<span className="canvas-sub-group-badge">{t("子步", "SUB")}</span>
+									<span className="canvas-sub-group-title" title={group.host.title}>
+										{group.host.title}
+									</span>
+									<span className={`canvas-sub-group-count${group.allDone ? " is-complete" : ""}`}>
+										{group.allDone ? "✓ " : ""}
+										{group.done}/{group.total}
+									</span>
+									{group.hasCustomOffset ? (
+										<button
+											type="button"
+											className="canvas-sub-group-btn"
+											title={t("还原到默认展开位置", "Reset position")}
+											onPointerDown={(event) => event.stopPropagation()}
+											onClick={() => resetSubGroupOffset(group.host.id)}
+										>
+											{t("归位", "Reset")}
+										</button>
+									) : null}
+									<button
+										type="button"
+										className="canvas-sub-group-btn"
+										title={t("单独打开子图", "Open standalone sub-plan")}
+										onPointerDown={(event) => event.stopPropagation()}
+										onClick={() => setPath([group.host.id])}
+									>
+										{t("单开", "Focus")}
+									</button>
+									<button
+										type="button"
+										className="canvas-sub-group-btn is-collapse"
+										title={t("收起这组子步骤", "Collapse sub-steps")}
+										onPointerDown={(event) => event.stopPropagation()}
+										onClick={() => toggleSubExpand(group.host.id)}
+									>
+										{t("收起", "Hide")}
+									</button>
+								</div>
+							</div>
+						);
+					})}
+					{/* 主图连线层（z-index: 1）：放在子步骤底框（z-index: 2）下方，连往别处的背景线会被展开的子步骤自然盖住 */}
 					{edges.length > 0 || linking !== null ? (
 						<svg
 							className="canvas-edges"
@@ -2228,26 +3621,35 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 											id={`canvas-arrow-${tone}`}
 											className={`canvas-arrow is-${tone}`}
 											viewBox="0 0 8 8"
-											refX="6.4"
+											refX="6.6"
 											refY="4"
-											markerWidth="6.4"
-											markerHeight="6.4"
+											markerWidth="6"
+											markerHeight="6"
 											orient="auto"
 										>
-											<path d="M 1.6 1.4 L 6.4 4 L 1.6 6.6" />
+											<path d="M 2 1.6 L 6.6 4 L 2 6.4" />
 										</marker>
 									))}
 								</defs>
-								{edges.map((edge) => (
-									<path
-										key={edge.key}
-										className={`is-${edge.tone}${
-											chosenEdge?.from === edge.from && chosenEdge?.to === edge.to ? " is-chosen" : ""
-										}`}
-										d={edge.d}
-										markerEnd={`url(#canvas-arrow-${edge.tone})`}
-									/>
-								))}
+								{edges.map((edge) => {
+									const isChosen = chosenEdge?.from === edge.from && chosenEdge?.to === edge.to;
+									const isHover = hoverEdge === edge.key;
+									const hasFocus = focusNodeId !== null || chosenEdge !== null || hoverEdge !== null;
+									const isRelated =
+										isChosen ||
+										isHover ||
+										(focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId));
+									const isDim = hasFocus && !isRelated;
+									const markerTone = isChosen || (edge.tone === "idle" && isRelated) ? "active" : edge.tone;
+									return (
+										<path
+											key={edge.key}
+											className={`is-${edge.tone}${isChosen ? " is-chosen" : ""}${isRelated ? " is-related" : ""}${isDim ? " is-dim" : ""}`}
+											d={edge.d}
+											markerEnd={`url(#canvas-arrow-${markerTone})`}
+										/>
+									);
+								})}
 								{/*
 								 * 线上的可点热区：透明、加宽到 14px。
 								 * 只为了让鼠标「碰到线」：预览里的线只有 1.4px，直接去悬停它是在碰运气。
@@ -2274,10 +3676,6 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 										}}
 									/>
 								))}
-								{/* 汇合点：有入线的卡片左边缘一个小圆点 */}
-								{edgeJoints.map((joint) => (
-									<circle key={`joint-${joint.id}`} className="canvas-edge-joint" cx={joint.x} cy={joint.y} r={2.6} />
-								))}
 								{/* 正在手画的那一条：虚线跟着指针跑，松开就连上 */}
 								{linking !== null
 									? (() => {
@@ -2286,17 +3684,94 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 											const origin = posOf(source);
 											const height = nodeElsRef.current.get(source.id)?.offsetHeight ?? heights[source.id] ?? 84;
 											// 从哪颗圆点拖出来的，临时线就从那条边出发
-											const sx = linking.fromSide === "right" ? origin.x + NODE_WIDTH : origin.x;
+											const sx = linking.fromSide === "right" ? origin.x + mainNodeWidth : origin.x;
 											const sy = origin.y + height / 2;
 											const bend = Math.max(48, Math.abs(linking.x - sx) * 0.45);
+											const exitSign = linking.fromSide === "right" ? 1 : -1;
+											const entrySign = linking.x >= sx ? -1 : 1;
 											return (
 												<path
 													className="canvas-edge-temp"
-													d={`M ${sx} ${sy} C ${sx + bend} ${sy}, ${linking.x - bend} ${linking.y}, ${linking.x} ${linking.y}`}
+													d={`M ${sx} ${sy} C ${sx + bend * exitSign} ${sy}, ${linking.x + bend * entrySign} ${linking.y}, ${linking.x} ${linking.y}`}
 												/>
 											);
 										})()
 									: null}
+							</g>
+						</svg>
+					) : null}
+					{/* 子步骤专属连线层（z-index: 3）：靛紫虚线引出线（○╌╌●）+ 子步骤内部细短虚线，与主流程实线鲜明区分 */}
+					{allSubTethers.length > 0 || allBranchEdges.length > 0 ? (
+						<svg
+							className="canvas-edges is-sub-edges"
+							style={{
+								left: edgeFrame.x,
+								top: edgeFrame.y,
+								width: edgeFrame.width,
+								height: edgeFrame.height,
+							}}
+						>
+							<g transform={`translate(${-edgeFrame.x} ${-edgeFrame.y})`}>
+								<defs>
+									{(["idle", "active", "done", "blocked"] as const).map((tone) => (
+										<marker
+											key={tone}
+											id={`canvas-sub-arrow-${tone}`}
+											className={`canvas-sub-arrow is-${tone}`}
+											viewBox="0 0 8 8"
+											refX="6.4"
+											refY="4"
+											markerWidth="5.4"
+											markerHeight="5.4"
+											orient="auto"
+										>
+											<path d="M 2.2 1.8 L 6.4 4 L 2.2 6.2" />
+										</marker>
+									))}
+								</defs>
+								{allSubTethers.map((tether) => {
+									const hasFocus = focusNodeId !== null || chosenEdge !== null || hoverEdge !== null;
+									const isRelated =
+										focusNodeId !== null &&
+										(focusNodeId === tether.hostId || focusNodeId.startsWith(`${tether.hostId}::`));
+									const isDim = hasFocus && !isRelated;
+									return (
+										<g
+											key={tether.key}
+											className={`canvas-sub-tether-wrap${isRelated ? " is-related" : ""}${isDim ? " is-dim" : ""}`}
+										>
+											<path className={`canvas-sub-tether is-${tether.tone}`} d={tether.d} />
+											<circle
+												className={`canvas-sub-tether-ring is-${tether.tone}`}
+												cx={tether.start.x}
+												cy={tether.start.y}
+												r={3.2}
+											/>
+											<circle
+												className={`canvas-sub-tether-dot is-${tether.tone}`}
+												cx={tether.end.x}
+												cy={tether.end.y}
+												r={2.8}
+											/>
+										</g>
+									);
+								})}
+								{allBranchEdges.map((edge) => {
+									const hasFocus = focusNodeId !== null || chosenEdge !== null || hoverEdge !== null;
+									const isRelated =
+										focusNodeId !== null &&
+										(edge.fromKey === focusNodeId || edge.toKey === focusNodeId || edge.hostId === focusNodeId);
+									const isDim = hasFocus && !isRelated;
+									const markerTone = edge.tone === "idle" && isRelated ? "active" : edge.tone;
+									return (
+										<path
+											key={edge.key}
+											className={`canvas-sub-branch is-${edge.tone}${isRelated ? " is-related" : ""}${isDim ? " is-dim" : ""}`}
+											d={edge.d}
+											markerEnd={`url(#canvas-sub-arrow-${markerTone})`}
+										/>
+									);
+								})}
 							</g>
 						</svg>
 					) : null}
@@ -2309,7 +3784,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						const liveText = isLive ? describeRun(run, t) : null;
 						return (
 							<div
-								className={`canvas-node is-${state.tone} kind-${kindOf(node)}${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}${linking?.from === node.id ? " is-link-source" : ""}${linking?.target === node.id ? " is-link-target" : ""}`}
+								className={`canvas-node is-${state.tone} kind-${kindOf(node)}${rootNodeIds.has(node.id) ? " is-mind-root" : ""}${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}${justDone.has(node.id) ? " is-just-done" : ""}${linking?.from === node.id ? " is-link-source" : ""}${linking?.target === node.id ? " is-link-target" : ""}`}
 								key={node.id}
 								data-node-id={node.id}
 								ref={(element) => {
@@ -2324,6 +3799,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 									setMenu(openMenuAt(event, node.id));
 								}}
 								onPointerEnter={() => {
+									setHoveredNodeId(node.id);
 									// 只在小尺度（已切缩略）时弹预览：放大到看得清的时候弹反而是干扰
 									if (viewRef.current.k >= FAR_K) {
 										setHover(null);
@@ -2333,22 +3809,35 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 									const height = nodeElsRef.current.get(node.id)?.offsetHeight ?? 84;
 									setHover({
 										id: node.id,
+										parentId,
 										x: pos.x * view.k + view.x,
 										y: pos.y * view.k + view.y,
-										w: NODE_WIDTH * view.k,
+										w: mainNodeWidth * view.k,
 										h: height * view.k,
 									});
 								}}
-								onPointerLeave={scheduleDropHover}
-								onDoubleClick={() => {
-									// 有子计划 → 钻进去看（只读，不用确认）；没有 → 问一句再开跑
-									if (node.sub !== undefined) setPath([node.id]);
-									else setConfirmStart(node.id);
+								onPointerLeave={() => {
+									setHoveredNodeId((current) => (current === node.id ? null : current));
+									scheduleDropHover();
 								}}
-								title={t(
-									"双击让 agent 开始做这一步（会先确认）",
-									"Double-click to have the agent start this step (asks first)",
-								)}
+								onDoubleClick={() => {
+									// 主图节点有子计划 → 像思维导图一样就地展开/收起；否则问一句再开跑
+									if (parentId === null && node.sub !== undefined && node.sub.nodes.length > 0) {
+										toggleSubExpand(node.id);
+									} else if (node.sub !== undefined && node.sub.nodes.length > 0) {
+										setPath([node.id]);
+									} else {
+										setConfirmStart({ id: node.id, parentId });
+									}
+								}}
+								title={
+									parentId === null && node.sub !== undefined && node.sub.nodes.length > 0
+										? t("双击在当前画布展开/收起子步骤", "Double-click to expand or collapse sub-steps inline")
+										: t(
+												"双击让 agent 开始做这一步（会先确认）",
+												"Double-click to have the agent start this step (asks first)",
+											)
+								}
 							>
 								{/* 缩略时的顺序号：标题也一起留在卡上（见 canvas.css 的 is-far 那一段），编号负责对顺序 */}
 								<span className="canvas-node-index">{index + 1}</span>
@@ -2357,7 +3846,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 								 * 只有右边一颗时，想把线从卡片左边引出来只能靠自动判断，做不到
 								 * （用户 2026-11-27：「2 个卡片相联时，可以指定连的是左边还是右边」）。
 								 */}
-								{canDrag ? (
+								{canDrag && style !== "kanban" && style !== "checklist" ? (
 									<>
 										<span
 											className="canvas-node-port is-left"
@@ -2385,7 +3874,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 										/>
 									</>
 								) : null}
-								{editing !== null && editing.id === node.id ? (
+								{editing !== null && editing.id === node.id && editing.parentId === parentId ? (
 									/* 重命名：标题一行输入 + 说明多行输入，Enter 保存 / Esc 取消 */
 									<div className="canvas-node-edit">
 										<input
@@ -2427,16 +3916,97 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 								) : (
 									<>
 										<div className="canvas-node-head">
-											<span className={`canvas-dot is-${state.tone}`} />
-											<span
-												className={`canvas-node-kind kind-${kindOf(node)}`}
-												title={t(KIND_META[kindOf(node)].zh, KIND_META[kindOf(node)].en)}
-											>
-												{KIND_META[kindOf(node)].icon}
-											</span>
+											{style === "checklist" ? (
+												<button
+													type="button"
+													className={`canvas-check-box is-${state.tone}`}
+													title={
+														node.status === "done" ? t("标回待办", "Mark as to do") : t("打勾完成", "Mark as done")
+													}
+													aria-label={t("切换完成状态", "Toggle done")}
+													onPointerDown={(event) => event.stopPropagation()}
+													onDoubleClick={(event) => event.stopPropagation()}
+													onClick={() => setNodeStatus(node, node.status === "done" ? "todo" : "done")}
+												>
+													{node.status === "done" ? "✓" : node.status === "blocked" ? "!" : ""}
+												</button>
+											) : null}
+											{/* 普通待办（task）连类型图标也不渲染，图标只给「非默认类型」当提醒。 */}
+											{KIND_META[kindOf(node)].icon === "" ? null : (
+												<span
+													className={`canvas-node-kind kind-${kindOf(node)}`}
+													title={t(KIND_META[kindOf(node)].zh, KIND_META[kindOf(node)].en)}
+												>
+													{KIND_META[kindOf(node)].icon}
+												</span>
+											)}
 											<span className="canvas-node-title">{node.title}</span>
 										</div>
-										{node.detail ? <div className="canvas-node-detail">{node.detail}</div> : null}
+										{node.detail ? <div className="canvas-node-detail">{renderDetailLines(node.detail)}</div> : null}
+										{/* 清单 / 看板视图下：点开子步直接在卡片内展开缩进子任务列表，不往外弹框撑裂行距 */}
+										{embedSubsInCard &&
+										parentId === null &&
+										expandedSubs.has(node.id) &&
+										node.sub !== undefined &&
+										node.sub.nodes.length > 0 ? (
+											<div className="canvas-embed-subs">
+												{node.sub.nodes.map((subNode) => {
+													const subState = statusOf(subNode);
+													const subKey = subNodeKey(node.id, subNode.id);
+													const subLive =
+														runningParentId === node.id &&
+														rawRunningNodeId === subNode.id &&
+														run !== undefined &&
+														run.status !== "idle";
+													return (
+														<div
+															key={subKey}
+															className={`canvas-embed-sub is-${subState.tone}${subLive ? " is-live" : ""}${justDone.has(subKey) ? " is-just-done" : ""}`}
+															onPointerDown={(event) => event.stopPropagation()}
+															onDoubleClick={(event) => {
+																event.stopPropagation();
+																setConfirmStart({ id: subNode.id, parentId: node.id });
+															}}
+															onContextMenu={(event) => {
+																event.preventDefault();
+																event.stopPropagation();
+																setMenu(openMenuAt(event, subNode.id, node.id));
+															}}
+															title={t(
+																"点击左侧打勾 · 双击开始做 · 右键更多操作",
+																"Click box to toggle · double-click to start · right-click for menu",
+															)}
+														>
+															<button
+																type="button"
+																className={`canvas-check-box is-mini is-${subState.tone}`}
+																onPointerDown={(event) => event.stopPropagation()}
+																onDoubleClick={(event) => event.stopPropagation()}
+																onClick={() =>
+																	setNodeStatus(subNode, subNode.status === "done" ? "todo" : "done", node.id)
+																}
+																aria-label={t("切换子步骤完成状态", "Toggle sub-step done")}
+															>
+																{subNode.status === "done" ? "✓" : subNode.status === "blocked" ? "!" : ""}
+															</button>
+															<div className="canvas-embed-sub-body">
+																<div className="canvas-embed-sub-title">
+																	{KIND_META[kindOf(subNode)].icon ? (
+																		<span className={`canvas-node-kind is-mini kind-${kindOf(subNode)}`}>
+																			{KIND_META[kindOf(subNode)].icon}
+																		</span>
+																	) : null}
+																	<span>{subNode.title}</span>
+																</div>
+																{subNode.detail ? (
+																	<div className="canvas-embed-sub-detail">{renderDetailLines(subNode.detail)}</div>
+																) : null}
+															</div>
+														</div>
+													);
+												})}
+											</div>
+										) : null}
 									</>
 								)}
 								{isLive && liveText !== null ? (
@@ -2446,19 +4016,66 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 									</div>
 								) : null}
 								<div className={`canvas-node-state is-${state.tone}`}>
-									{t(state.zh, state.en)}
-									{node.sub !== undefined && node.sub.nodes.length > 0 ? (
-										<button
-											type="button"
-											className="canvas-node-sub"
-											title={t("看这一步的子计划", "Open its sub-plan")}
-											onPointerDown={(event) => event.stopPropagation()}
-											onClick={() => setPath([node.id])}
-										>
-											· {node.sub.nodes.filter((each) => each.status === "done").length}/{node.sub.nodes.length}{" "}
-											{t("子步", "sub")}
-										</button>
-									) : null}
+									<span className={`canvas-state-pill is-${state.tone}`}>
+										{state.tone === "done" ? (
+											<span className="canvas-state-check" aria-hidden="true">
+												✓
+											</span>
+										) : (
+											<span className={`canvas-state-dot is-${state.tone}`} aria-hidden="true" />
+										)}
+										<span>{t(state.zh, state.en)}</span>
+									</span>
+									{node.sub !== undefined && node.sub.nodes.length > 0
+										? (() => {
+												const subTotal = node.sub.nodes.length;
+												const subDone = node.sub.nodes.filter((each) => each.status === "done").length;
+												const subBlocked = node.sub.nodes.filter((each) => each.status === "blocked").length;
+												const subAllDone = subDone === subTotal;
+												const subPct = Math.round((subDone / subTotal) * 100);
+												const isExpanded = parentId === null && expandedSubs.has(node.id);
+												const subTone = subAllDone
+													? " is-complete"
+													: subBlocked > 0
+														? " is-blocked"
+														: subDone > 0
+															? " is-active"
+															: "";
+												return (
+													<button
+														type="button"
+														className={`canvas-node-sub${subTone}${isExpanded ? " is-expanded" : ""}${justSubTick.has(node.id) ? " is-tick" : ""}`}
+														aria-expanded={parentId === null ? isExpanded : undefined}
+														title={
+															parentId === null
+																? isExpanded
+																	? t("点击收起子步骤", "Click to collapse sub-steps")
+																	: subAllDone
+																		? t("子步骤已全部完成，点击就地展开查看", "All sub-steps done — click to expand")
+																		: t("点击在当前画布展开子步骤", "Click to expand sub-steps inline")
+																: t("看这一步的子计划", "Open its sub-plan")
+														}
+														onPointerDown={(event) => event.stopPropagation()}
+														onDoubleClick={(event) => event.stopPropagation()}
+														onClick={() => {
+															if (parentId === null) toggleSubExpand(node.id);
+															else setPath([node.id]);
+														}}
+													>
+														<span className="canvas-node-sub-chevron" aria-hidden="true">
+															{isExpanded ? "▾" : "▸"}
+														</span>
+														<span className="canvas-node-sub-bar" aria-hidden="true">
+															<span style={{ width: `${subPct}%` }} />
+														</span>
+														<span>
+															{subAllDone ? "✓ " : ""}
+															{subDone}/{subTotal} {t("子步", "sub")}
+														</span>
+													</button>
+												);
+											})()
+										: null}
 									{node.artifacts !== undefined && node.artifacts.length > 0 ? (
 										<button
 											type="button"
@@ -2469,18 +4086,179 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 												const view = viewRef.current;
 												setArtifactsOf({
 													id: node.id,
+													parentId,
 													x: pos.x * view.k + view.x,
 													y: (pos.y + 40) * view.k + view.y,
 												});
 											}}
 										>
-											· {node.artifacts.length} {t("项产出", "artifacts")}
+											{node.artifacts.length} {t("项产出", "artifacts")}
 										</button>
 									) : null}
 								</div>
 							</div>
 						);
 					})}
+					{/* 就地展开的思维导图子任务卡片：支持右键全部操作、双击开工、实时运行态与完成动效 */}
+					{inlineSubGroups.flatMap((group) =>
+						group.items.map((item) => {
+							const subNode = item.node;
+							const state = statusOf(subNode);
+							const isLive =
+								runningParentId === item.hostId &&
+								rawRunningNodeId === subNode.id &&
+								run !== undefined &&
+								run.status !== "idle";
+							const liveText = isLive ? describeRun(run, t) : null;
+							const isEditingThis = editing !== null && editing.id === subNode.id && editing.parentId === item.hostId;
+							const isDraggingItem = liveSubDrag?.kind === "item" && liveSubDrag.targetKey === item.key;
+							return (
+								<div
+									key={item.key}
+									data-sub-node-key={item.key}
+									className={`canvas-node is-sub-node is-${state.tone} kind-${kindOf(subNode)}${isLive ? " is-live" : ""}${isDraggingItem ? " is-dragging" : ""}${justDone.has(item.key) ? " is-just-done" : ""}`}
+									ref={(element) => {
+										if (element) nodeElsRef.current.set(item.key, element);
+										else nodeElsRef.current.delete(item.key);
+									}}
+									style={{ left: item.pos.x, top: item.pos.y }}
+									onPointerDown={(event) => beginSubDrag(event, "item", item.key)}
+									onPointerMove={moveSubDrag}
+									onPointerUp={endSubDrag}
+									onPointerCancel={endSubDrag}
+									onContextMenu={(event) => {
+										event.preventDefault();
+										event.stopPropagation();
+										setMenu(openMenuAt(event, subNode.id, item.hostId));
+									}}
+									onPointerEnter={() => {
+										setHoveredNodeId(item.key);
+										if (viewRef.current.k >= FAR_K) {
+											setHover(null);
+											return;
+										}
+										const view = viewRef.current;
+										const height = nodeElsRef.current.get(item.key)?.offsetHeight ?? item.height;
+										setHover({
+											id: subNode.id,
+											parentId: item.hostId,
+											x: item.pos.x * view.k + view.x,
+											y: item.pos.y * view.k + view.y,
+											w: SUB_NODE_WIDTH * view.k,
+											h: height * view.k,
+										});
+									}}
+									onPointerLeave={() => {
+										setHoveredNodeId((current) => (current === item.key ? null : current));
+										scheduleDropHover();
+									}}
+									onDoubleClick={(event) => {
+										event.stopPropagation();
+										setConfirmStart({ id: subNode.id, parentId: item.hostId });
+									}}
+									title={t(
+										"双击让 agent 开始做这个子步骤（会先确认）",
+										"Double-click to have the agent start this sub-step (asks first)",
+									)}
+								>
+									<span className="canvas-node-index">{item.index + 1}</span>
+									{isEditingThis ? (
+										<div className="canvas-node-edit">
+											<input
+												className="canvas-node-edit-title"
+												value={editing.title}
+												autoFocus
+												onChange={(event) => setEditing({ ...editing, title: event.target.value })}
+												onKeyDown={(event) => {
+													if (event.key === "Enter") {
+														event.preventDefault();
+														commitEditing();
+													}
+													if (event.key === "Escape") setEditing(null);
+												}}
+											/>
+											<textarea
+												className="canvas-node-edit-detail"
+												value={editing.detail}
+												rows={2}
+												placeholder={t("说明（可留空）", "Detail (optional)")}
+												onChange={(event) => setEditing({ ...editing, detail: event.target.value })}
+												onKeyDown={(event) => {
+													if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+														event.preventDefault();
+														commitEditing();
+													}
+													if (event.key === "Escape") setEditing(null);
+												}}
+											/>
+											<div className="canvas-node-edit-actions">
+												<button type="button" onClick={commitEditing}>
+													{t("保存", "Save")}
+												</button>
+												<button type="button" onClick={() => setEditing(null)}>
+													{t("取消", "Cancel")}
+												</button>
+											</div>
+										</div>
+									) : (
+										<>
+											<div className="canvas-node-head">
+												{KIND_META[kindOf(subNode)].icon === "" ? null : (
+													<span
+														className={`canvas-node-kind kind-${kindOf(subNode)}`}
+														title={t(KIND_META[kindOf(subNode)].zh, KIND_META[kindOf(subNode)].en)}
+													>
+														{KIND_META[kindOf(subNode)].icon}
+													</span>
+												)}
+												<span className="canvas-node-title">{subNode.title}</span>
+											</div>
+											{subNode.detail ? (
+												<div className="canvas-node-detail">{renderDetailLines(subNode.detail)}</div>
+											) : null}
+										</>
+									)}
+									{isLive && liveText !== null ? (
+										<div className="canvas-node-live">
+											<span className="canvas-live-dot" />
+											<span className="canvas-live-text">{liveText}</span>
+										</div>
+									) : null}
+									<div className={`canvas-node-state is-${state.tone}`}>
+										<span className={`canvas-state-pill is-${state.tone}`}>
+											{state.tone === "done" ? (
+												<span className="canvas-state-check" aria-hidden="true">
+													✓
+												</span>
+											) : (
+												<span className={`canvas-state-dot is-${state.tone}`} aria-hidden="true" />
+											)}
+											<span>{t(state.zh, state.en)}</span>
+										</span>
+										{subNode.artifacts !== undefined && subNode.artifacts.length > 0 ? (
+											<button
+												type="button"
+												className="canvas-node-artifacts"
+												title={t("看这一步的产出", "See artifacts")}
+												onPointerDown={(event) => event.stopPropagation()}
+												onClick={() => {
+													const view = viewRef.current;
+													setArtifactsOf({
+														id: subNode.id,
+														parentId: item.hostId,
+														x: item.pos.x * view.k + view.x,
+														y: (item.pos.y + 40) * view.k + view.y,
+													});
+												}}
+											>
+												{subNode.artifacts.length} {t("项产出", "artifacts")}
+											</button>
+										) : null}
+									</div>
+								</div>
+							);
+						}),
+					)}
 					{/*
 					 * 线的 ✕：鼠标停在某条线上（悬停热区，带 260ms 宽限）才出现。
 					 * 为什么不放在 svg 里：svg 只有 1×1px 且 pointer-events:none（卡片才能被点中），
@@ -2552,23 +4330,129 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						<span className={`canvas-dot is-${statusOf(hoverNode).tone}`} />
 						<span className="canvas-preview-title">{hoverNode.title}</span>
 					</div>
-					{hoverNode.detail ? <div className="canvas-preview-detail">{hoverNode.detail}</div> : null}
+					{hoverNode.detail ? <div className="canvas-preview-detail">{renderDetailLines(hoverNode.detail)}</div> : null}
 					{renderArtifacts(hoverNode)}
 
 					<div className="canvas-preview-foot">
 						<span className={`canvas-node-state is-${statusOf(hoverNode).tone}`}>
 							{t(statusOf(hoverNode).zh, statusOf(hoverNode).en)}
 						</span>
-						<button type="button" className="canvas-preview-zoom" onClick={() => zoomToNode(hoverNode)}>
+						<button type="button" className="canvas-preview-zoom" onClick={() => zoomToNode(hoverNode, hover.parentId)}>
 							{t("放大看", "Zoom in")}
 						</button>
 					</div>
 				</div>
 			) : null}
+			{/* 子计划全部完成时的收官提示条：明确给出「子级已全部完成，父步同步完成」的正反馈与一键回主图 */}
+			{parentId !== null && chain === null && levelProgress.allDone && subBannerDismissedFor !== openKey ? (
+				<div className="canvas-sub-done-banner" role="status">
+					<span className="canvas-sub-done-check" aria-hidden="true">
+						✓
+					</span>
+					<span className="canvas-sub-done-text">
+						{t(
+							`「${level.host?.title ?? parentId}」的 ${levelProgress.total} 个子步已全部完成`,
+							`All ${levelProgress.total} sub-steps in “${level.host?.title ?? parentId}” are done`,
+						)}
+					</span>
+					<button type="button" className="canvas-sub-done-back" onClick={() => setPath([])}>
+						{t("返回主图", "Back to main")}
+					</button>
+					<button
+						type="button"
+						className="canvas-sub-done-close"
+						aria-label={t("关闭提示", "Dismiss")}
+						onClick={() => setSubBannerDismissedFor(openKey)}
+					>
+						✕
+					</button>
+				</div>
+			) : null}
+			{/* 依次做：跑起来了就在画布顶上挂一条进度带，卡住时变成「等你确认」 */}
+			{chain !== null
+				? (() => {
+						const currentId = chain.order[chain.cursor];
+						const chainScope = resolveScope(chain.parentId);
+						const current = chainScope.nodes.find((each) => each.id === currentId) ?? null;
+						const total = chain.order.length;
+						const held = chain.hold !== null;
+						/**
+						 * 还没轮到写「正在做」的时候：这一步还是 todo，而且这条会话正被上一个回合占着。
+						 * 那一刻链什么都没干，界面要是写「正在依次做」就是骗人（用户 2026-12-02 看到的正是这个）。
+						 */
+						const waiting =
+							chain.hold === null &&
+							runBusy &&
+							current !== null &&
+							current.status !== "doing" &&
+							current.status !== "done";
+						return (
+							<div
+								className={`canvas-chain${held ? " is-held" : ""}`}
+								role="status"
+								title={t("按住可以拖到别的地方", "Drag me somewhere else")}
+								style={chainPos === null ? undefined : { left: chainPos.x, top: chainPos.y, transform: "none" }}
+								onPointerDown={beginChainDrag}
+								onPointerMove={moveChainDrag}
+								onPointerUp={endChainDrag}
+								onPointerCancel={endChainDrag}
+							>
+								<div className="canvas-chain-main">
+									<span className="canvas-chain-dot" />
+									<span className="canvas-chain-text">
+										{chain.hold === "blocked"
+											? t(`第 ${chain.cursor + 1}/${total} 步卡住了：`, `Step ${chain.cursor + 1}/${total} got stuck: `)
+											: chain.hold === "start-failed"
+												? t(
+														`第 ${chain.cursor + 1}/${total} 步没能开跑：`,
+														`Step ${chain.cursor + 1}/${total} could not start: `,
+													)
+												: waiting
+													? t(
+															`等当前回合收尾就开第 ${chain.cursor + 1}/${total} 步：`,
+															`Next up (${chain.cursor + 1}/${total}) once this turn ends: `,
+														)
+													: t(
+															`正在依次做 ${chain.cursor + 1}/${total}：`,
+															`Working through ${chain.cursor + 1}/${total}: `,
+														)}
+										<b>{current?.title ?? t("（这一步不在了）", "(step is gone)")}</b>
+									</span>
+								</div>
+								<div className="canvas-chain-bar" aria-hidden="true">
+									<span style={{ width: `${Math.round((chain.cursor / Math.max(1, total)) * 100)}%` }} />
+								</div>
+								<div className="canvas-chain-actions">
+									{held ? (
+										<>
+											<button type="button" className="is-primary" onClick={retryChain}>
+												{t("重试这一步", "Retry this step")}
+											</button>
+											{/* 卡住不等于没做成：agent 可能就差点尾巴。人看一眼判「其实完了」就手工放行 */}
+											<button
+												type="button"
+												title={t("标成已完成，然后接着做下一步", "Mark it done and move on")}
+												onClick={forceDoneChain}
+											>
+												{t("改成已完成", "Mark done")}
+											</button>
+											<button type="button" onClick={skipChain}>
+												{t("跳过，做下一步", "Skip to next")}
+											</button>
+										</>
+									) : null}
+									<button type="button" onClick={stopChain}>
+										{t(held ? "结束这一串" : "停下", held ? "End the run" : "Stop")}
+									</button>
+								</div>
+							</div>
+						);
+					})()
+				: null}
 			{/* 「N 项产出」弹层 */}
 			{artifactsOf !== null
 				? (() => {
-						const node = nodes.find((each) => each.id === artifactsOf.id);
+						const node = resolveScope(artifactsOf.parentId).nodes.find((each) => each.id === artifactsOf.id);
 						if (node === undefined) return null;
 						return (
 							<>
@@ -2689,6 +4573,51 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					</div>
 				</>
 			) : null}
+			{/* 依次做的开工确认：会连着发好几个回合（花 token、会真的改代码），所以得先说清楚 */}
+			{confirmChain !== null
+				? (() => {
+						const chainScope = resolveScope(confirmChain.parentId);
+						const start = chainScope.nodes.find((each) => each.id === confirmChain.id);
+						if (start === undefined) return null;
+						const order = downstreamOrder(chainScope.nodes, chainScope.edges, start.id).filter((id) => {
+							const each = chainScope.nodes.find((item) => item.id === id);
+							return each !== undefined && each.status !== "done";
+						});
+						return (
+							<>
+								<div className="canvas-menu-backdrop" onPointerDown={() => setConfirmChain(null)} />
+								<div
+									className="canvas-confirm"
+									role="dialog"
+									aria-modal="true"
+									aria-label={t("依次做这些步骤", "Work through these steps")}
+								>
+									<div className="canvas-confirm-title">
+										{t(`依次做 ${order.length} 步？`, `Work through ${order.length} steps?`)}
+									</div>
+									<div className="canvas-confirm-node">{start.title}</div>
+									<div className="canvas-confirm-body">
+										{t(
+											"从这一步开始，做完一步才会开下一步（每步都是agent 真的在干活，不是直接标完成）。哪一步没做成就会停下来等你确认。",
+											"Starts here and moves on only after each step is really done by the agent — nothing is marked done upfront. If a step fails, it stops and waits for you.",
+										)}
+									</div>
+									<div className="canvas-confirm-actions">
+										<button type="button" className="is-primary" onClick={startChain} autoFocus>
+											{t("开始依次做", "Start")}
+										</button>
+										<button type="button" onClick={() => setConfirmChain(null)}>
+											{t("取消", "Cancel")}
+										</button>
+									</div>
+									<div className="canvas-confirm-hint">
+										{t("Enter 开始 · Esc 取消", "Enter to start · Esc to cancel")}
+									</div>
+								</div>
+							</>
+						);
+					})()
+				: null}
 			{/* 右键菜单：点空白和点节点是两套项 */}
 			{menu !== null ? (
 				<>
@@ -2720,37 +4649,49 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					>
 						{menu.nodeId === null ? (
 							<>
-								<button
-									type="button"
-									className="canvas-menu-item"
-									onClick={() => {
-										closeMenu();
-										fit();
-									}}
-								>
-									{t("看全局", "Fit all")}
-								</button>
-								<button
-									type="button"
-									className="canvas-menu-item"
-									onClick={() => {
-										closeMenu();
-										reset();
-									}}
-								>
-									{t("回到 100%", "Back to 100%")}
-								</button>
-								<button
-									type="button"
-									className={`canvas-menu-item${zoomArmed ? " is-on" : ""}`}
-									onClick={() => {
-										closeMenu();
-										setZoomArmed((value) => !value);
-									}}
-								>
-									{zoomArmed ? "✓ " : ""}
-									{t("框选放大", "Zoom to area")}
-								</button>
+								<div className="canvas-menu-label">{t("视角与排版", "View & Tidy")}</div>
+								<div className="canvas-menu-pills is-4">
+									<button
+										type="button"
+										className="canvas-menu-pill"
+										onClick={() => {
+											closeMenu();
+											tidyLayoutNow();
+										}}
+									>
+										{t("整理", "Tidy")}
+									</button>
+									<button
+										type="button"
+										className="canvas-menu-pill"
+										onClick={() => {
+											closeMenu();
+											fit();
+										}}
+									>
+										{t("看全局", "Fit")}
+									</button>
+									<button
+										type="button"
+										className="canvas-menu-pill"
+										onClick={() => {
+											closeMenu();
+											reset();
+										}}
+									>
+										100%
+									</button>
+									<button
+										type="button"
+										className={`canvas-menu-pill${zoomArmed ? " is-on" : ""}`}
+										onClick={() => {
+											closeMenu();
+											setZoomArmed((value) => !value);
+										}}
+									>
+										{t("框选放大", "Zoom")}
+									</button>
+								</div>
 								{selected.length > 0 ? (
 									<>
 										<div className="canvas-menu-sep" />
@@ -2758,7 +4699,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 											type="button"
 											className="canvas-menu-item is-accent"
 											onClick={() => {
-												setAsk({ x: menu.x, y: menu.y, nodeIds: [...selected], text: "" });
+												setAsk({ x: menu.x, y: menu.y, nodeIds: [...selected], parentId, text: "" });
 												closeMenu();
 											}}
 										>
@@ -2767,67 +4708,97 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 									</>
 								) : null}
 								<div className="canvas-menu-sep" />
-								<div className="canvas-menu-label">{t("布局", "Layout")}</div>
-								{(
-									[
-										["card", t("卡片", "Cards")],
-										["timeline", t("时间线", "Timeline")],
-										["checklist", t("清单", "Checklist")],
-										["mindmap", t("导图", "Mind map")],
-										["swimlane", t("泳道", "Swimlanes")],
-									] as [LayoutStyle, string][]
-								).map(([value, label]) => (
-									<button
-										type="button"
-										key={value}
-										className={`canvas-menu-item${style === value ? " is-on" : ""}`}
-										onClick={() => {
-											closeMenu();
-											changeStyle(value);
-										}}
-									>
-										{style === value ? "✓ " : ""}
-										{label}
-									</button>
-								))}
+								<div className="canvas-menu-label">{t("视图模式", "Diagram view")}</div>
+								<div className="canvas-menu-pills is-4">
+									{LAYOUT_SPECS.map((spec) => (
+										<button
+											type="button"
+											key={spec.value}
+											className={`canvas-menu-pill${style === spec.value ? " is-on" : ""}`}
+											title={t(spec.hintZh, spec.hintEn)}
+											onClick={() => {
+												closeMenu();
+												changeStyle(spec.value);
+											}}
+										>
+											{t(spec.zh, spec.en)}
+										</button>
+									))}
+								</div>
 							</>
 						) : null}
 						{menu.nodeId !== null
 							? (() => {
-									const node = nodes.find((each) => each.id === menu.nodeId);
+									const targetParentId = menu.subParentId ?? parentId;
+									const isInlineSub = menu.subParentId !== undefined && menu.subParentId !== null;
+									const menuScope = resolveScope(targetParentId);
+									const node = menuScope.nodes.find((each) => each.id === menu.nodeId);
 									if (node === undefined) return null;
+									const hasSub =
+										!isInlineSub && parentId === null && node.sub !== undefined && node.sub.nodes.length > 0;
+									const isSubExpanded = hasSub && expandedSubs.has(node.id);
 									const padreHint = (() => {
-										const parents = level.edges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
+										const parents = menuScope.edges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
 										if (parents.length === 0) return null;
-										const pending = parents.filter(
-											(id) => (nodes.find((each) => each.id === id)?.status ?? "todo") !== "done",
+										const pendingParents = parents.filter(
+											(id) => (menuScope.nodes.find((each) => each.id === id)?.status ?? "todo") !== "done",
 										);
-										if (pending.length === 0) return null;
-										return t(`前置还有 ${pending.length} 步没完成`, `${pending.length} earlier step(s) not done yet`);
+										if (pendingParents.length === 0) return null;
+										return t(
+											`前置还有 ${pendingParents.length} 步没完成`,
+											`${pendingParents.length} earlier step(s) not done yet`,
+										);
 									})();
+									const chainPending = downstreamOrder(menuScope.nodes, menuScope.edges, node.id).filter((id) => {
+										const each = menuScope.nodes.find((item) => item.id === id);
+										return each !== undefined && each.status !== "done";
+									});
+									const pickedIds =
+										!isInlineSub && selected.includes(node.id) && selected.length > 0 ? selected : [node.id];
 									return (
 										<>
 											<button
 												type="button"
 												className="canvas-menu-item is-accent"
 												onClick={() => {
-													// 右键的那个节点在选区里就带整个选区，否则只带它自己
-													const picked = selected.includes(node.id) && selected.length > 0 ? selected : [node.id];
-													setAsk({ x: menu.x, y: menu.y, nodeIds: picked, text: "" });
+													setAsk({ x: menu.x, y: menu.y, nodeIds: pickedIds, parentId: targetParentId, text: "" });
 													closeMenu();
 												}}
 											>
-												{selected.includes(node.id) && selected.length > 1
-													? t(`就这 ${selected.length} 步说两句…`, `Ask about these ${selected.length}…`)
+												{pickedIds.length > 1
+													? t(`就这 ${pickedIds.length} 步说两句…`, `Ask about these ${pickedIds.length}…`)
 													: t("就这一步说两句…", "Ask about this step…")}
 											</button>
-											{/* 文案跟状态走：已完成的还写"开始做"就是骗人 */}
+											{hasSub ? (
+												<div className="canvas-menu-pills is-2">
+													<button
+														type="button"
+														className={`canvas-menu-pill${isSubExpanded ? " is-on" : ""}`}
+														onClick={() => {
+															closeMenu();
+															toggleSubExpand(node.id);
+														}}
+													>
+														{isSubExpanded ? t("收起子步骤", "Collapse sub") : t("展开子步骤", "Expand sub")}
+													</button>
+													<button
+														type="button"
+														className="canvas-menu-pill"
+														onClick={() => {
+															closeMenu();
+															setPath([node.id]);
+														}}
+													>
+														{t("单独查看子图", "Open sub-plan")}
+													</button>
+												</div>
+											) : null}
 											<button
 												type="button"
 												className="canvas-menu-item"
 												onClick={() => {
 													closeMenu();
-													startNode(node);
+													startNode(node, targetParentId);
 												}}
 											>
 												{node.status === "done"
@@ -2850,63 +4821,113 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 													{t("停下来", "Stop it")}
 												</button>
 											) : null}
-											{/* 前置没做完就开工：允许（有时就是要跳），但得说一声 */}
+											{chainPending.length > 1 ? (
+												<button
+													type="button"
+													className="canvas-menu-item is-accent"
+													title={t(
+														"从上到下连着做：做完一步自动开下一步，卡住就停下等你",
+														"Work through them in order: each step starts the next; stops if one gets stuck",
+													)}
+													onClick={() => {
+														closeMenu();
+														setConfirmChain({ id: node.id, parentId: targetParentId });
+													}}
+												>
+													{t(
+														`依次做这步及后续 ${chainPending.length - 1} 步`,
+														`Run this + ${chainPending.length - 1} next`,
+													)}
+												</button>
+											) : null}
 											{padreHint !== null ? <div className="canvas-menu-hint">{padreHint}</div> : null}
 											<div className="canvas-menu-sep" />
 											<div className="canvas-menu-label">{t("状态", "Status")}</div>
-											{(
-												[
-													["todo", t("待办", "To do")],
-													["doing", t("正在做", "Doing")],
-													["done", t("已完成", "Done")],
-													["blocked", t("卡住了", "Blocked")],
-												] as [CanvasNodeStatus, string][]
-											).map(([value, label]) => (
+											<div className="canvas-menu-pills is-4">
+												{(
+													[
+														["todo", t("待办", "To do")],
+														["doing", t("进行", "Doing")],
+														["done", t("完成", "Done")],
+														["blocked", t("卡住", "Blocked")],
+													] as [CanvasNodeStatus, string][]
+												).map(([value, label]) => (
+													<button
+														type="button"
+														key={value}
+														className={`canvas-menu-pill is-status-${value}${node.status === value ? " is-on" : ""}`}
+														onClick={() => {
+															closeMenu();
+															setNodeStatus(node, value, targetParentId);
+														}}
+													>
+														{label}
+													</button>
+												))}
+											</div>
+											<div className="canvas-menu-label">{t("类型", "Type")}</div>
+											<div className="canvas-menu-pills">
+												{(
+													[
+														["task", t("任务", "Task")],
+														["milestone", t("里程碑", "Milestone")],
+														["risk", t("风险", "Risk")],
+														["doc", t("参考", "Doc")],
+														["decision", t("决策", "Decision")],
+													] as [string, string][]
+												).map(([value, label]) => (
+													<button
+														type="button"
+														key={value}
+														className={`canvas-menu-pill${kindOf(node) === value ? " is-on" : ""}`}
+														onClick={() => {
+															closeMenu();
+															setNodeKind(node, value, targetParentId);
+														}}
+													>
+														{KIND_META[value]?.icon ? `${KIND_META[value].icon} ` : ""}
+														{label}
+													</button>
+												))}
+											</div>
+											<div className="canvas-menu-sep" />
+											<div className="canvas-menu-foot">
 												<button
 													type="button"
-													key={value}
-													className={`canvas-menu-item${node.status === value ? " is-on" : ""}`}
+													className="canvas-menu-item"
 													onClick={() => {
 														closeMenu();
-														setNodeStatus(node, value);
+														setEditing({
+															id: node.id,
+															parentId: targetParentId,
+															title: node.title,
+															detail: node.detail ?? "",
+														});
 													}}
 												>
-													{node.status === value ? "✓ " : ""}
-													{label}
+													{t("编辑", "Edit")}
 												</button>
-											))}
-											<div className="canvas-menu-sep" />
-											<button
-												type="button"
-												className="canvas-menu-item"
-												onClick={() => {
-													closeMenu();
-													setEditing({ id: node.id, title: node.title, detail: node.detail ?? "" });
-												}}
-											>
-												{t("重命名 / 改说明", "Rename")}
-											</button>
-											<button
-												type="button"
-												className="canvas-menu-item"
-												onClick={() => {
-													closeMenu();
-													zoomToNode(node);
-												}}
-											>
-												{t("放大看这一步", "Zoom in")}
-											</button>
-											<div className="canvas-menu-sep" />
-											<button
-												type="button"
-												className="canvas-menu-item is-danger"
-												onClick={() => {
-													closeMenu();
-													deleteNode(node);
-												}}
-											>
-												{t("删除这一步", "Delete")}
-											</button>
+												<button
+													type="button"
+													className="canvas-menu-item"
+													onClick={() => {
+														closeMenu();
+														zoomToNode(node, targetParentId);
+													}}
+												>
+													{t("聚焦", "Zoom")}
+												</button>
+												<button
+													type="button"
+													className="canvas-menu-item is-danger"
+													onClick={() => {
+														closeMenu();
+														deleteNode(node, targetParentId);
+													}}
+												>
+													{t("删除", "Delete")}
+												</button>
+											</div>
 										</>
 									);
 								})()
@@ -2923,6 +4944,18 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						</button>
 						<span className="canvas-crumbs-sep">›</span>
 						<span className="canvas-crumbs-current">{level.host?.title ?? parentId}</span>
+						{levelProgress.total > 0 ? (
+							<span
+								className={`canvas-crumbs-progress${levelProgress.allDone ? " is-complete" : ""}`}
+								title={t(
+									`子步完成进度 ${levelProgress.done}/${levelProgress.total}`,
+									`Sub-step progress ${levelProgress.done}/${levelProgress.total}`,
+								)}
+							>
+								{levelProgress.allDone ? "✓ " : ""}
+								{levelProgress.done}/{levelProgress.total}
+							</span>
+						) : null}
 					</span>
 				) : null}
 				{/* 撤回 / 前进：放在工具条最左（编辑器惯例）。置灰 = 栈到头了 */}
@@ -2937,7 +4970,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					)}
 					aria-label={t("撤回", "Undo")}
 				>
-					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
 						<path
 							d="M5.6 2.8 2.4 6l3.2 3.2M2.4 6h6.2a3.6 3.6 0 0 1 0 7.2H5.6"
 							fill="none"
@@ -2959,7 +4992,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					)}
 					aria-label={t("前进", "Redo")}
 				>
-					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
 						<path
 							d="M10.4 2.8 13.6 6l-3.2 3.2M13.6 6H7.4a3.6 3.6 0 0 0 0 7.2h3"
 							fill="none"
@@ -2970,7 +5003,29 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						/>
 					</svg>
 				</button>
+				<span className="canvas-bar-sep" aria-hidden="true" />
 				{/* 图标按钮：面板窄的时候文字会折成竖排单字，图标 + title 更稳 */}
+				<button
+					type="button"
+					className="canvas-icon-btn"
+					onClick={tidyLayoutNow}
+					title={t("一键整理排版（对齐行列并顺直连线，可 ⌘Z 撤回）", "Auto-tidy layout (⌘Z to undo)")}
+					aria-label={t("整理排版", "Auto-tidy layout")}
+				>
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+						<rect x="2" y="2.2" width="4.6" height="3.8" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+						<rect x="2" y="10" width="4.6" height="3.8" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+						<rect x="9.4" y="6.1" width="4.6" height="3.8" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+						<path
+							d="M6.6 4.1h1.4v3.9h1.4M6.6 11.9h1.4V8"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="1.3"
+							strokeLinecap="round"
+							strokeLinejoin="round"
+						/>
+					</svg>
+				</button>
 				<button
 					type="button"
 					className="canvas-icon-btn"
@@ -2978,13 +5033,14 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					title={t("看全局（尽量都装下；装不下就平移看）", "Fit all (as much as stays readable; pan for the rest)")}
 					aria-label={t("看全局", "Fit all")}
 				>
-					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
 						<path
-							d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"
+							d="M2.2 6V2.2H6M13.8 6V2.2H10M2.2 10v3.8H6M13.8 10v3.8H10"
 							fill="none"
 							stroke="currentColor"
 							strokeWidth="1.5"
 							strokeLinecap="round"
+							strokeLinejoin="round"
 						/>
 					</svg>
 				</button>
@@ -3014,7 +5070,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						}
 						aria-label={canvasFull ? t("退出全屏", "Exit full screen") : t("画布全屏", "Full screen canvas")}
 					>
-						<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+						<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
 							{/* 退出态：两支对角箭头朝外（拉满全屏）；进入态：两支朝内。
 							 * 刻意不用四角括号——那是左边的「看全局」，13px 下两套括号长得一模一样。 */}
 							<path
@@ -3025,26 +5081,13 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 								}
 								fill="none"
 								stroke="currentColor"
-								strokeWidth="1.4"
+								strokeWidth="1.45"
 								strokeLinecap="round"
 								strokeLinejoin="round"
 							/>
 						</svg>
 					</button>
 				) : null}
-				<select
-					className="canvas-style"
-					value={style}
-					aria-label={t("画布布局", "Canvas layout")}
-					title={t("画布布局", "Canvas layout")}
-					onChange={(event) => changeStyle(event.target.value as LayoutStyle)}
-				>
-					<option value="card">{t("卡片", "Cards")}</option>
-					<option value="timeline">{t("时间线", "Timeline")}</option>
-					<option value="checklist">{t("清单", "Checklist")}</option>
-					<option value="mindmap">{t("导图", "Mind map")}</option>
-					<option value="swimlane">{t("泳道", "Swimlanes")}</option>
-				</select>
 				<button
 					type="button"
 					className={`canvas-icon-btn${zoomArmed ? " is-on" : ""}`}
@@ -3053,23 +5096,40 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					title={t("框选放大（也可以按住 Z 拖）", "Zoom to area")}
 					aria-label={t("框选放大", "Zoom to area")}
 				>
-					<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+					<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
 						<rect
-							x="1.5"
-							y="1.5"
-							width="8"
-							height="8"
-							rx="1"
+							x="1.8"
+							y="1.8"
+							width="7.6"
+							height="7.6"
+							rx="1.2"
 							fill="none"
 							stroke="currentColor"
-							strokeWidth="1.3"
+							strokeWidth="1.35"
 							strokeDasharray="2 1.6"
 						/>
-						<circle cx="10.6" cy="10.6" r="3" fill="none" stroke="currentColor" strokeWidth="1.4" />
-						<path d="M12.9 12.9 15 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+						<circle cx="10.6" cy="10.6" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+						<path d="M12.8 12.8 14.8 14.8" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
 					</svg>
 				</button>
-				{/* 缩放按钮：和键盘 +/- 、触摸板捏合走同一个 zoomBy */}
+				<span className="canvas-bar-sep" aria-hidden="true" />
+				<select
+					className="canvas-style"
+					value={style}
+					aria-label={t("画布视图", "Canvas view")}
+					title={t(
+						LAYOUT_SPECS.find((s) => s.value === style)?.hintZh ?? "画布视图",
+						LAYOUT_SPECS.find((s) => s.value === style)?.hintEn ?? "Canvas view",
+					)}
+					onChange={(event) => changeStyle(event.target.value as LayoutStyle)}
+				>
+					{LAYOUT_SPECS.map((spec) => (
+						<option key={spec.value} value={spec.value}>
+							{t(spec.zh, spec.en)}
+						</option>
+					))}
+				</select>
+				{/* 缩放胶囊：把 − / 比例读数 / + 收成一组，像 Figma / Miro 一样清爽易读 */}
 				<span className="canvas-zoom">
 					<button
 						type="button"
@@ -3079,6 +5139,7 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 					>
 						−
 					</button>
+					<span ref={readoutRef} className="canvas-readout" title={t("当前缩放", "Current zoom")} />
 					<button
 						type="button"
 						onClick={() => zoomBy(1.15)}
@@ -3088,44 +5149,42 @@ export function CanvasView({ onOpenFile }: { root: string | null; onOpenFile: (p
 						+
 					</button>
 				</span>
-				{/* 读数只留缩放比例，x/y 放 title：那一串太长，是折行的元凶 */}
-				<span ref={readoutRef} className="canvas-readout" title={t("当前缩放", "Current zoom")} />
-				<span className="canvas-count" title={t(`${nodes.length} 个节点`, `${nodes.length} steps`)}>
-					{nodes.length}
+				<span className="canvas-count" title={t(`共 ${nodes.length} 个步骤`, `${nodes.length} steps`)}>
+					{nodes.length} {t("步", "steps")}
 				</span>
 				{selected.length > 0 ? (
-					<>
-						<span className="canvas-bar-sel" title={t(`已选 ${selected.length} 个`, `${selected.length} selected`)}>
-							{selected.length}
-						</span>
+					<span className="canvas-bar-sel-chip" title={t(`已选 ${selected.length} 步`, `${selected.length} selected`)}>
+						<span>{t(`已选 ${selected.length}`, `${selected.length} sel`)}</span>
 						<button
 							type="button"
-							className="canvas-icon-btn"
+							className="canvas-bar-sel-clear"
 							onClick={() => setSelected([])}
 							title={t("取消选择", "Clear selection")}
 							aria-label={t("取消选择", "Clear selection")}
 						>
-							<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-								<path
-									d="M4 4l8 8M12 4l-8 8"
-									fill="none"
-									stroke="currentColor"
-									strokeWidth="1.6"
-									strokeLinecap="round"
-								/>
-							</svg>
+							✕
 						</button>
-					</>
+					</span>
 				) : null}
 			</div>
 			{/* 原来这里还有一条左下角的目标句（.canvas-goal，用户 2026-11-27：「底部这个不要了」）：
 			 * 只显示一句被 ellipsis 截断的 doc.goal，看图的人压根读不到，已去掉。 */}
-			<div className="canvas-hint">
-				{t(
+			{(() => {
+				const hintText = t(
 					"拖空白平移 · Shift+拖框选 · Z+拖框选放大 · +/- 缩放、0 重置 · F 全屏 · ⌘Z/⇧⌘Z 撤回前进 · 双击节点开工（鼠标在画布上或点过画布时生效）",
 					"Drag to pan · Shift+drag to box-select · Z+drag to zoom · +/- to zoom · F for full screen · ⌘Z to undo · double-click to start",
-				)}
-			</div>
+				);
+				return (
+					<div className="canvas-hint" title={hintText}>
+						<div className="canvas-hint-viewport">
+							<div className="canvas-hint-track">
+								<span>{hintText}</span>
+								<span aria-hidden="true">{hintText}</span>
+							</div>
+						</div>
+					</div>
+				);
+			})()}
 		</div>
 	);
 }

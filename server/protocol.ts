@@ -160,6 +160,14 @@ export type ModelOption = {
 	label: string;
 	/** 引擎报上来的端点（内置 provider 测试用） */ baseUrl?: string;
 	api?: string;
+	/** 上下文窗口上限（tokens） */
+	contextWindow?: number;
+	/** 最大输出 tokens */
+	maxTokens?: number;
+	/** 每百万 tokens 价格（美元） */
+	cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	/** 规格来源：override = 用户手动覆写，builtin = 自动匹配（本地配置 / 内置模型表） */
+	specSource?: "override" | "builtin";
 };
 
 export type ModelSpecView = {
@@ -381,6 +389,10 @@ export type EngineCapabilities = {
 	thinkingLevel: boolean;
 	resume: boolean;
 	/**
+	 * 有没有内置 `canvas` 绘图工具（pi 走内置扩展，ACP 引擎走工作台注入的 `pop-canvas` MCP）。
+	 */
+	canvas?: boolean;
+	/**
 	 * 有没有「子代理」（并行委派 + 面板）。可选：只有 pi 引擎实现了它，
 	 * 没写的引擎按「不支持」处理（界面就不出现子代理模块，而不是点了报错）。
 	 */
@@ -526,7 +538,35 @@ export type EngineOption = {
 	 * 这里是列表里每个引擎各自的（非当前引擎靠一次轻量探测，见 engine/engine-versions.ts）。
 	 */
 	version?: string | null;
+	/** 该引擎当前正在运行中的会话数（用于跨引擎 / 跨标签页显示后台运行态） */
+	runningCount?: number;
+	/** 该引擎当前是否有会话卡在待审批弹窗（用于跨引擎红点提醒） */
+	pendingApproval?: boolean;
 	capabilities: EngineCapabilities;
+};
+
+export type BackgroundTaskMode = "daemon" | "job";
+
+export type BackgroundTaskStatus = "running" | "exited" | "failed" | "stopped";
+
+/** 一条受管后台任务 / 常驻脚本的元数据（按会话隔离，日志不塞进全量快照） */
+export type BackgroundTaskView = {
+	id: string;
+	conversationId: string;
+	label: string;
+	command: string;
+	cwd: string;
+	mode: BackgroundTaskMode;
+	status: BackgroundTaskStatus;
+	pid?: number;
+	startedAt: number;
+	endedAt?: number;
+	exitCode?: number | null;
+	stopReason?: string;
+	autoStop?: { timeoutSec?: number; matchRegex?: string };
+	/** 日志命中该正则时自动向主会话发通知，但不停止进程（适合消息监听等常驻脚本） */
+	notifyOnMatch?: string;
+	logLines: number;
 };
 
 export type Snapshot = {
@@ -606,6 +646,12 @@ export type Snapshot = {
 	 * 节点据此显示实时进度（正在跑什么工具、跑了多久）；`null` = 没有节点在跑。
 	 */
 	canvasRunningNodeId: string | null;
+	/** 正在跑的画布节点所属的子计划父节点 id（`null` = 主图节点） */
+	canvasRunningParentId?: string | null;
+	/** 当前会话的受管后台任务与常驻脚本（按会话强隔离，不串台） */
+	backgroundTasks?: BackgroundTaskView[];
+	/** 各会话当前正在运行的后台任务数量（用于侧栏小绿点提示，不含日志内容） */
+	backgroundTaskCounts?: Record<string, number>;
 	/** 画布撤销 / 重做还剩几步（按钮据此置灰）；没接画布存储时为 null */
 	canvasHistory: { undo: number; redo: number } | null;
 	/** 建议操作（ADR-0022）：新一轮开始时清空 */
@@ -883,7 +929,15 @@ export type CanvasSuggestRequest = {
 export type CanvasUpdateNodeRequest = {
 	id: string;
 	type: "canvas_update_node";
-	payload: { conversationId: string; nodeId: string; title?: string; detail?: string; parent?: string };
+	payload: {
+		conversationId: string;
+		nodeId: string;
+		title?: string;
+		detail?: string;
+		/** 改类型（风险处理完想变回普通任务就靠它；不传 = 不动） */
+		kind?: string;
+		parent?: string;
+	};
 };
 
 /**

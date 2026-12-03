@@ -224,6 +224,7 @@ export function locateSessionFile(sessionRoot: string, sessionId: string, cwd?: 
  * 返回 true = 真的删掉了。
  */
 export function deleteDshSession(sessionRoot: string, sessionId: string, cwd?: string): boolean {
+	if (!/^[A-Za-z0-9_-]{8,120}$/.test(sessionId)) return false;
 	const groups: string[] = [];
 	if (cwd) groups.push(projectKey(cwd));
 	try {

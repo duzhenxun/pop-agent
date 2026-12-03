@@ -416,13 +416,16 @@
 .composer-topbar {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
 	flex-wrap: wrap;
 	min-width: 0;
 }
 
-.composer-topbar .quick-row {
-	flex-wrap: wrap;
+/* 桌面端把工具区与快捷短语摊平进同一个 flex 流：
+ * 否则 `.composer-tools` 自身折成两行时会撑满整行宽，把紧跟在「提示词」后面的 `.quick-row` 整块挤到下一行。 */
+.composer-topbar > .composer-tools,
+.composer-topbar > .quick-row {
+	display: contents;
 }
 
 /* chip 里的图标：**往下挪 1px**。
@@ -456,6 +459,7 @@
 .tpl-quick-chips {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	gap: 6px;
 	margin-top: 10px;
 }
@@ -518,15 +522,16 @@
 	color: var(--red);
 }
 
-/* 添加行：小输入框 + 按钮 */
+/* 添加区：紧跟在快捷指令胶囊末尾 */
 .tpl-quick-add {
-	display: flex;
+	display: inline-flex;
 	align-items: center;
-	gap: 8px;
-	margin-top: 10px;
+	gap: 6px;
 }
 
 .tpl-quick-input {
-	width: 240px;
-	max-width: 50%;
+	width: 200px;
+	max-width: 100%;
+	padding: 3px 10px;
+	font-size: 13px;
 }

@@ -22,8 +22,8 @@ type OpencodeClientOptions = {
 	bin?: string;
 	/** 额外的 `opencode acp` 参数（例如 `--pure` 跳过外部插件；默认不带，尊重用户配置） */
 	args?: string[];
-	/** 额外环境变量（测试注入 `XDG_*` / `OPENCODE_*` 用） */
-	env?: Record<string, string | undefined>;
+	/** 额外环境变量（测试注入 `XDG_*` / `OPENCODE_*` 用；支持惰性 getter 每次拉起现算） */
+	env?: Record<string, string | undefined> | (() => Record<string, string | undefined>);
 	/**
 	 * 子进程 cwd（默认继承宿主进程）。至少要等于当前工作区：
 	 * opencode 的项目上下文跟着 cwd 走，别让它以为自己在工作台的源码目录里。

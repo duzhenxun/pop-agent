@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { ErrorBoundary, saveCrashReport } from "./components/ErrorBoundary.tsx";
-import { connect, startOnEmptyScreen, watchVisibility } from "./ws.ts";
+import { connect, installClientFetchHeader, startOnEmptyScreen, watchVisibility } from "./ws.ts";
 import { sessionIdFromUrl } from "./session-url.ts";
 import { resetLegacyPrefsOnce } from "./pref-reset.ts";
 import { initTheme } from "./theme.ts";
@@ -92,6 +92,8 @@ else boot();
  * 带 `?session=`（书签 / 通知 / 「在新标签页打开」）照旧直达那条会话。
  */
 if (sessionIdFromUrl(window.location.search) === null) startOnEmptyScreen();
+// 所有同源 `/api/` 请求自动带上当前标签页标识，支撑多标签页同时看不同引擎
+installClientFetchHeader();
 
 connect();
 // 后台标签页断掉 SSE、回前台重连：浏览器对同一地址只有 6 条连接，长期占满就会「切会话卡死」

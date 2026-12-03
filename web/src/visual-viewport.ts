@@ -15,15 +15,23 @@ export function watchVisualViewport(): () => void {
 	const viewport = window.visualViewport;
 	const sync = () => {
 		// 取整：小数会让元素高度出现 0.5px 的抖动，滚动时看着像在颤
-		root.style.setProperty("--vvh", `${Math.round(viewport.height)}px`);
-		root.style.setProperty("--vvtop", `${Math.round(viewport.offsetTop)}px`);
+		const height = Math.max(0, Math.round(viewport.height));
+		const top = Math.max(0, Math.round(viewport.offsetTop));
+		if (height > 0) root.style.setProperty("--vvh", `${height}px`);
+		// 用户主动双指放大（scale > 1.02）时不强行拉 offsetTop，避免干扰缩放浏览；
+		// 常规 1x 态（含软键盘弹起时 iOS 推高视口）则紧贴可视化视口，防止整页漂移
+		if (viewport.scale <= 1.02) {
+			root.style.setProperty("--vvtop", `${top}px`);
+		}
 	};
 	sync();
 	// resize：键盘弹出/收起、横竖屏；scroll：iOS 在聚焦时会把整个视口往上推（offsetTop 变）
 	viewport.addEventListener("resize", sync);
 	viewport.addEventListener("scroll", sync);
+	window.addEventListener("orientationchange", sync);
 	return () => {
 		viewport.removeEventListener("resize", sync);
 		viewport.removeEventListener("scroll", sync);
+		window.removeEventListener("orientationchange", sync);
 	};
 }
