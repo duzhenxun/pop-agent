@@ -92,7 +92,10 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	const engines: EngineOption[] = snapshot?.engines ?? [];
 	const activeName = snapshot?.engine ?? "";
 	const active = engines.find((engine) => engine.name === activeName);
-	const running = snapshot ? snapshot.running.status !== "idle" : false;
+	// 其它引擎在后台的运行态（多引擎池保活并发跑：当前有任务也可自由切换）
+	const otherEngines = engines.filter((engine) => engine.name !== activeName);
+	const otherRunningCount = otherEngines.reduce((sum, engine) => sum + (engine.runningCount ?? 0), 0);
+	const otherPendingApproval = otherEngines.some((engine) => engine.pendingApproval === true);
 	/**
 	 * 哪些引擎这台机器上没有（`/api/engines`，ADR-0052）。
 	 *
@@ -192,6 +195,18 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	const badge =
 		active?.badge ?? activeName.charAt(0).toUpperCase() + activeName.slice(1);
 
+	const triggerTitle = otherPendingApproval
+		? t(
+				"切换智能体引擎（有其它引擎在后台等待审批）",
+				"Switch agent engine (another engine is waiting for approval)",
+			)
+		: otherRunningCount > 0
+			? t(
+					`切换智能体引擎（后台另有 ${otherRunningCount} 个会话运行中）`,
+					`Switch agent engine (${otherRunningCount} session(s) running in other engines)`,
+				)
+			: t("切换智能体引擎（仅切换本标签页，原引擎后台继续运行）", "Switch agent engine (this tab only; other engines keep running)");
+
 	return (
 		<div className={`engine-picker${placement === "statusbar" ? " engine-picker-in-statusbar" : ""}`} ref={box}>
 			<button
@@ -199,14 +214,7 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 				type="button"
 				className={`side-foot-btn engine-picker-btn${open ? " side-foot-btn-on" : ""}`}
 				onClick={() => setOpen((value) => !value)}
-				title={
-					running
-						? t(
-								"切换智能体引擎（回合进行中，先等它结束）",
-								"Switch agent engine (a turn is running — wait for it to end)",
-							)
-						: t("切换智能体引擎", "Switch agent engine")
-				}
+				title={triggerTitle}
 				aria-haspopup="listbox"
 				aria-expanded={open}
 				aria-label={t(`智能体引擎：${label}`, `Agent engine: ${label}`)}
@@ -214,6 +222,11 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 				{/* 短标签本身就是标识（用户 2026-11-24：「图标改掉」）——
 				    那个通用机器人头对分辨引擎没有任何帮助，五个引擎长得一模一样。 */}
 				<span className="engine-picker-badge">{badge}</span>
+				{otherPendingApproval ? (
+					<span className="engine-picker-dot engine-picker-dot-approval" aria-hidden="true" />
+				) : otherRunningCount > 0 ? (
+					<span className="engine-picker-dot engine-picker-dot-running" aria-hidden="true" />
+				) : null}
 				<Chevron />
 			</button>
 
@@ -234,18 +247,21 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 					<div className="engine-pop-scroll">
 						<div className="engine-pop-head">
 							<span className="engine-pop-title">{t("智能体引擎")}</span>
-							<span className="engine-pop-note">{t("切换后项目与会话跟着新引擎")}</span>
+							<span className="engine-pop-note">
+								{t("仅切本标签页，原引擎后台继续运行", "Switches this tab only; other engines keep running")}
+							</span>
 						</div>
 						{engines.map((engine) => {
 							const isActive = engine.name === activeName;
 							const versionText = versionLabelOf(engine, isActive, snapshot?.versions.engine);
+							const runningCount = engine.runningCount ?? 0;
+							const pendingApproval = engine.pendingApproval === true;
 							return (
 								<button
 									type="button"
 									key={engine.name}
 									role="option"
 									aria-selected={isActive}
-									disabled={running && !isActive}
 									className={`engine-option${isActive ? " engine-option-on" : ""}`}
 									onClick={() => {
 										setOpen(false);
@@ -257,11 +273,6 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 										}
 										setEngine(engine.name);
 									}}
-									title={
-										running && !isActive
-											? t("回合进行中，先中断或等它结束", "A turn is running — interrupt it or wait for it to end")
-											: undefined
-									}
 								>
 									<span className="engine-option-top">
 										{/*
@@ -276,6 +287,17 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 										) : versionText ? (
 											<span className="engine-option-version">{versionText}</span>
 										) : null}
+										{pendingApproval ? (
+											<span className="engine-option-status engine-option-status-approval">
+												{t("待审批", "Approval")}
+											</span>
+										) : runningCount > 0 ? (
+											<span className="engine-option-status engine-option-status-running">
+												{runningCount > 1
+													? t(`运行中 · ${runningCount}`, `Running · ${runningCount}`)
+													: t("运行中", "Running")}
+											</span>
+										) : null}
 										<span className="engine-option-tail">{isActive ? <Check /> : null}</span>
 									</span>
 									{engine.description ? <span className="engine-option-desc">{t(engine.description)}</span> : null}
@@ -288,7 +310,6 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 								</button>
 							);
 						})}
-						{running ? <div className="engine-pop-hint">{t("有回合在跑：先中断或等结束再切")}</div> : null}
 					</div>
 				</div>
 			) : null}

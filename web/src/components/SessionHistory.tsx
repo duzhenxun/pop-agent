@@ -15,6 +15,7 @@
  * 只是这里的「路径」是当前会话。
  */
 import { useT } from "../use-language.ts";
+import { getClientId } from "../ws.ts";
 
 export function SessionHistory({ conversationId }: { conversationId: string | null }) {
 	const t = useT();
@@ -27,7 +28,7 @@ export function SessionHistory({ conversationId }: { conversationId: string | nu
 				key={conversationId}
 				className="session-history-frame"
 				title={t("完整历史", "Full history")}
-				src={`/api/sessions/${encodeURIComponent(conversationId)}/history`}
+				src={`/api/sessions/${encodeURIComponent(conversationId)}/history?client=${encodeURIComponent(getClientId())}`}
 			/>
 		</div>
 	);

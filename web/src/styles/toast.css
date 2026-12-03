@@ -100,15 +100,15 @@
 	background: var(--bg-elev);
 }
 
-/* 手机上宽度收一点，别贴着两边（手机的“对话列”≈整屏，量到的内联宽度已经够用，
- * 这里只是给兵底那条加个更紧的上限） */
+/* 手机上宽度收一点，且贴着可视化视口底边上方（软键盘弹起时提示条仍停在键盘上方可见区域） */
 .is-mobile-shell .toast-host {
-	/* 让开底部状态栏：高度见 statusbar.css 的 `--statusbar-h`（含安全区），
-	   不写死 px，改栏高时不用回来改两处 */
-	bottom: calc(var(--statusbar-h, 32px) + 16px);
+	top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - var(--statusbar-h, 32px) - 16px);
+	bottom: auto;
+	transform: translate(-50%, -100%);
 	max-width: calc(100vw - 16px);
 }
 
 .is-mobile-shell .toast-host.toast-host-in-column {
+	transform: translateY(-100%);
 	max-width: none;
 }

@@ -25,6 +25,8 @@ type RefreshActionsDeps = {
 	/** 这条会话的对话正文（压好的一段），拼进提示词 */
 	transcriptOf: (conversationId: string) => Promise<string>;
 	nextId: () => string;
+	/** 该会话当前是否又开跑了新一轮（后台自动补建议回来时，若已开跑新一轮就丢弃旧结果） */
+	isBusy?: (conversationId: string) => boolean;
 	/** 超时毫秒（默认 20s）；0 = 不设超时。传函数则每次现读（设置面板改完立即生效） */
 	timeoutMs?: number | (() => number);
 };
@@ -45,7 +47,11 @@ export function createRefreshActions(deps: RefreshActionsDeps) {
 		return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 20_000;
 	};
 
-	return async (requested?: string, count?: number): Promise<{ ok: true } | { ok: false; error: ProtocolError }> => {
+	return async (
+		requested?: string,
+		count?: number,
+		runOptions?: { onlyIfIdle?: boolean },
+	): Promise<{ ok: true } | { ok: false; error: ProtocolError }> => {
 		const conv = requested ?? state.activeId;
 		if (!conv) return { ok: false, error: { code: "session.none", message: "先打开一个会话再要建议" } };
 
@@ -80,11 +86,15 @@ export function createRefreshActions(deps: RefreshActionsDeps) {
 		]);
 		if (!result.ok) return { ok: false, error: { code: result.code, message: result.message } };
 
-		// 模型可能只回标记、也可能带点正文：先按标记语法归约，再只留建议
+		// 模型可能只回标记、也可能带点正文：先按标记语法归约，再按需要的条数（1~5）截断
+		const limit = typeof count === "number" && Number.isInteger(count) && count >= 1 && count <= 5 ? count : 5;
 		const reduced = reduceActionMarkers(result.text, [], deps.nextId);
-		const actions = reduced.actions.slice(-5);
+		const actions = reduced.actions.slice(0, limit);
 		if (actions.length === 0) {
 			return { ok: false, error: { code: "actions.empty", message: "模型没有给出可用的建议，再点一次试试" } };
+		}
+		if (runOptions?.onlyIfIdle && (deps.isBusy?.(conv) || actionsOf(state, conv).length > 0)) {
+			return { ok: true };
 		}
 		setActionsOf(state, conv, actions);
 		deps.pushSnapshot();

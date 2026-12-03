@@ -34,6 +34,7 @@
 @import "./styles/composer-actions.css";
 @import "./styles/statusbar.css";
 @import "./styles/bottom-terminal.css"; /* 对话框下面的底部终端（BottomTerminal） */
+@import "./styles/background-tasks.css"; /* 右侧栏「后台任务」与顶栏状态胶囊 */
 @import "./styles/session-view.css"; /* 右侧面板：完整历史（pi 导出页）+ 系统提示词 */
 @import "./styles/changes-tool.css"; /* 文件树「改动过的文件」模式的清单样式（FileTree） */
 @import "./styles/push.css";

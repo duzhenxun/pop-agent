@@ -22,7 +22,7 @@
  * 目录名编码不可逆（`/a-b` 与 `/a/b` 都编成 `-a-b`），所以**只用它做定位预筛**，
  * 真正的 cwd 一律取条目里的 `cwd` 字段 —— 与适配器 `unstable_listSessions` 的判法一致。
  */
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -75,6 +75,7 @@ type ClaudeEntry = {
 	subtype?: string;
 	isSidechain?: boolean;
 	sessionId?: string;
+	customTitle?: string;
 	cwd?: string;
 	uuid?: string;
 	timestamp?: string;
@@ -226,14 +227,19 @@ export function sessionMetaOf(
 	updatedAt: number,
 ): ClaudeSessionMeta | null {
 	let cwd = "";
-	let title: string | null = null;
+	let customTitle: string | null = null;
+	let fallbackTitle: string | null = null;
 	let startedAt = 0;
 	let model: string | null = null;
 	for (const entry of entries) {
 		if (entry.isSidechain === true) continue;
 		if (cwd === "" && typeof entry.cwd === "string") cwd = entry.cwd;
 		if (startedAt === 0) startedAt = timestampOf(entry);
-		if (entry.type === "user" && title === null) title = userTextOf(entry.message?.content);
+		if (entry.type === "custom-title" && typeof entry.customTitle === "string") {
+			const cleaned = sanitizeTitle(entry.customTitle);
+			if (cleaned !== "") customTitle = cleaned;
+		}
+		if (entry.type === "user" && fallbackTitle === null) fallbackTitle = userTextOf(entry.message?.content);
 		if (entry.type === "assistant") {
 			const found = entry.message?.model;
 			if (typeof found === "string" && found !== "" && found !== "<synthetic>") model = found;
@@ -244,7 +250,7 @@ export function sessionMetaOf(
 		id,
 		file,
 		cwd,
-		title: title ?? id,
+		title: customTitle ?? fallbackTitle ?? id,
 		startedAt: startedAt || updatedAt,
 		updatedAt,
 		model,
@@ -289,18 +295,18 @@ export function groupClaudeSessions(sessions: ClaudeSessionMeta[]): PiProject[] 
 export function createClaudeSessionsProvider(options: {
 	home?: string;
 	log?: (text: string) => void;
-	/** 结果缓存时长（默认 5s；上层刷新本身有最小间隔） */
+	/** 结果缓存时长（默认 0：内部已按文件 mtime 缓存，不再叠一层整表缓存，避免删/改名后侧栏滞留旧数据） */
 	cacheMs?: number;
 	now?: () => number;
 }): () => Promise<PiProject[]> {
 	const home = options.home;
-	const cacheMs = options.cacheMs ?? 5000;
+	const cacheMs = options.cacheMs ?? 0;
 	const now = options.now ?? Date.now;
 	let cached: { at: number; value: PiProject[] } | null = null;
 	const fileCache = new Map<string, { mtimeMs: number; meta: ClaudeSessionMeta | null }>();
 
 	return async () => {
-		if (cached && now() - cached.at < cacheMs) return cached.value;
+		if (cacheMs > 0 && cached && now() - cached.at < cacheMs) return cached.value;
 		try {
 			const sessions: ClaudeSessionMeta[] = [];
 			for (const session of listClaudeSessionFiles(home)) {
@@ -611,6 +617,26 @@ export function sessionModelOf(entries: ClaudeEntry[]): { provider: string; mode
 		if (typeof found === "string" && found !== "" && found !== "<synthetic>") model = found;
 	}
 	return model === null ? null : { provider: CLAUDE_PROVIDER, model };
+}
+
+/**
+ * 重命名会话：往 Claude Code 的会话 JSONL 末尾追加一条原生 `custom-title` 条目
+ * （与 Claude Code CLI `/rename` 写出的格式一致，两端共享同一份标题）。
+ */
+export function renameClaudeSession(
+	sessionId: string,
+	name: string,
+	options: { cwd?: string | null; home?: string; sessionPath?: string | null } = {},
+): void {
+	const title = name.replace(/\s+/g, " ").trim();
+	if (title === "") throw new Error("会话名不能为空");
+	const file = options.sessionPath || claudeSessionFile(sessionId, options);
+	if (!file || !existsSync(file)) {
+		throw new Error(`找不到这条会话的文件：${sessionId}`);
+	}
+	const current = readFileSync(file, "utf8");
+	const prefix = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+	appendFileSync(file, `${prefix}${JSON.stringify({ type: "custom-title", customTitle: title, sessionId })}\n`, "utf8");
 }
 
 /**

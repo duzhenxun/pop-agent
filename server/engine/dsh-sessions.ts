@@ -230,17 +230,17 @@ function groupDshSessions(
 export function createDshSessionsProvider(options: {
 	home?: string;
 	log?: (text: string) => void;
-	/** 结果缓存时长（默认 5s；上层刷新本身有最小间隔） */
+	/** 结果缓存时长（默认 0：内部已按文件 mtime 缓存，避免删/改会话后侧栏滞留 5s 旧数据） */
 	cacheMs?: number;
 	now?: () => number;
 }): () => Promise<PiProject[]> {
 	const home = options.home ?? process.env.DSH_HOME ?? join(homedir(), ".dsh");
-	const cacheMs = options.cacheMs ?? 5000;
+	const cacheMs = options.cacheMs ?? 0;
 	const now = options.now ?? Date.now;
 	let cached: { at: number; value: PiProject[] } | null = null;
 
 	return async () => {
-		if (cached && now() - cached.at < cacheMs) return cached.value;
+		if (cacheMs > 0 && cached && now() - cached.at < cacheMs) return cached.value;
 		try {
 			const workspaces = readWorkspaces(home);
 			const names = workspaceNames(workspaces);

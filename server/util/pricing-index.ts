@@ -21,14 +21,22 @@ import {
 	type PricePerMillion,
 	type UsageTokens,
 } from "./pricing.js";
+import { hasNonZeroPrice, resolveModelSpec, setConfigModelSpecs, type BuiltinModelSpecInput } from "./model-specs.js";
 
 export const MODELS_FILE = "models.json";
 export const MODELS_STORE_FILE = "models-store.json";
 
 type PriceEntry = { base: PricePerMillion | null; schedule: CostSchedule | null };
 
-/** 一份配置里的模型（只认我们关心的两个字段，别的一概不管） */
-type PricingModel = { id: string; cost?: unknown; costSchedule?: unknown };
+/** 一份配置里的模型（除了价格，也顺手同步上下文窗口/最大输出给非 pi 引擎复用） */
+type PricingModel = {
+	id: string;
+	name?: string;
+	contextWindow?: number;
+	maxTokens?: number;
+	cost?: unknown;
+	costSchedule?: unknown;
+};
 type PricingProvider = { provider: string; models: PricingModel[] };
 
 let byRef = new Map<string, PriceEntry>();
@@ -72,6 +80,21 @@ export function setPriceIndex(sources: PricingProvider[]): void {
 	const built = buildPriceIndex(sources);
 	byRef = built.byRef;
 	byModel = built.byModel;
+	const configSpecs: BuiltinModelSpecInput[] = [];
+	for (const source of sources) {
+		for (const model of source.models) {
+			if (typeof model?.id !== "string" || model.id === "") continue;
+			configSpecs.push({
+				provider: source.provider,
+				id: model.id,
+				...(typeof model.name === "string" ? { name: model.name } : {}),
+				...(typeof model.contextWindow === "number" ? { contextWindow: model.contextWindow } : {}),
+				...(typeof model.maxTokens === "number" ? { maxTokens: model.maxTokens } : {}),
+				...(model.cost !== undefined ? { cost: model.cost } : {}),
+			});
+		}
+	}
+	setConfigModelSpecs(configSpecs);
 }
 
 async function readJson(path: string): Promise<Record<string, unknown>> {
@@ -130,4 +153,22 @@ export function scheduledCost(
 	const price = priceAt(entry.schedule, entry.base, atMs);
 	if (!price) return undefined;
 	return costOfUsage(usage, price);
+}
+
+/**
+ * 兜底计费：给不报 `cost` 的引擎（agy / codex / dsh 等）算钱。
+ *
+ * 优先级：分时价格（`scheduledCost`）→ 模型规格索引里的单价（用户覆写 > pi 本地配置 > 内置模型目录）。
+ * 查不到或费率全为 0 时返回 `undefined`（沿用全仓「不编 $0」口径）。
+ */
+export function fallbackCost(
+	modelRef: string | undefined | null,
+	usage: UsageTokens,
+	atMs: number,
+): number | undefined {
+	const scheduled = scheduledCost(modelRef, usage, atMs);
+	if (scheduled !== undefined) return scheduled;
+	const spec = resolveModelSpec(modelRef);
+	if (!hasNonZeroPrice(spec?.cost)) return undefined;
+	return costOfUsage(usage, spec.cost);
 }

@@ -22,7 +22,7 @@ type DshClientOptions = {
 	 * 用途：把自定义 provider / 默认模型带给 **acp** profile —— 用户通常只在 web profile
 	 * 里配了这些，而 acp 是另一套 profile，不会自动继承。
 	 */
-	patches?: string[];
+	patches?: string[] | (() => string[]);
 	log?: (text: string) => void;
 	timeoutMs?: number;
 };
@@ -38,7 +38,10 @@ const CLIENT_CAPABILITIES = {
 export function createDshClient(options: DshClientOptions = {}): DshClient {
 	return createJsonRpcStdioClient({
 		bin: options.bin ?? "dsh",
-		args: ["--profile", "acp", ...(options.patches ?? []).flatMap((file) => ["--patch", file])],
+		args: () => {
+			const patches = typeof options.patches === "function" ? options.patches() : (options.patches ?? []);
+			return ["--profile", "acp", ...patches.flatMap((file) => ["--patch", file])];
+		},
 		env: options.home ? { DSH_HOME: options.home } : undefined,
 		name: "dsh",
 		log: options.log ?? (() => {}),

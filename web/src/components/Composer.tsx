@@ -188,56 +188,77 @@ export function Composer({
 	const composerRef = useRef<HTMLDivElement>(null);
 	/** 右下角那组动作按钮（发送 / 排队 / 插队 / 停止） */
 	const actionsRef = useRef<HTMLDivElement>(null);
+	/** 手机壳状态（响应式：窗口缩窄/横竖屏切换时同步，避免手机上残留桌面长 placeholder） */
+	const [mobileShell, setMobileShell] = useState(() => currentMobileShell());
+	useEffect(() => {
+		const sync = () => setMobileShell(currentMobileShell());
+		window.addEventListener("resize", sync);
+		window.addEventListener("orientationchange", sync);
+		return () => {
+			window.removeEventListener("resize", sync);
+			window.removeEventListener("orientationchange", sync);
+		};
+	}, []);
+
+	// 标注 = 待发内容：它们和草稿、附件并列，任一样有东西，发送就该是亮的
+	const notes = annotationsAsMessage(annotations);
+	// 提示语里数的是「这一回车会真的发出去的」那几条（已放进输入框的不算：它们已经躺在草稿里了）
+	const pendingNotes = annotations.filter((item) => item.quoted !== true).length;
+	const canSend = draft.trim() !== "" || pending.length > 0 || notes !== "";
+	/** 运行中且有待发内容时会同时渲染 2~3 颗按钮（排队 / 插队 / 停止） */
+	const multiActions = running && canSend;
+
 	/**
 	 * 输入框高度跟着**内容**走，而不是只跟着打字走；CSS 的 min-height 托底。
 	 *
 	 * 模板库 / 模板编辑器的「用这个」/ 快捷短语 / 切会话恢复草稿都是外部直接改 `draft`，
 	 * 这些路径没有 input 事件，只写在 onChange 里就会让框停在一行：长文案被裁掉，还得再敲一个字才展开。
 	 *
-	 * 为什么抽成一个函数：撑高它的不只「打字」两件事 ——
-	 *   1. `draft` 变了（打字 / 模板 / 快捷短语 / 切会话恢复草稿）；
-	 *   2. 右下角按钮组的数量变了（手机上「排队 + 插队 + 停止」竖排要 114px，
-	 *      只剩一颗「停止」只要 34px，而 CSS 的 min-height 就按这个实测值算）。
-	 * 以前只在 `draft` 变化时算，于是「三颗按钮时写下 128px」的内联高度会一直撑着：
-	 * 草稿清空 / 回合结束、按钮都退回一颗了，框里下面还空两行（用户反馈的「输入框太大」）。
+	 * 空草稿（`element.value === ""`）直接清掉内联 `height`，绝不拿 `scrollHeight` 写死像素：
+	 * 否则手机上 placeholder 折行、缩放动画、或按钮切换前的旧 `min-height` 都会让 `scrollHeight`
+	 * 偏大，导致「一个字都没输入，输入框却突然很高」。
 	 */
 	const fitInputHeight = useCallback(() => {
 		const element = inputRef.current;
 		if (!element) return;
+		if (element.value === "") {
+			element.style.height = "";
+			return;
+		}
 		element.style.height = "auto";
 		element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_HEIGHT)}px`;
 	}, []);
 
-	useLayoutEffect(() => {
-		fitInputHeight();
-	}, [draft, fitInputHeight]);
 	/**
-	 * 把右下角按钮组的实际宽度写进 --composer-actions-w。
+	 * 同步右下角按钮组的实际布局尺寸到 `--composer-actions-w` / `--composer-actions-h`，
+	 * 并立即重算输入框高度。
 	 *
-	 * 这组按钮是绝对定位压在输入框里的，文字不会自己绕开它；而按钮会随状态在
-	 * 1 个（发送 / 停止，约 72px）与 3 个（排队 + 插队 + 停止，约 230px）之间切，
-	 * 宽度差一倍多 —— 所以只能实测，不能写死一个内边距。
-	 *
-	 * 高度也要测：手机上这组按钮**竖着排**（横着占屏幕宽度太狠），一列三颗比单行高得多，
-	 * 输入框得跟着长高才压得住它们（否则按钮会溢出到框外）—— 见 `--composer-actions-h`。
+	 * 用 `offsetWidth` / `offsetHeight` 而非 `getBoundingClientRect()`：
+	 * 手机双指缩放或软键盘过渡期间，getBoundingClientRect 会受 visualViewport 缩放影响失真。
 	 */
+	const syncActionsMetrics = useCallback(() => {
+		const host = composerRef.current;
+		const actions = actionsRef.current;
+		if (!host || !actions) return;
+		host.style.setProperty("--composer-actions-w", `${Math.ceil(actions.offsetWidth)}px`);
+		host.style.setProperty("--composer-actions-h", `${Math.ceil(actions.offsetHeight)}px`);
+		fitInputHeight();
+	}, [fitInputHeight]);
+
+	useLayoutEffect(() => {
+		syncActionsMetrics();
+	}, [draft, running, canSend, mobileShell, syncActionsMetrics]);
+
 	useLayoutEffect(() => {
 		const host = composerRef.current;
 		const actions = actionsRef.current;
 		if (!host || !actions) return;
-		const apply = () => {
-			const box = actions.getBoundingClientRect();
-			host.style.setProperty("--composer-actions-w", `${Math.ceil(box.width)}px`);
-			host.style.setProperty("--composer-actions-h", `${Math.ceil(box.height)}px`);
-			/* 按钮组一变，min-height 跟着变 —— 输入框得立刻重算一次，
-			   否则上一个状态留下的内联高度会把空行留在框里（见 fitInputHeight 的注释）。 */
-			fitInputHeight();
-		};
-		apply();
-		const observer = new ResizeObserver(apply);
+		syncActionsMetrics();
+		const observer = new ResizeObserver(syncActionsMetrics);
 		observer.observe(actions);
+		observer.observe(host);
 		return () => observer.disconnect();
-	}, [fitInputHeight]);
+	}, [syncActionsMetrics]);
 	/**
 	 * 快捷短语的「刚发过」闸门（毫秒时间戳）。
 	 *
@@ -931,12 +952,6 @@ export function Composer({
 		else sendMessage(text, attachments, mode);
 	};
 
-	// 标注 = 待发内容：它们和草稿、附件并列，任一样有东西，发送就该是亮的
-	const notes = annotationsAsMessage(annotations);
-	// 提示语里数的是「这一回车会真的发出去的」那几条（已放进输入框的不算：它们已经躺在草稿里了）
-	const pendingNotes = annotations.filter((item) => item.quoted !== true).length;
-	const canSend = draft.trim() !== "" || pending.length > 0 || notes !== "";
-
 	const submit = (mode: "now" | "queue" | "steer" = "now") => {
 		// 还在听写 / 倒计时就按了回车：先把语音收尾（已经写进草稿的字留着），再照常发。
 		// 倒计时中点也一样：在这里收尾等于「用户已经手动发了」，别等 0.6s 后再空发一次。
@@ -1162,7 +1177,7 @@ export function Composer({
 				</div>
 			) : null}
 
-			<div className="composer" ref={composerRef}>
+			<div className={`composer${multiActions ? " composer-has-multi-actions" : ""}`} ref={composerRef}>
 				{slashOpen && mention === null ? (
 					<SlashPalette
 						commands={slashCommands}
@@ -1211,10 +1226,14 @@ export function Composer({
 						value={draft}
 						placeholder={
 							running
-								? t(`正在跑…${sendKeyLabel}排队`, `Running… ${sendKeyLabel} to queue`)
+								? mobileShell
+									? t("正在跑…可输入排队", "Running… type to queue")
+									: t(`正在跑…${sendKeyLabel}排队`, `Running… ${sendKeyLabel} to queue`)
 								: draft.trim() === "" && notes !== ""
-									? t(`${sendKeyLabel}发送 ${pendingNotes} 条注释`, `${sendKeyLabel} to send ${pendingNotes} note(s)`)
-									: currentMobileShell()
+									? mobileShell
+										? t(`发送 ${pendingNotes} 条注释`, `Send ${pendingNotes} note(s)`)
+										: t(`${sendKeyLabel}发送 ${pendingNotes} 条注释`, `${sendKeyLabel} to send ${pendingNotes} note(s)`)
+									: mobileShell
 										? t("消息…", "Message…")
 										: t("消息…输入 / 使用命令，输入 @ 查找文件", "Message… type / for commands, @ to find a file")
 						}

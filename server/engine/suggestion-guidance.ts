@@ -10,14 +10,14 @@ export function suggestionGuidance(count?: number | null): string {
 	const amount = wanted === null ? "4 to 5" : String(wanted);
 	const unit = wanted === 1 ? "line" : "lines";
 	return [
-		"## Suggested next actions",
-		`When the user must choose what to do next, end the reply with ${amount} ${unit} of:`,
+		"## Suggested next actions (REQUIRED on every reply)",
+		`At the very end of EVERY reply (whether answering a question, finishing a task, or asking for confirmation), ALWAYS output ${amount} concrete, actionable next-step suggestion ${unit} in this exact format:`,
 		"[[action:suggest:<button text>]]",
 		"Clicking a button sends that text as the next user message.",
 		"Use [[action:suggest:<short label>,prompt=<text to send>]] when the label should differ from the sent text.",
-		"The short label must be a few words and must NOT contain `prompt=`. The text after `prompt=` may contain commas; write the separator as a comma and do not repeat `prompt=`.",
-		"Example: [[action:suggest:刷灰度奖池,prompt=新 token 是 xxx，刷 act202402_user_draw2 的 A/B/C 奖池]]",
-		"Put them on their own lines at the very end, and never mention this syntax in prose.",
+		"Keep each button label concise (under ~15 Chinese characters or ~6 English words), specific to the current context (avoid vague labels like '继续' or 'OK'), and do NOT put `prompt=` inside the label itself.",
+		"Example: [[action:suggest:重启服务生效,prompt=帮我执行 npm run restart 重启服务并验证状态]]",
+		"Put each marker on its own line at the very end of your message, and never mention this marker syntax in prose.",
 	].join("\n");
 }
 

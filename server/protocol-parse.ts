@@ -98,6 +98,9 @@ function sideOf(value: unknown): "left" | "right" | null {
 /** 画布写操作的公共校验：会话 id 必须是字符串，节点 id 只收安全字符（与 canvas.ts 一致） */
 const CANVAS_NODE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 
+/** 节点类型白名单，与 `session/canvas.ts` 的 `KINDS` 保持一致（`task` 是默认值，落盘时不写） */
+const CANVAS_KINDS: readonly string[] = ["task", "milestone", "risk", "doc", "decision"];
+
 /** 可选 parent（= 子计划挂在哪一步下面）；不传就是主图 */
 function optionalParent(value: unknown): { ok: boolean; parent?: string } {
 	if (value === undefined) return { ok: true };
@@ -365,9 +368,16 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		if (!CANVAS_NODE_ID.test(nodeId.trim())) return null;
 		const title = payload.title;
 		const detail = payload.detail;
+		/**
+		 * 改**类型**（风险 / 决策卡处理完想换回普通任务）走的是同一条请求，只带 kind、
+		 * 不带标题说明。原来这里只认 title/detail，前端发 `{ kind }` 会被当成坏载荷 ——
+		 * 表现就是「换个类型报 protocol.bad_payload」。（2026-12-02）
+		 */
+		const kind = payload.kind;
 		if (title !== undefined && typeof title !== "string") return null;
 		if (detail !== undefined && typeof detail !== "string") return null;
-		if (title === undefined && detail === undefined) return null;
+		if (kind !== undefined && !(typeof kind === "string" && CANVAS_KINDS.includes(kind.trim()))) return null;
+		if (title === undefined && detail === undefined && kind === undefined) return null;
 		const parent = optionalParent(payload.parent);
 		if (!parent.ok) return null;
 		return {
@@ -378,6 +388,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 				nodeId: nodeId.trim(),
 				...(typeof title === "string" ? { title } : {}),
 				...(typeof detail === "string" ? { detail } : {}),
+				...(typeof kind === "string" ? { kind: kind.trim() } : {}),
 				...(parent.parent === undefined ? {} : { parent: parent.parent }),
 			},
 		};

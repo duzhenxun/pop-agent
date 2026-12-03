@@ -252,8 +252,8 @@
 	right: 16px;
 	/* 麦克风浮条在 bottom: 96px、直径 46px：这里放它上面一格，两者不打架 */
 	bottom: 150px;
-	/* 和麦克风同一层（45）：弹窗遮罩（50）打开时会被盖住，不会浮到设置面板上 */
-	z-index: 45;
+	/* 低于移动端抽屉遮罩（39）、全屏预览面板（35）、底部模型抽屉（55）和弹窗（50/60），避免浮在浮层上面 */
+	z-index: 20;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -438,10 +438,11 @@
 	}
 }
 
-/* 手机：跟着麦克风一起往上让（麦克风在 120px / 42px） */
+/* 手机：贴着可视化视口底边上方 176px（宠物高 64px，240 = 176 + 64；不用 transform 以免影响用户手动拖拽后的内联 top） */
 .is-mobile-shell .speech-pet {
 	right: 12px;
-	bottom: 176px;
+	bottom: auto;
+	top: max(calc(var(--vvtop, 0px) + var(--appbar-h, 46px) + 8px), calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - 240px));
 }
 
 /* 设置里选形象的那排按钮（🐱🦊🐰🐧）：选中那颗描一圈主色 + 底色稍实 */
@@ -542,6 +543,8 @@
 	   注意必须是 `relative` 而不是 `static`：里面的进度环（`.voice-mic-ring`）是绝对定位的，
 	   `static` 会让它去找更外层的定位父级 —— 结果那个环被拉成罩住整个输入框的大椭圆。 */
 	position: relative;
+	/* 内联在输入框里，清掉浮动款的 z-index: 45，否则手机上会穿透抽屉（40）、预览面板（35）和模型底栏 */
+	z-index: auto;
 	/* 基础样式是给**浮动款**写的（`right: 16px; bottom: 96px`）。
 	   在 relative 下这些会变成「相对自身偏移」—— 不重置的话按钮会被顶到输入框上面去。 */
 	top: auto;

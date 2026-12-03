@@ -20,8 +20,12 @@ export type ClientSink = { send: (payload: string) => void };
 
 type HandleDeps = {
 	runtime: Runtime;
-	/** 哪个客户端发的（ADR-0033：会话视图按它区分） */
+	/** 哪个客户端发的（ADR-0033：会话与引擎视图按它区分） */
 	clientId?: string;
+	/** 多引擎池模式下的按客户端切引擎回调（不传则回落到 runtime.setEngine） */
+	setEngine?: (engine: string, clientId?: string) => Promise<{ ok: true } | { ok: false; error: ProtocolError }>;
+	/** 共享设置改动后的跨引擎内存同步钩子 */
+	afterSettingsChange?: () => void;
 	/**
 	 * 回包：`{ ok: true }` 是「做成了、没有载荷」，`{ ok: true, result }` 是「做成了、带上载荷」。
 	 * **载荷一定要塞进 `result`**（`reply()` 只转发这一格，见 server/index.ts）；
@@ -99,8 +103,14 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				);
 				return;
 			case "set_engine":
-				// 零重启切引擎：项目 / 模型 / 能力都跟着新引擎走（engine-switch.ts）
-				deps.reply(socket, request.id, await deps.runtime.setEngine(request.payload.engine));
+				// 零重启切引擎：多引擎池模式下只切当前标签页视图，原引擎继续在后台跑
+				deps.reply(
+					socket,
+					request.id,
+					deps.setEngine
+						? await deps.setEngine(request.payload.engine, deps.clientId)
+						: await deps.runtime.setEngine(request.payload.engine),
+				);
 				return;
 			case "approve":
 				deps.reply(socket, request.id, deps.runtime.approve(request.payload.requestId, request.payload.decision));
@@ -206,14 +216,22 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				deps.reply(
 					socket,
 					request.id,
-					deps.runtime.canvasDelete(request.payload.conversationId, request.payload.ids, request.payload.parent ?? null),
+					deps.runtime.canvasDelete(
+						request.payload.conversationId,
+						request.payload.ids,
+						request.payload.parent ?? null,
+					),
 				);
 				return;
 			case "canvas_move":
 				deps.reply(
 					socket,
 					request.id,
-					deps.runtime.canvasMove(request.payload.conversationId, request.payload.moves, request.payload.parent ?? null),
+					deps.runtime.canvasMove(
+						request.payload.conversationId,
+						request.payload.moves,
+						request.payload.parent ?? null,
+					),
 				);
 				return;
 			case "canvas_link":
@@ -278,6 +296,7 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 						{
 							...(request.payload.title === undefined ? {} : { title: request.payload.title }),
 							...(request.payload.detail === undefined ? {} : { detail: request.payload.detail }),
+							...(request.payload.kind === undefined ? {} : { kind: request.payload.kind }),
 						},
 						request.payload.parent ?? null,
 					),
@@ -327,7 +346,9 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				return;
 			}
 			case "set_settings": {
-				deps.reply(socket, request.id, await deps.runtime.applySettings(request.payload));
+				const result = await deps.runtime.applySettings(request.payload);
+				if (result.ok) deps.afterSettingsChange?.();
+				deps.reply(socket, request.id, result);
 				return;
 			}
 			case "get_state": {

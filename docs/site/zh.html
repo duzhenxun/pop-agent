@@ -52,7 +52,7 @@
   "isAccessibleForFree": true,
   "license": "https://opensource.org/license/mit",
   "codeRepository": "https://github.com/duzhenxun/pop-agent",
-  "downloadUrl": "https://github.com/duzhenxun/pop-agent/releases/download/v0.1.9/PopAgent-0.1.9-arm64.dmg",
+  "downloadUrl": "https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg",
   "installUrl": "https://www.npmjs.com/package/pop-agent",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
   "author": { "@type": "Person", "name": "duzhenxun", "url": "https://github.com/duzhenxun" },
@@ -155,12 +155,10 @@ var _hmt = _hmt || [];
           <a href="#specials"><i>⑥</i><b>远程控制</b></a>
         </div>
         <div class="hero-actions">
-          <!-- 直链用带版本号的文件名（PopAgent-0.1.9-arm64.dmg）：下到本地能直接分辨是哪个版本，
-               不用那个固定叫 PopAgent-macOS-arm64.dmg 的别名。
-               发版时这两处一起改：下面的 href + 页头 JSON-LD 的 downloadUrl。
-               不发 /releases/latest 页面：那里还有 yml 和 blockmap，很容易点错文件。
+          <!-- 直链对齐 electron-builder.yml 的固定产物名（PopAgent-macOS-arm64.dmg），
+               走 releases/latest/download/，发 0.1.10 及后续版本无需再手改直链。
                Apple Silicon only，所以 title 里写清楚。 -->
-          <a class="btn btn-primary" href="https://github.com/duzhenxun/pop-agent/releases/download/v0.1.9/PopAgent-0.1.9-arm64.dmg" title="Apple Silicon · .dmg · 约 160 MB" data-cta="download-mac" target="_blank" rel="noreferrer">下载 macOS App（.dmg）</a>
+          <a class="btn btn-primary" href="https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg" title="Apple Silicon · .dmg · 约 160 MB" data-cta="download-mac" target="_blank" rel="noreferrer">下载 macOS App（.dmg）</a>
           <div class="install-pill">
             <code>npm -g install pop-agent</code>
             <button class="icon-btn" data-copy="npm -g install pop-agent" data-cta="copy-install-command" title="复制安装命令" aria-label="复制安装命令">⧉</button>

@@ -72,6 +72,7 @@ html.is-mobile-shell {
 	overflow-y: hidden;
 	/* 横滑时别把整页一起带着拖（iOS 的橡皮筋） */
 	overscroll-behavior-x: contain;
+	touch-action: pan-x;
 	/* 滚动条：Firefox / IE 老写法 / WebKit */
 	scrollbar-width: none;
 	-ms-overflow-style: none;

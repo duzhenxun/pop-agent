@@ -13,11 +13,54 @@
  * 测速（`capabilities.modelProbe`）是本面板唯一会**替用户花钱**的动作：真跑一个最小回合，
  * 所以按个确认、顺序跑、可随时停。
  */
-import { useEffect, useRef, useState } from "react";
-import { probeModel } from "../ws.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	fetchEngineQuota,
+	lookupModelSpec,
+	probeModel,
+	resetModelSpec,
+	saveModelSpec,
+	type EngineQuotaView,
+} from "../ws.ts";
 import { groupEngineModels, modelShortLabel } from "../engine-model-groups.ts";
 import type { ModelOption, Snapshot } from "../types.ts";
 import { useT } from "../use-language.ts";
+import { EngineQuotaSection } from "./EngineQuotaSection.tsx";
+
+type SpecForm = {
+	contextWindow: string;
+	maxTokens: string;
+	input: string;
+	output: string;
+	cacheRead: string;
+	cacheWrite: string;
+};
+
+function formFromModel(model: ModelOption): SpecForm {
+	const num = (value: number | undefined): string => (value === undefined ? "" : String(value));
+	return {
+		contextWindow: num(model.contextWindow),
+		maxTokens: num(model.maxTokens),
+		input: num(model.cost?.input),
+		output: num(model.cost?.output),
+		cacheRead: num(model.cost?.cacheRead),
+		cacheWrite: num(model.cost?.cacheWrite),
+	};
+}
+
+function formatSpecTokens(value: number): string {
+	const trim = (text: string) => text.replace(/\.?0+$/, "");
+	if (value < 1000) return String(value);
+	if (value < 1_000_000) return `${trim((value / 1000).toFixed(1))}K`;
+	return `${trim((value / 1_000_000).toFixed(2))}M`;
+}
+
+function formatRate(value: number): string {
+	return `$${Number(value.toFixed(4))}`;
+}
+
+const QUOTA_TAB_ID = "__quota__";
+const QUOTA_ENGINES = new Set(["agy", "codex"]);
 
 export function EngineModelsPanel(props: {
 	snapshot: Snapshot | null;
@@ -35,9 +78,66 @@ export function EngineModelsPanel(props: {
 	});
 	const canProbe = snapshot?.engineCapabilities.modelProbe === true;
 
-	/** 右栏看的是哪一组（切引擎 / 模型表变了就回到第一组） */
+	/** 账户剩余额度：agy 始终展示入口；codex 仅在探测为 ChatGPT 订阅账号（supported=true）时展示入口 */
+	const [quotaState, setQuotaState] = useState<{
+		engine: string;
+		supported: boolean;
+		quota: EngineQuotaView | null;
+		loading: boolean;
+		error: string | null;
+	}>({ engine: "", supported: false, quota: null, loading: false, error: null });
+
+	const loadQuota = useCallback(
+		async (targetEngine: string, force: boolean) => {
+			if (!QUOTA_ENGINES.has(targetEngine)) {
+				setQuotaState({ engine: targetEngine, supported: false, quota: null, loading: false, error: null });
+				return;
+			}
+			setQuotaState((prev) => ({
+				engine: targetEngine,
+				supported: prev.engine === targetEngine ? prev.supported : targetEngine === "agy",
+				quota: prev.engine === targetEngine ? prev.quota : null,
+				loading: true,
+				error: null,
+			}));
+			const result = await fetchEngineQuota(force);
+			setQuotaState((prev) => {
+				if (prev.engine !== targetEngine) return prev;
+				if (!result.ok) {
+					return {
+						...prev,
+						loading: false,
+						error: result.message ?? t("获取额度失败", "Failed to load quota"),
+					};
+				}
+				const supported = result.supported === true;
+				return {
+					engine: targetEngine,
+					supported,
+					quota: supported ? (result.quota ?? null) : null,
+					loading: false,
+					error: null,
+				};
+			});
+		},
+		[t],
+	);
+
+	useEffect(() => {
+		if (!QUOTA_ENGINES.has(engine)) {
+			setQuotaState({ engine, supported: false, quota: null, loading: false, error: null });
+			return;
+		}
+		void loadQuota(engine, false);
+	}, [engine, loadQuota]);
+
+	const hasQuota =
+		engine === "agy" || (engine === "codex" && quotaState.engine === "codex" && quotaState.supported);
+
+	/** 右栏看的是哪一组（`__quota__` = 账户剩余额度；否则为对应供应商，切引擎回到默认） */
 	const [selected, setSelected] = useState<string | null>(null);
-	const current = groups.find((group) => group.id === selected) ?? groups[0] ?? null;
+	const quotaSelected = hasQuota && selected === QUOTA_TAB_ID;
+	const current = quotaSelected ? null : (groups.find((group) => group.id === selected) ?? groups[0] ?? null);
 	/** 左栏里展开模型的那一组（pi 的交互：点一下选中并展开，再点只收起） */
 	const [expanded, setExpanded] = useState<string | null>(null);
 	/** 整列服务商可以收起（与 pi 的左栏同一个开关） */
@@ -74,6 +174,109 @@ export function EngineModelsPanel(props: {
 	const [probingModel, setProbingModel] = useState<string | null>(null);
 	const [probeBatch, setProbeBatch] = useState<{ done: number; total: number } | null>(null);
 	const probeAbort = useRef<AbortController | null>(null);
+
+	/** 行内规格/价格编辑器：一次只展开一个模型 */
+	const [editingId, setEditingId] = useState<string | null>(null);
+	const [form, setForm] = useState<SpecForm>({
+		contextWindow: "",
+		maxTokens: "",
+		input: "",
+		output: "",
+		cacheRead: "",
+		cacheWrite: "",
+	});
+	const [busySpec, setBusySpec] = useState<"lookup" | "save" | "reset" | null>(null);
+	const [specFeedback, setSpecFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+	useEffect(() => {
+		setSelected(null);
+		setExpanded(null);
+	}, [engine]);
+
+	useEffect(() => {
+		setEditingId(null);
+		setSpecFeedback(null);
+	}, [engine, current?.id]);
+
+	const openEditor = (model: ModelOption) => {
+		if (editingId === model.id) {
+			setEditingId(null);
+			setSpecFeedback(null);
+			return;
+		}
+		setEditingId(model.id);
+		setForm(formFromModel(model));
+		setSpecFeedback(null);
+	};
+
+	const setField = <K extends keyof SpecForm>(key: K, value: SpecForm[K]) => {
+		setForm((prev) => ({ ...prev, [key]: value }));
+		setSpecFeedback(null);
+	};
+
+	const runLookup = async (modelId: string) => {
+		if (busySpec) return;
+		setBusySpec("lookup");
+		setSpecFeedback(null);
+		const res = await lookupModelSpec(modelId);
+		setBusySpec(null);
+		if (!res.ok || !res.spec) {
+			setSpecFeedback({ ok: false, text: res.message ?? t("没查到该模型规格", "Model spec not found") });
+			return;
+		}
+		const { spec } = res;
+		setForm({
+			contextWindow: spec.contextWindow === null ? "" : String(spec.contextWindow),
+			maxTokens: spec.maxTokens === null ? "" : String(spec.maxTokens),
+			input: spec.cost ? String(spec.cost.input ?? "") : "",
+			output: spec.cost ? String(spec.cost.output ?? "") : "",
+			cacheRead: spec.cost ? String(spec.cost.cacheRead ?? "") : "",
+			cacheWrite: spec.cost ? String(spec.cost.cacheWrite ?? "") : "",
+		});
+		setSpecFeedback({
+			ok: true,
+			text:
+				spec.source === "models.dev"
+					? t("已从 models.dev 填入，请确认后保存", "Filled from models.dev — review and save")
+					: t("已从内置模型表填入，请确认后保存", "Filled from built-in catalog — review and save"),
+		});
+	};
+
+	const runSave = async (modelId: string) => {
+		if (busySpec) return;
+		setBusySpec("save");
+		setSpecFeedback(null);
+		const res = await saveModelSpec(modelId, {
+			contextWindow: form.contextWindow,
+			maxTokens: form.maxTokens,
+			cost: {
+				input: form.input,
+				output: form.output,
+				cacheRead: form.cacheRead,
+				cacheWrite: form.cacheWrite,
+			},
+		});
+		setBusySpec(null);
+		if (!res.ok) {
+			setSpecFeedback({ ok: false, text: res.message ?? t("保存失败", "Failed to save") });
+			return;
+		}
+		setSpecFeedback({ ok: true, text: t("已保存并生效", "Saved and applied") });
+	};
+
+	const runReset = async (modelId: string) => {
+		if (busySpec) return;
+		setBusySpec("reset");
+		setSpecFeedback(null);
+		const res = await resetModelSpec(modelId);
+		setBusySpec(null);
+		if (!res.ok) {
+			setSpecFeedback({ ok: false, text: res.message ?? t("恢复失败", "Failed to reset") });
+			return;
+		}
+		setEditingId(null);
+		setSpecFeedback(null);
+	};
 
 	const runProbe = async (ids: string[]) => {
 		if (ids.length === 0 || probingModel !== null) return;
@@ -114,6 +317,23 @@ export function EngineModelsPanel(props: {
 	return (
 		<div className="prov-shell engine-models" style={{ "--prov-list-width": `${listWidth}px` } as React.CSSProperties}>
 			<aside className="prov-list">
+				{hasQuota ? (
+					<div className="prov-quota-nav">
+						<button
+							type="button"
+							className={`prov-item${quotaSelected ? " prov-item-on" : ""}`}
+							onClick={() => setSelected(QUOTA_TAB_ID)}
+							title={t("查看当前账户的剩余额度与刷新倒计时", "View account quota and reset countdown")}
+						>
+							<span className="prov-item-name">
+								<span className="prov-quota-icon" aria-hidden="true">
+									◔
+								</span>
+								<span className="prov-item-label">{t("账户剩余额度", "Account quota")}</span>
+							</span>
+						</button>
+					</div>
+				) : null}
 				<button
 					type="button"
 					className="prov-list-head prov-list-toggle"
@@ -202,114 +422,300 @@ export function EngineModelsPanel(props: {
 			<section className="prov-detail">
 				<div className="prov-tabs">
 					<span className="prov-engine-badge">{props.engineOption?.badge ?? engine.toUpperCase()}</span>
-					<strong className="prov-detail-title">{current?.label ?? engineLabel}</strong>
+					<strong className="prov-detail-title">
+						{quotaSelected ? t("账户剩余额度", "Account quota") : (current?.label ?? engineLabel)}
+					</strong>
 					<span className="topbar-spacer" />
-					<span className="side-panel-count">
-						{current ? current.models.length : 0} {t("个模型", "models")}
-					</span>
-					{canProbe && current && current.models.length > 0 ? (
+					{quotaSelected ? null : (
 						<>
-							<button
-								type="button"
-								className="btn btn-tiny"
-								disabled={probingModel !== null}
-								title={t(
-									"对每个模型各发一次真实请求（会消耗少量额度），测首字延迟与出字速度",
-									"Sends one real request per model (costs a little quota) and measures time-to-first-token and tokens/s",
-								)}
-								onClick={() => {
-									if (
-										!window.confirm(
-											t(
-												`会对 ${current.models.length} 个模型各发一次真实请求（消耗少量额度），继续？`,
-												`This sends one real request per model (${current.models.length} total) and spends a little quota. Continue?`,
-											),
-										)
-									)
-										return;
-									void runProbe(current.models.map((model) => model.id));
-								}}
-							>
-								{probeBatch
-									? t(
-											`测速中… ${probeBatch.done}/${probeBatch.total}`,
-											`Testing… ${probeBatch.done}/${probeBatch.total}`,
-										)
-									: t("⏱ 批量测速", "⏱ Test speed")}
-							</button>
-							{probeBatch ? (
-								<button
-									type="button"
-									className="btn btn-tiny btn-danger"
-									title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
-									onClick={() => probeAbort.current?.abort()}
-								>
-									■ {t("停止", "Stop")}
-								</button>
+							<span className="side-panel-count">
+								{current ? current.models.length : 0} {t("个模型", "models")}
+							</span>
+							{canProbe && current && current.models.length > 0 ? (
+								<>
+									<button
+										type="button"
+										className="btn btn-tiny"
+										disabled={probingModel !== null}
+										title={t(
+											"对每个模型各发一次真实请求（会消耗少量额度），测首字延迟与出字速度",
+											"Sends one real request per model (costs a little quota) and measures time-to-first-token and tokens/s",
+										)}
+										onClick={() => {
+											if (
+												!window.confirm(
+													t(
+														`会对 ${current.models.length} 个模型各发一次真实请求（消耗少量额度），继续？`,
+														`This sends one real request per model (${current.models.length} total) and spends a little quota. Continue?`,
+													),
+												)
+											)
+												return;
+											void runProbe(current.models.map((model) => model.id));
+										}}
+									>
+										{probeBatch
+											? t(
+													`测速中… ${probeBatch.done}/${probeBatch.total}`,
+													`Testing… ${probeBatch.done}/${probeBatch.total}`,
+												)
+											: t("⏱ 批量测速", "⏱ Test speed")}
+									</button>
+									{probeBatch ? (
+										<button
+											type="button"
+											className="btn btn-tiny btn-danger"
+											title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
+											onClick={() => probeAbort.current?.abort()}
+										>
+											■ {t("停止", "Stop")}
+										</button>
+									) : null}
+								</>
 							) : null}
 						</>
-					) : null}
+					)}
 				</div>
 
 				<div className="prov-detail-body">
-					<p className="prov-engine-note">
-						{t(
-							"这些是引擎自己报上来的模型（codex 读 model/list，claude / opencode / dsh 读会话里的模型表），本工作台不改它。换模型用输入区的模型下拉；测速是让引擎真跑一个最小回合，不读它的凭证。",
-							"These models come straight from the engine (codex via model/list, claude / opencode / dsh via their session model table); this workbench does not edit them. Switch models from the composer; testing runs one minimal turn inside the engine and never touches its credentials.",
-						)}
-					</p>
-					{current === null ? (
-						<div className="side-panel-hint">
-							{models.length === 0
-								? t(
-										"引擎还没报上来任何模型：先新建一个会话（claude / opencode 要开会话才拿得到模型表），或确认引擎已装好并登录。",
-										"The engine has not reported any models yet: create a conversation first (claude / opencode only expose their model table once a session exists), or check that the engine is installed and signed in.",
-									)
-								: t("左边挑一个供应商看模型。", "Pick a provider on the left to see its models.")}
-						</div>
+					{quotaSelected ? (
+						<EngineQuotaSection
+							engine={engine}
+							hideTitle
+							quota={quotaState.engine === engine ? quotaState.quota : null}
+							loading={quotaState.engine === engine ? quotaState.loading : false}
+							error={quotaState.engine === engine ? quotaState.error : null}
+							onRefresh={() => void loadQuota(engine, true)}
+						/>
 					) : (
-						<div className="engine-model-list">
+						<>
+							<p className="prov-engine-note">
+								{t(
+									"模型列表来自引擎本身（agy / codex / claude / opencode / dsh），上下文窗口、最大输出与价格会自动匹配内置目录；点每行「编辑」可查 models.dev 或手动覆写，只保存在本机工作台，不改引擎自身配置。",
+									"Models come from the engine (agy / codex / claude / opencode / dsh); context window, max output and pricing are auto-matched from the built-in catalog. Click Edit on any model to fetch from models.dev or override locally without touching the engine's own config.",
+								)}
+							</p>
+							{current === null ? (
+								<div className="side-panel-hint">
+									{models.length === 0
+										? t(
+												"引擎还没报上来任何模型：先新建一个会话（claude / opencode 要开会话才拿得到模型表），或确认引擎已装好并登录。",
+												"The engine has not reported any models yet: create a conversation first (claude / opencode only expose their model table once a session exists), or check that the engine is installed and signed in.",
+											)
+										: t("左边挑一个供应商看模型。", "Pick a provider on the left to see its models.")}
+								</div>
+							) : (
+								<div className="engine-model-list">
 							{current.models.map((model) => {
 								const result = probeResults[model.id];
 								const isCurrent = model.id === currentModelId;
+								const isEditing = editingId === model.id;
+								const hasLimits = Boolean(model.contextWindow || model.maxTokens);
+								const limitsText = hasLimits
+									? `${model.contextWindow ? formatSpecTokens(model.contextWindow) : "—"} / ${model.maxTokens ? formatSpecTokens(model.maxTokens) : "—"}`
+									: null;
+								const limitsTitle = hasLimits
+									? t(
+											`上下文窗口 ${model.contextWindow?.toLocaleString() ?? "未知"} · 最大输出 ${model.maxTokens?.toLocaleString() ?? "未知"}`,
+											`Context window ${model.contextWindow?.toLocaleString() ?? "unknown"} · Max output ${model.maxTokens?.toLocaleString() ?? "unknown"}`,
+										)
+									: undefined;
+								const hasPrice = Boolean(
+									model.cost &&
+										(model.cost.input > 0 ||
+											model.cost.output > 0 ||
+											model.cost.cacheRead > 0 ||
+											model.cost.cacheWrite > 0),
+								);
+								const priceText =
+									hasPrice && model.cost ? `${formatRate(model.cost.input)} / ${formatRate(model.cost.output)}` : null;
+								const priceTitle =
+									hasPrice && model.cost
+										? t(
+												`每百万 tokens：输入 ${formatRate(model.cost.input)} · 输出 ${formatRate(model.cost.output)} · 缓存读 ${formatRate(model.cost.cacheRead)} · 缓存写 ${formatRate(model.cost.cacheWrite)}`,
+												`Per 1M tokens: input ${formatRate(model.cost.input)} · output ${formatRate(model.cost.output)} · cache read ${formatRate(model.cost.cacheRead)} · cache write ${formatRate(model.cost.cacheWrite)}`,
+											)
+										: undefined;
 								return (
-									<div className={`engine-model-row${isCurrent ? " engine-model-row-on" : ""}`} key={model.id}>
-										<span className="engine-model-name" title={model.id}>
-											{modelShortLabel(model)}
-										</span>
-										<span className="engine-model-id mono">{model.id}</span>
-										{isCurrent ? <span className="prov-sub-badge">{t("当前", "current")}</span> : null}
-										{canProbe ? (
-											<span className="engine-model-probe">
-												{probingModel === model.id ? (
-													<span className="side-panel-count">{t("测速中…", "Testing…")}</span>
-												) : result ? (
-													<span
-														className={`prov-latency${result.ok ? " prov-latency-ok" : " prov-latency-fail"}`}
-														title={result.detail}
-													>
-														{result.text}
+									<div className="engine-model-item" key={model.id}>
+										<div className={`engine-model-row${isCurrent ? " engine-model-row-on" : ""}`}>
+											<span className="engine-model-name" title={model.id}>
+												{modelShortLabel(model)}
+											</span>
+											<span className="engine-model-id mono">{model.id}</span>
+											{isCurrent ? <span className="prov-sub-badge">{t("当前", "current")}</span> : null}
+											{model.specSource === "override" ? (
+												<span className="engine-model-override-badge">{t("自定义", "custom")}</span>
+											) : null}
+											<span className="engine-model-specs mono">
+												{limitsText ? (
+													<span className="engine-model-spec-chip" title={limitsTitle}>
+														{limitsText}
 													</span>
-												) : (
+												) : null}
+												{priceText ? (
+													<span className="engine-model-spec-chip" title={priceTitle}>
+														{priceText}
+													</span>
+												) : null}
+												{!limitsText && !priceText ? (
+													<span className="engine-model-spec-empty">{t("规格未知", "No spec")}</span>
+												) : null}
+											</span>
+											<span className="engine-model-probe">
+												<button
+													type="button"
+													className="btn btn-tiny"
+													onClick={() => openEditor(model)}
+												>
+													{isEditing ? t("收起", "Close") : t("编辑", "Edit")}
+												</button>
+												{canProbe ? (
+													probingModel === model.id ? (
+														<span className="side-panel-count">{t("测速中…", "Testing…")}</span>
+													) : result ? (
+														<span
+															className={`prov-latency${result.ok ? " prov-latency-ok" : " prov-latency-fail"}`}
+															title={result.detail}
+														>
+															{result.text}
+														</span>
+													) : (
+														<button
+															type="button"
+															className="btn btn-tiny"
+															disabled={probingModel !== null}
+															title={t(
+																"发一次真实请求测这个模型（会消耗少量额度）",
+																"Sends one real request to measure this model (costs a little quota)",
+															)}
+															onClick={() => void runProbe([model.id])}
+														>
+															{t("测速", "Test")}
+														</button>
+													)
+												) : null}
+											</span>
+										</div>
+										{isEditing ? (
+											<div className="engine-model-editor">
+												<div className="engine-model-editor-grid">
+													<label className="field">
+														<span className="field-label">{t("上下文窗口（tokens）", "Context window (tokens)")}</span>
+														<input
+															className="input mono"
+															inputMode="numeric"
+															placeholder="1048576"
+															value={form.contextWindow}
+															onChange={(event) => setField("contextWindow", event.target.value)}
+														/>
+													</label>
+													<label className="field">
+														<span className="field-label">{t("最大输出（tokens）", "Max output (tokens)")}</span>
+														<input
+															className="input mono"
+															inputMode="numeric"
+															placeholder="65536"
+															value={form.maxTokens}
+															onChange={(event) => setField("maxTokens", event.target.value)}
+														/>
+													</label>
+													<label className="field">
+														<span className="field-label">{t("输入价格（$/1M）", "Input ($/1M)")}</span>
+														<input
+															className="input mono"
+															inputMode="decimal"
+															placeholder="0"
+															value={form.input}
+															onChange={(event) => setField("input", event.target.value)}
+														/>
+													</label>
+													<label className="field">
+														<span className="field-label">{t("输出价格（$/1M）", "Output ($/1M)")}</span>
+														<input
+															className="input mono"
+															inputMode="decimal"
+															placeholder="0"
+															value={form.output}
+															onChange={(event) => setField("output", event.target.value)}
+														/>
+													</label>
+													<label className="field">
+														<span className="field-label">{t("缓存读（$/1M）", "Cache read ($/1M)")}</span>
+														<input
+															className="input mono"
+															inputMode="decimal"
+															placeholder="0"
+															value={form.cacheRead}
+															onChange={(event) => setField("cacheRead", event.target.value)}
+														/>
+													</label>
+													<label className="field">
+														<span className="field-label">{t("缓存写（$/1M）", "Cache write ($/1M)")}</span>
+														<input
+															className="input mono"
+															inputMode="decimal"
+															placeholder="0"
+															value={form.cacheWrite}
+															onChange={(event) => setField("cacheWrite", event.target.value)}
+														/>
+													</label>
+												</div>
+												{specFeedback ? (
+													<div className={specFeedback.ok ? "side-ok" : "side-panel-hint side-error"}>
+														{specFeedback.text}
+													</div>
+												) : null}
+												<div className="engine-model-editor-actions">
 													<button
 														type="button"
 														className="btn btn-tiny"
-														disabled={probingModel !== null}
-														title={t(
-															"发一次真实请求测这个模型（会消耗少量额度）",
-															"Sends one real request to measure this model (costs a little quota)",
-														)}
-														onClick={() => void runProbe([model.id])}
+														disabled={busySpec !== null}
+														onClick={() => void runLookup(model.id)}
 													>
-														{t("测速", "Test")}
+														{busySpec === "lookup"
+															? t("查询中…", "Fetching…")
+															: t("自动获取 (models.dev)", "Auto-fill (models.dev)")}
 													</button>
-												)}
-											</span>
+													{model.specSource === "override" ? (
+														<button
+															type="button"
+															className="btn btn-tiny"
+															disabled={busySpec !== null}
+															onClick={() => void runReset(model.id)}
+														>
+															{busySpec === "reset" ? t("恢复中…", "Resetting…") : t("恢复默认", "Reset default")}
+														</button>
+													) : null}
+													<span className="topbar-spacer" />
+													<button
+														type="button"
+														className="btn btn-tiny"
+														disabled={busySpec !== null}
+														onClick={() => {
+															setEditingId(null);
+															setSpecFeedback(null);
+														}}
+													>
+														{t("取消", "Cancel")}
+													</button>
+													<button
+														type="button"
+														className="btn btn-tiny btn-primary"
+														disabled={busySpec !== null}
+														onClick={() => void runSave(model.id)}
+													>
+														{busySpec === "save" ? t("保存中…", "Saving…") : t("保存", "Save")}
+													</button>
+												</div>
+											</div>
 										) : null}
 									</div>
 								);
 							})}
-						</div>
+								</div>
+							)}
+						</>
 					)}
 				</div>
 			</section>

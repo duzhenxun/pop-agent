@@ -12,9 +12,16 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PiProject } from "../protocol.js";
+import { createAgySessionsProvider } from "./agy-sessions.js";
+import { createAgyClient, resolveAgyDataLocation } from "./agy-transport.js";
 import { createBuiltinEngineRegistry } from "./builtin.js";
 import type { CodexSubagentPolicy } from "./codex.js";
-import { enabledSubagentSpecs, readSubagentSettings } from "../subagents/profile-store.js";
+import {
+	dshSubagentGuidance,
+	opencodeSubagentConfigJson,
+	readSubagentPolicy,
+	type SubagentPolicy,
+} from "../subagents/policy.js";
 import { createEngineCatalog, type EngineCatalog } from "./catalog.js";
 import { createClaudeSessionsProvider } from "./claude-sessions.js";
 import { createClaudeClient } from "./claude-transport.js";
@@ -25,6 +32,8 @@ import { createDshClient } from "./dsh-transport.js";
 import { writeDshSuggestionPatch } from "./dsh-prompt-patch.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
+import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
+import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
 import { createDshSessionsProvider } from "./dsh-sessions.js";
 import { createOpencodeSessionsProvider } from "./opencode-sessions.js";
 import { readOpencodeSessionDirs } from "./opencode-projects.js";
@@ -91,6 +100,11 @@ export function createEngineWiring(options: {
 	claudeBin: string;
 	claudeArgs?: string[];
 	claudeModel?: string | null;
+	/** Antigravity 的 CLI（`agy`）+ 数据目录 + 额外参数 + 新会话默认模型 */
+	agyBin: string;
+	agyAppDataDir?: string | null;
+	agyArgs?: string[];
+	agyModel?: string | null;
 	/** 当前工作区（新会话默认目录；也当 opencode 子进程的 cwd） */
 	workspace: string;
 	/** pi 的历史会话扫描器（index 用 piAgentDir + dataDir 装配） */
@@ -118,8 +132,12 @@ export function createEngineWiring(options: {
 	cron?: () => import("../cron/tool.js").CronToolPort | null;
 	/** 外观字号工具的宿主端口（ADR-0050）：只接给 pi */
 	appearance?: () => import("../session/appearance.js").AppearancePort | null;
-	/** 画布工具的宿主端口：只接给 pi（工具是 SDK 的扩展点） */
+	/** 画布工具的宿主端口：pi 走 SDK 扩展，ACP 引擎走 `acpMcpServers` */
 	canvas?: () => import("../session/canvas.js").CanvasPort | null;
+	/** 后台任务工具的宿主端口：pi 走 SDK 扩展，ACP 引擎走 `acpMcpServers` */
+	backgroundTasks?: () => import("../session/background-tasks.js").BackgroundTaskPort | null;
+	acpMcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 }): EngineWiring {
 	const codexClient = createCodexClient({
 		bin: options.codexBin,
@@ -127,31 +145,40 @@ export function createEngineWiring(options: {
 		log: (text) => options.onLog(text, { engine: "codex" }),
 	});
 
+	const subagentPolicy = (): SubagentPolicy => readSubagentPolicy(options.subagentAgentDir);
+
 	/**
-	 * dsh 的 patch 叠加层：把「自定义 provider / 默认模型」带给 acp profile。
-	 * 顺序 = 环境变量里显式给的 → 用户目录里的 `*.yml`（按文件名）。
+	 * dsh 的 patch 叠加层：每次拉起 dsh 子进程时现写最新提示词与子代理开关，
+	 * 顺序 = 工作台生成的系统提示 patch → 环境变量里显式给的 → 用户目录里的 `*.yml`（按文件名）。
 	 */
 	const patchDir = options.dshPatchDir;
-	/**
-	 * 「下一步建议」+「动手前先说话」：dsh 只能靠 patch 叠加层带进去
-	 * （ACP 的 session/new 没有系统提示字段）。写在工作台自己的临时目录，
-	 * **不**混进用户的 `dsh-patches`；排在最前面，用户自己写的 patch 仍有最终决定权。
-	 */
-	const suggestionPatchFile = writeDshSuggestionPatch(
-		join(tmpdir(), "pop-agent"),
-		[suggestionGuidance(options.thinkCount?.() ?? null), NARRATE_GUIDANCE].join("\n\n"),
-	);
-	const patchFiles = [
-		suggestionPatchFile,
-		...(options.dshPatches ?? []),
-		...(patchDir && existsSync(patchDir)
-			? readdirSync(patchDir)
-					.filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
-					.sort()
-					.map((name) => join(patchDir, name))
-			: []),
-	].filter((file) => existsSync(file));
-	if (patchFiles.length > 0) options.onLog(`dsh：加载 ${patchFiles.length} 个 patch 叠加层`, { files: patchFiles });
+	const buildDshPatchFiles = (): string[] => {
+		const plan = subagentPolicy();
+		const suggestionPatchFile = writeDshSuggestionPatch(
+			join(tmpdir(), "pop-agent"),
+			[
+				suggestionGuidance(options.thinkCount?.() ?? null),
+				NARRATE_GUIDANCE,
+				...(options.acpMcpServers ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+				...(options.subagentAgentDir ? [dshSubagentGuidance(plan)] : []),
+			].join("\n\n"),
+			{ subagentsEnabled: plan.enabled },
+		);
+		return [
+			suggestionPatchFile,
+			...(options.dshPatches ?? []),
+			...(patchDir && existsSync(patchDir)
+				? readdirSync(patchDir)
+						.filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
+						.sort()
+						.map((name) => join(patchDir, name))
+				: []),
+		].filter((file) => existsSync(file));
+	};
+	const initialPatches = buildDshPatchFiles();
+	if (initialPatches.length > 0) {
+		options.onLog(`dsh：加载 ${initialPatches.length} 个 patch 叠加层`, { files: initialPatches });
+	}
 	// 自定义 provider 的「默认模型」：patch 里的 agent-default-model 不会被 ACP 带到
 	// session/new 的 configOptions（实测），所以这里用一个伴随文件显式指定。
 	const defaultModel = options.dshModel ?? (patchDir ? readDshDefaultModel(patchDir) : null);
@@ -159,17 +186,23 @@ export function createEngineWiring(options: {
 	const dshClient = createDshClient({
 		bin: options.dshBin,
 		home: options.dshHome ?? undefined,
-		patches: patchFiles,
+		patches: buildDshPatchFiles,
 		log: (text) => options.onLog(text, { engine: "dsh" }),
 	});
 
 	/**
 	 * opencode 的 ACP 客户端（懒启动：机器上没装 opencode 也能正常起工作台，切到它才拉起）。
-	 * 会话清单与引擎共用同一个子进程。
+	 * 会话清单与引擎共用同一个子进程；每次启动时通过 OPENCODE_CONFIG_CONTENT 动态注入子代理模板与权限。
 	 */
 	const opencodeClient = createOpencodeClient({
 		bin: options.opencodeBin,
 		args: options.opencodeArgs,
+		env: () =>
+			options.subagentAgentDir
+				? {
+						OPENCODE_CONFIG_CONTENT: opencodeSubagentConfigJson(subagentPolicy()),
+					}
+				: {},
 		// 别让它继承宿主进程的目录：opencode 的项目上下文跟着 cwd 走
 		cwd: options.workspace,
 		log: (text) => options.onLog(text, { engine: "opencode" }),
@@ -221,21 +254,37 @@ export function createEngineWiring(options: {
 	});
 
 	/**
+	 * Antigravity 的 ACP 客户端（懒启动；默认对齐 `~/.gemini/antigravity` 与桌面端共用会话）。
+	 * 会话清单（`session/list`）与引擎实例复用同一个子进程。
+	 */
+	const agyLocation = resolveAgyDataLocation({ appDataDir: options.agyAppDataDir });
+	const agyClient = createAgyClient({
+		bin: options.agyBin,
+		appDataDir: options.agyAppDataDir,
+		args: options.agyArgs,
+		cwd: options.workspace,
+		log: (text) => options.onLog(text, { engine: "agy" }),
+	});
+
+	/**
 	 * codex 的子代理策略：**每次建会话现读**模板库（面板改完，下一条新会话就生效）。
 	 *
 	 * 读不到模板目录（精简部署）= 关掉：宁可不给 spawn 工具，也不要让模型
 	 * 拿着一堆它看不见的「类型」乱派活。
 	 */
 	const codexSubagentPolicy = (): CodexSubagentPolicy => {
-		const dir = options.subagentAgentDir;
-		if (!dir) return { enabled: false, concurrency: 4, profiles: [] };
-		const settings = readSubagentSettings(dir);
-		const profiles = enabledSubagentSpecs(dir).map((profile) => ({
-			id: profile.id,
-			label: profile.label,
-			description: profile.description,
-		}));
-		return { enabled: settings.enabled, concurrency: settings.concurrency, profiles };
+		const plan = subagentPolicy();
+		return {
+			enabled: plan.enabled,
+			concurrency: plan.concurrency,
+			profiles: plan.profiles.map((profile) => ({
+				id: profile.id,
+				label: profile.label,
+				description: profile.description,
+				systemPrompt: profile.systemPrompt,
+				tools: profile.tools,
+			})),
+		};
 	};
 
 	const registry = createBuiltinEngineRegistry({
@@ -243,9 +292,13 @@ export function createEngineWiring(options: {
 		...(options.skillPaths ? { skillPaths: options.skillPaths } : {}),
 		onLog: (text) => options.onLog(text),
 		...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+		...(options.subagentAgentDir ? { subagentPolicy } : {}),
 		...(options.cron ? { cron: options.cron } : {}),
 		...(options.appearance ? { appearance: options.appearance } : {}),
 		...(options.canvas ? { canvas: options.canvas } : {}),
+		...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
+		...(options.acpMcpServers ? { acpMcpServers: options.acpMcpServers } : {}),
+		...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
 		codex: { client: codexClient, bin: options.codexBin, subagentPolicy: codexSubagentPolicy },
 		dsh: { client: dshClient, bin: options.dshBin, model: defaultModel },
 		opencode: {
@@ -259,6 +312,13 @@ export function createEngineWiring(options: {
 			bin: options.claudeBin || undefined,
 			args: options.claudeArgs,
 			model: options.claudeModel ?? null,
+		},
+		agy: {
+			client: agyClient,
+			bin: options.agyBin,
+			appDataDir: options.agyAppDataDir ?? null,
+			args: options.agyArgs,
+			model: options.agyModel ?? null,
 		},
 	});
 
@@ -279,6 +339,12 @@ export function createEngineWiring(options: {
 			}),
 			// claude 的历史会话清单：直接读 `~/.claude/projects/*/*.jsonl`（标题/时间/模型都在文件里）
 			claude: createClaudeSessionsProvider({ log: (text) => options.onLog(text) }),
+			// agy 的历史会话清单：ACP `session/list`（全局）+ `brain/<id>/.../transcript.jsonl` 模型与时间补全
+			agy: createAgySessionsProvider({
+				client: agyClient,
+				location: agyLocation,
+				log: (text) => options.onLog(text),
+			}),
 		},
 	});
 
@@ -300,6 +366,7 @@ export function createEngineWiring(options: {
 			dshClient.close();
 			opencodeClient.close();
 			claudeClient.close();
+			agyClient.close();
 		},
 	};
 }

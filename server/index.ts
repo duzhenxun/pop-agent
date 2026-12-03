@@ -13,9 +13,9 @@ import { createFileRuleStore } from "./approval/rules.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
 import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
-import { createRuntime } from "./session/runtime.js";
+import { createRuntime, type Runtime } from "./session/runtime.js";
+import { createRuntimePool, type RuntimePool } from "./session/runtime-pool.js";
 import { createFileSettingsStore, readSettingsSync } from "./session/settings.js";
-import { createSender, type OutFrame } from "./snapshot/sender.js";
 import { createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
 import { createUploadStore } from "./uploads/upload-store.js";
 import { createProviderWiring } from "./providers/provider-handlers.js";
@@ -28,6 +28,9 @@ import { createCronToolPort, type CronToolPort } from "./cron/tool.js";
 import type { AppearancePort } from "./session/appearance.js";
 import { createCanvasStore } from "./session/canvas-store.js";
 import type { CanvasPort } from "./session/canvas.js";
+import { createBackgroundTaskManager, registerBackgroundTaskRoutes } from "./session/background-tasks.js";
+import { createBackgroundTaskNotifier } from "./session/background-task-exec.js";
+import { createCanvasMcpBridge } from "./mcp/canvas-mcp-bridge.js";
 import type { AppearanceView } from "./protocol.js";
 import { DEFAULT_APPEARANCE } from "./session/settings.js";
 import { createComputerRouter } from "./computer/routes.js";
@@ -40,10 +43,11 @@ import { createEnabledStore, isModelEnabled } from "./providers/enabled-models.j
 import { createPluginStore, type PluginStore } from "./engine/pi-plugins.js";
 import { createMcpLogin } from "./mcp/mcp-auth.js";
 import { createCodexMcpStore, codexConfigPath } from "./mcp/codex-mcp-store.js";
-import { createClaudeMcpStore, createOpencodeMcpStore } from "./mcp/json-mcp-store.js";
+import { createAgyMcpStore, createClaudeMcpStore, createOpencodeMcpStore } from "./mcp/json-mcp-store.js";
 import { createNoneMcpStore } from "./mcp/none-mcp-store.js";
 import { createMcpStore, type McpStore } from "./mcp/mcp-store.js";
 import {
+	createAgyPluginStore,
 	createClaudePluginStore,
 	createCodexPluginStore,
 	createNonePluginStore,
@@ -67,6 +71,10 @@ import { readConfig, validateConfig } from "./util/env.js";
 import { createLogger } from "./util/log.js";
 import { createRotatingFileSink, logFileName, type RotatingFileSink } from "./util/log-file.js";
 import { refreshPriceIndex } from "./util/pricing-index.js";
+import { loadBuiltinModelSpecs } from "./engine/builtin-model-specs.js";
+import { createAgyUsageFetcher } from "./engine/agy-usage.js";
+import { createCodexUsageFetcher } from "./engine/codex-usage.js";
+import { loadModelSpecOverrides, setBuiltinModelSpecs } from "./util/model-specs.js";
 import { pickExisting, webDistCandidates } from "./util/paths.js";
 import { applyDesktopEnv, readyLine } from "./util/desktop.js";
 import { registerEngineRoutes } from "./engine/engine-routes.js";
@@ -80,10 +88,10 @@ import { createLoginActivity } from "./http/login-activity.js";
 import { createTotpStore } from "./http/totp-store.js";
 import { BRAND_NAME } from "./brand.js";
 import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
+import { clientContextMiddleware, currentClientId } from "./http/client-context.js";
 import { registerClientLogRoutes } from "./http/client-log-routes.js";
 import { registerVoiceSettingsRoutes } from "./http/voice-settings-routes.js";
 import { compressText, immutableAssets } from "./http/compress.js";
-import { fanOutSnapshot } from "./snapshot/fan-out.js";
 import { checkDataDirWritable, describeListenError } from "./util/startup.js";
 import { migrateLegacyDataDir } from "./util/data-dir.js";
 import { DEFAULT_DATA_DIR_NAME } from "./util/env.js";
@@ -213,12 +221,14 @@ const policy = {
 
 let shuttingDown = false;
 
-const sender = createSender({
-	windowMs: SNAPSHOT_WINDOW_MS,
-	send: (frame: OutFrame) => {
-		if (frame.kind === "snapshot") fanOut(frame.snapshot);
-	},
-});
+/** SSE / WS 连接：clientId → 写入函数（每客户端一份独立引擎与会话视图，ADR-0033） */
+const sinks = new Map<string, Sink>();
+const poolRef: { current: RuntimePool | null } = { current: null };
+const activeRuntime = (clientId = currentClientId()): Runtime => {
+	const pool = poolRef.current;
+	if (!pool) throw new Error("RuntimePool 尚未初始化");
+	return pool.forClient(clientId);
+};
 
 const piSessions = createPiSessionsProvider({ agentDir: piAgentDir(), dataDir: config.dataDir });
 
@@ -240,6 +250,58 @@ let appearancePort: AppearancePort | null = null;
  */
 let canvasPort: CanvasPort | null = null;
 const canvasStore = createCanvasStore(config.dataDir);
+const workspaceOfConversation = (conversationId: string): string => {
+	const target = poolRef.current?.findByConversation(conversationId) ?? poolRef.current?.forClient();
+	const state = target?.state();
+	if (!state) return config.workspace;
+	const active = state.conversations.find((item) => item.id === conversationId)?.workspace;
+	if (active) return active;
+	const root = state.filesRootByConversation[conversationId];
+	if (root) return root;
+	for (const project of state.piProjects) {
+		const hit = project.sessions.find((session) => session.id === conversationId);
+		if (hit) return hit.cwd || project.cwd;
+	}
+	return config.workspace;
+};
+const backgroundTaskNotifier = createBackgroundTaskNotifier({
+	remainingRunningOf: (conversationId) =>
+		backgroundTasks.list(conversationId).filter((item) => item.status === "running").length,
+	canDeliver: (conversationId) => {
+		if (shuttingDown) return false;
+		return poolRef.current?.findByConversation(conversationId) !== null;
+	},
+	deliver: async (conversationId, text) => {
+		const rt = poolRef.current?.findByConversation(conversationId);
+		if (!rt || shuttingDown) return;
+		const result = await rt.sendMessage(text, undefined, "queue", conversationId);
+		if (!result.ok) {
+			logger.warn("后台任务完成自动通知主会话失败", {
+				conversationId,
+				code: result.error.code,
+				message: result.error.message,
+			});
+		}
+	},
+	onError: (conversationId, error) => {
+		logger.warn("后台任务完成自动通知主会话异常", {
+			conversationId,
+			message: error instanceof Error ? error.message : String(error),
+		});
+	},
+});
+const backgroundTasks = createBackgroundTaskManager({
+	onChanged: () => poolRef.current?.pushAllSnapshots(),
+	onNotice: (text, level) => poolRef.current?.forClient().notify(text, level),
+	onSettled: (event) => backgroundTaskNotifier.notify(event),
+	onTriggered: (event) => backgroundTaskNotifier.notifyTrigger(event),
+});
+const canvasMcpBridge = createCanvasMcpBridge({
+	port: () => config.port,
+	canvasPort: () => canvasPort,
+	backgroundTasksPort: () => backgroundTasks,
+	workspaceOf: workspaceOfConversation,
+});
 
 /** 引擎接线：注册表 + codex 客户端 + 每个引擎的会话来源（engine/wiring.ts） */
 const engineWiring = createEngineWiring({
@@ -257,6 +319,10 @@ const engineWiring = createEngineWiring({
 	claudeBin: config.claudeBin,
 	claudeArgs: config.claudeArgs,
 	claudeModel: config.claudeModel,
+	agyBin: config.agyBin,
+	agyAppDataDir: config.agyAppDataDir,
+	agyArgs: config.agyArgs,
+	agyModel: config.agyModel,
 	// 技能目录：pi 只扫自己那份（~/.pi/agent/skills），我们的技能在 ~/.agents/skills。
 	// 不给它，`/skill:xxx` 就不会被展开成技能正文（模型只会收到字面文本）。
 	skillPaths: [defaultSkillsDir()],
@@ -269,11 +335,15 @@ const engineWiring = createEngineWiring({
 	cron: () => cronToolPort,
 	// 外观字号工具（在对话里改字，ADR-0050）
 	appearance: () => appearancePort,
-	// 画布工具（把「接下来要做什么」画到右侧画布上）
+	// 画布工具（把「接下来要做什么」画到右侧画布上：pi 走内置扩展，ACP 引擎走本机 stdio MCP）
 	canvas: () => canvasPort,
+	// 后台任务与常驻脚本工具（pi 走内置扩展，ACP 引擎共用本机 stdio MCP）
+	backgroundTasks: () => backgroundTasks,
+	acpMcpServers: (conversationId) => canvasMcpBridge.mcpServersFor(conversationId),
+	aliasSession: (fromId, toId) => canvasMcpBridge.aliasConversation(fromId, toId),
 	workspace: config.workspace,
 	piSessions,
-	onNotice: (text, level) => runtimeRef.current?.notify(text, level),
+	onNotice: (text, level) => poolRef.current?.forClient().notify(text, level),
 	// 引擎子进程的 stderr / 诊断输出：正常运行时它是噪声（codex、dsh 都会吐），
 	// 真正要用户知道的事走 onNotice（界面提示）。所以记日志光进文件，别占终端。
 	// `meta.level` 是引擎自己标的等级（provider 报错 / 自动重试等），没标就按 info。
@@ -309,25 +379,27 @@ const runProviderRequest = createProviderWiring({
 	logger,
 	probe: probeProvider,
 	enabled: enabledStore,
-	catalog: () => engineCatalogProviders(),
-	getRuntime: () => runtime,
+	catalog: () => engineCatalogProvidersFor(activeRuntime().state().engine),
+	getRuntime: () => activeRuntime(),
 });
 
 /**
  * 引擎目录里的 provider（含**没配 key** 的）：拼「官方内置服务商」用。
  * 引擎不支持（codex / dsh / opencode / claude）就当没有 —— 那些引擎的模型不归 pi 的目录管。
  */
-const engineCatalogProviders = async (): Promise<EngineProviderCatalogEntry[]> =>
-	(await engine.listProviderCatalog?.()) ?? [];
-
-const runtimeRef: { current: { notify: (text: string, level?: "info" | "warn" | "error") => void } | null } = {
-	current: null,
+const engineCatalogProvidersFor = async (engineName: string): Promise<EngineProviderCatalogEntry[]> => {
+	const entry = engineCatalog.get(engineName);
+	return (await entry?.engine.listProviderCatalog?.()) ?? [];
 };
-/** 懒读：provider 列表里要带上内置 provider 分组，而那需要 runtime 里的模型表 */
-const providerList = async () => {
-	const pool = await providerPool({ models: runtime?.state().models ?? [], catalog: engineCatalogProviders });
+
+/** 懒读：provider 列表里要带上内置 provider 分组，而那需要对应引擎的 runtime 模型表 */
+const providerListFor = (engineName: string, getRuntime: () => Runtime | null) => async () => {
+	const live = getRuntime()?.state();
+	const pool = await providerPool({
+		models: live?.models ?? [],
+		catalog: () => engineCatalogProvidersFor(engineName),
+	});
 	const list = await providerStore.list(pool);
-	const live = runtime?.state();
 	if (live) live.enabledModels = await enabledStore.read();
 	return list;
 };
@@ -352,10 +424,16 @@ const listOneShotTargets = async (): Promise<OneShotTarget[]> => {
 		const headers = await providerStore.readHeaders(view.provider);
 		const accountId = credential.kind === "oauth" ? credential.accountId : null;
 		for (const model of view.models) {
+			const api = model.api ?? view.api;
+			// 工作台直连只实现了 Codex 的 OAuth 协议；其它 OAuth 订阅应走上面的 engine.completeText，
+			// 不能拿 OAuth access token 当成普通 API key 去敲上游。
+			if (credential.kind === "oauth" && view.provider !== "openai-codex" && api !== "openai-codex-responses") {
+				continue;
+			}
 			targets.push({
 				provider: view.provider,
 				model: model.id,
-				api: model.api ?? view.api,
+				api,
 				baseUrl: model.baseUrl ?? view.baseUrl,
 				credential: secret,
 				accountId,
@@ -366,34 +444,33 @@ const listOneShotTargets = async (): Promise<OneShotTarget[]> => {
 	return targets;
 };
 
-const completeText = createTextCompleter({
-	engineComplete: async (conversationId, prompt, system) => {
-		// 切引擎后代理会落到当前引擎：没有这个能力时就是 undefined
-		if (!engine.completeText) return null;
-		return engine.completeText(conversationId, prompt, system);
-	},
-	sessionModelOf: (conversationId) => {
-		const live = runtime?.state();
-		if (!live) return null;
-		return live.modelByConversation[conversationId] ?? live.model ?? null;
-	},
-	availableTargets: listOneShotTargets,
-	send: async (target, input) => {
-		const result = await completeOnce({
-			api: target.api,
-			baseUrl: target.baseUrl,
-			modelId: target.model,
-			credential: target.credential,
-			...(target.accountId ? { accountId: target.accountId } : {}),
-			...(target.headers ? { headers: target.headers } : {}),
-			system: input.system,
-			prompt: input.prompt,
-		});
-		if (!result.ok)
-			logger.info("一次性补全失败", { provider: target.provider, model: target.model, message: result.message });
-		return result;
-	},
-});
+const createCompleteTextFor = (getRuntime: () => Runtime | null) =>
+	createTextCompleter({
+		engineComplete: async (conversationId, prompt, system) => {
+			return (await getRuntime()?.completeWithEngine(conversationId, prompt, system)) ?? null;
+		},
+		sessionModelOf: (conversationId) => {
+			const live = getRuntime()?.state();
+			if (!live) return null;
+			return live.modelByConversation[conversationId] ?? live.model ?? null;
+		},
+		availableTargets: listOneShotTargets,
+		send: async (target, input) => {
+			const result = await completeOnce({
+				api: target.api,
+				baseUrl: target.baseUrl,
+				modelId: target.model,
+				credential: target.credential,
+				...(target.accountId ? { accountId: target.accountId } : {}),
+				...(target.headers ? { headers: target.headers } : {}),
+				system: input.system,
+				prompt: input.prompt,
+			});
+			if (!result.ok)
+				logger.info("一次性补全失败", { provider: target.provider, model: target.model, message: result.message });
+			return result;
+		},
+	});
 
 /**
  * 「回合结束」的额外订阅者（cron 的 agent 任务靠它收尾）。
@@ -402,90 +479,6 @@ const completeText = createTextCompleter({
  * 这里只是多一个进程内的旁听者，改动面最小。
  */
 const turnEndListeners = new Set<(info: { conversationId: string; failed: boolean; interrupted: boolean }) => void>();
-
-const runtime = createRuntime({
-	engine,
-	// 自定义 provider 来自 models-store.json；不主动读一次，界面上就只剩内置的那几个
-	loadProviders: providerList,
-	// 标题 / 模板 / 想想三处共用：引擎直连优先，工作台凭证兜底
-	completeText,
-	onTurnFinished: (info) => {
-		notifyTurnFinished(pushStore, info);
-		for (const listener of turnEndListeners) listener(info);
-	},
-	rules: createFileRuleStore(config.dataDir),
-	// 启动信息只进日志，不进对话流
-	onStartupInfo: (text) => logger.info(text),
-	// 画布：快照里带上当前会话的那份（读盘带缓存，见 session/canvas-store.ts）
-	canvasOf: (conversationId) => canvasStore.ensure(conversationId),
-	// 画布写回（用户手改状态 / 删节点 / 拖动）：落盘 + 推快照
-	canvasWrite: async (conversationId, doc) => {
-		await canvasPort?.write(conversationId, doc);
-	},
-	// 画布撤回 / 前进：栈就在存储层，每次 save 会把上一份压进去
-	canvasUndo: (conversationId) => canvasStore.undo(conversationId),
-	canvasRedo: (conversationId) => canvasStore.redo(conversationId),
-	canvasHistoryOf: (conversationId) => canvasStore.history(conversationId),
-	// 切会话的分段耗时也进日志：手机上「切会话慢」只能靠这几行数字定位
-	log: (message, ctx) => logger.info(message, ctx),
-	workspace: config.workspace,
-	engineName: resolved.descriptor.name,
-	engineCapabilities: resolved.descriptor.capabilities,
-	// 默认审批模式（ADR-0034 默认 allow；POP_AGENT_APPROVAL_MODE=ask 可改）
-	approvalMode: config.approvalMode,
-	turnTimeoutMs: config.turnTimeoutMs,
-	settings: createFileSettingsStore(config.dataDir),
-	// 子代理模板落 ~/.pi/agent/agents（pi 读的就是这套 md 模板）
-	subagentAgentDir: piAgentDir(),
-	uploadStore: {
-		read: (id) => uploadStore.read(id),
-		/** 路径必须跟实际落盘名一致（带原名的那份），不能再拿 `join(dir, id)` 自己拼 */
-		pathOf: (id) => uploadStore.pathOf(id),
-	},
-	piSessions: engineCatalog.sessionsFor(resolved.descriptor.name) ?? undefined,
-	engines: engineCatalog,
-	emit: {
-		snapshot: (snapshot) => sender.pushSnapshot(snapshot),
-		event: (event) => {
-			broadcast(JSON.stringify(event));
-		},
-	},
-});
-
-runtimeRef.current = runtime;
-
-/** 画布端口：写回 = 落盘 + 推快照（和外观字号同一条路：浏览器收到快照自己重画） */
-canvasPort = {
-	read: (conversationId) => canvasStore.ensure(conversationId),
-	async write(conversationId, doc) {
-		canvasStore.save(conversationId, doc);
-		runtime.pushSnapshot();
-		return doc;
-	},
-};
-
-/**
- * 外观字号的窄端口（ADR-0050）：
- *   - `read()` 把当前三处字号给 agent（用户说「字太小」时它先看现在是多少）；
- *   - `set()` 走 runtime.applySettings —— 和设置面板 `set_settings` 那一条 RPC **同一条路**：
- *     SettingsStore 落盘 settings.json + `pushSnapshot()`，浏览器收到快照自己应用。
- *     所以不需要新接口，也不需要轮询。
- */
-const appearanceOf = (): AppearanceView => runtime.state().settings.appearance ?? { ...DEFAULT_APPEARANCE };
-
-appearancePort = {
-	// 从来没设过时按默认 14 报（工具因此能说清「现在是默认值」）
-	read: () => appearanceOf(),
-	async set(patch) {
-		// 没设过就从默认值起算：agent 说「大一点（+2）」时不该算出一个 NaN
-		await runtime.applySettings({ appearance: { ...appearanceOf(), ...patch } });
-		// 归一化（夹到 2–30、取双数）发生在 applySettings 里，所以回读一次再返回，报的就是真实值
-		return appearanceOf();
-	},
-};
-
-/** SSE 连接（纯 HTTP 通道）：clientId → 写入函数（每客户端一份快照，ADR-0033） */
-const sinks = new Map<string, Sink>();
 
 /**
  * 快照体积/序列化耗时只在这些阈值之上才落一条日志（且 3 秒内最多一条）。
@@ -499,35 +492,129 @@ const BIG_SNAPSHOT_BYTES = 200 * 1024;
 const SNAPSHOT_LOG_GAP_MS = 3000;
 let lastSnapshotLogAt = 0;
 
-const fanOut = (snapshot: Parameters<typeof fanOutSnapshot>[0]) => {
-	const { clients, bytes, ms } = fanOutSnapshot(snapshot, {
-		sinks,
-		snapshotFor: (id) => runtime.snapshotFor(id),
-	});
-	if (ms < SLOW_SNAPSHOT_MS && bytes < BIG_SNAPSHOT_BYTES) return;
-	const now = Date.now();
-	if (now - lastSnapshotLogAt < SNAPSHOT_LOG_GAP_MS) return;
-	lastSnapshotLogAt = now;
-	logger.info("快照偏大/偏慢（切会话与流式卡顿的主要来源）", {
-		ms,
-		kb: Math.round(bytes / 1024),
-		clients,
-		messages: snapshot.active.messages.length,
-		conversationId: snapshot.active.conversationId,
-	});
+const sharedSettingsStore = createFileSettingsStore(config.dataDir);
+const sharedRuleStore = createFileRuleStore(config.dataDir);
+
+const runtimePool = createRuntimePool({
+	defaultEngine: resolved.descriptor.name,
+	catalog: engineCatalog,
+	sinks,
+	windowMs: SNAPSHOT_WINDOW_MS,
+	onStartupInfo: (text) => logger.info(text),
+	onSlowSnapshot: ({ engine: engineName, clients, bytes, ms, messages, conversationId }) => {
+		if (ms < SLOW_SNAPSHOT_MS && bytes < BIG_SNAPSHOT_BYTES) return;
+		const now = Date.now();
+		if (now - lastSnapshotLogAt < SNAPSHOT_LOG_GAP_MS) return;
+		lastSnapshotLogAt = now;
+		logger.info("快照偏大/偏慢（切会话与流式卡顿的主要来源）", {
+			engine: engineName,
+			ms,
+			kb: Math.round(bytes / 1024),
+			clients,
+			messages,
+			conversationId,
+		});
+	},
+	createForEngine: (entry, emit) => {
+		const ownRef: { current: Runtime | null } = { current: null };
+		const created = createRuntime({
+			engine: entry.engine,
+			// 自定义 provider 来自 models-store.json；不主动读一次，界面上就只剩内置的那几个
+			loadProviders: providerListFor(entry.descriptor.name, () => ownRef.current),
+			// 标题 / 模板 / 想想三处共用：绑定到本引擎自己的 Runtime，多引擎并行不串台
+			completeText: createCompleteTextFor(() => ownRef.current),
+			onTurnFinished: (info) => {
+				notifyTurnFinished(pushStore, info);
+				for (const listener of turnEndListeners) listener(info);
+			},
+			rules: sharedRuleStore,
+			onStartupInfo: (text) => logger.info(text),
+			// 画布：快照里带上当前会话的那份（读盘带缓存，见 session/canvas-store.ts）
+			canvasOf: (conversationId) => canvasStore.ensure(conversationId),
+			// 画布写回（用户手改状态 / 删节点 / 拖动）：落盘 + 推快照
+			canvasWrite: async (conversationId, doc) => {
+				await canvasPort?.write(conversationId, doc);
+			},
+			// 画布撤回 / 前进：栈就在存储层，每次 save 会把上一份压进去
+			canvasUndo: (conversationId) => canvasStore.undo(conversationId),
+			canvasRedo: (conversationId) => canvasStore.redo(conversationId),
+			canvasHistoryOf: (conversationId) => canvasStore.history(conversationId),
+			canvasForget: (conversationId) => canvasStore.forget(conversationId),
+			backgroundTasksOf: (conversationId) => (conversationId ? backgroundTasks.list(conversationId) : []),
+			backgroundTaskCounts: () => backgroundTasks.runningCounts(),
+			// 切会话的分段耗时也进日志：手机上「切会话慢」只能靠这几行数字定位
+			log: (message, ctx) => logger.info(message, ctx),
+			workspace: config.workspace,
+			engineName: entry.descriptor.name,
+			engineCapabilities: entry.descriptor.capabilities,
+			// 默认审批模式（ADR-0034 默认 allow；POP_AGENT_APPROVAL_MODE=ask 可改）
+			approvalMode: config.approvalMode,
+			turnTimeoutMs: config.turnTimeoutMs,
+			settings: sharedSettingsStore,
+			// 子代理模板落 ~/.pi/agent/agents（pi 读的就是这套 md 模板）
+			subagentAgentDir: piAgentDir(),
+			uploadStore: {
+				read: (id) => uploadStore.read(id),
+				/** 路径必须跟实际落盘名一致（带原名的那份），不能再拿 `join(dir, id)` 自己拼 */
+				pathOf: (id) => uploadStore.pathOf(id),
+			},
+			piSessions: engineCatalog.sessionsFor(entry.descriptor.name) ?? undefined,
+			engines: engineCatalog,
+			skipVersionProbe: true,
+			emit,
+		});
+		ownRef.current = created;
+		return created;
+	},
+});
+
+poolRef.current = runtimePool;
+
+/** 画布端口：写回 = 落盘 + 推快照（和外观字号同一条路：浏览器收到快照自己重画） */
+canvasPort = {
+	read: (conversationId) => canvasStore.ensure(conversationId),
+	async write(conversationId, doc) {
+		canvasStore.save(conversationId, doc);
+		const owner = runtimePool.findByConversation(conversationId);
+		if (owner) owner.pushSnapshot();
+		else runtimePool.pushAllSnapshots();
+		return doc;
+	},
 };
 
-/** 广播给所有 SSE 连接（WS 通道已移除，见文件头） */
-function broadcast(payload: string): void {
-	for (const sink of sinks.values()) sink(payload);
-}
+/**
+ * 外观字号的窄端口（ADR-0050）：
+ *   - `read()` 把当前三处字号给 agent（用户说「字太小」时它先看现在是多少）；
+ *   - `set()` 走 runtime.applySettings —— 和设置面板 `set_settings` 那一条 RPC **同一条路**：
+ *     SettingsStore 落盘 settings.json + `pushSnapshot()`，并同步给池里其它引擎。
+ */
+const appearanceOf = (): AppearanceView => activeRuntime().state().settings.appearance ?? { ...DEFAULT_APPEARANCE };
+
+appearancePort = {
+	// 从来没设过时按默认 14 报（工具因此能说清「现在是默认值」）
+	read: () => appearanceOf(),
+	async set(patch) {
+		const target = activeRuntime();
+		// 没设过就从默认值起算：agent 说「大一点（+2）」时不该算出一个 NaN
+		await target.applySettings({ appearance: { ...appearanceOf(), ...patch } });
+		runtimePool.syncSettingsFrom(target.state().engine);
+		// 归一化（夹到 2–30、取双数）发生在 applySettings 里，所以回读一次再返回，报的就是真实值
+		return appearanceOf();
+	},
+};
 
 async function dispatchRequest(socket: ClientSink, raw: string, clientId?: string): Promise<void> {
+	const targetRuntime = runtimePool.forClient(clientId);
 	await handleMessage(socket, raw, {
-		runtime,
+		runtime: targetRuntime,
 		...(clientId ? { clientId } : {}),
+		setEngine: (engineName, requester) => runtimePool.setClientEngine(requester, engineName),
+		afterSettingsChange: () => runtimePool.syncSettingsFrom(targetRuntime.state().engine),
 		reply,
-		sender,
+		sender: {
+			pushSnapshot: () => runtimePool.pushSnapshotForClient(clientId),
+			flush: (now) => runtimePool.flushForClient(clientId, now),
+		},
 		logger,
 		runProviderRequest: (request, respond) => runProviderRequest(request, (result) => respond(result)),
 	});
@@ -545,6 +632,10 @@ function reply(
 // ------------------------------ HTTP ------------------------------
 
 const app = express();
+// 绑定当前 HTTP 请求的标签页 clientId 到异步上下文，所有辅助路由据此自动定位到对应引擎
+app.use(clientContextMiddleware());
+// 工作台内置画布 MCP 的本机回环内部回调（自带 127.0.0.1 + 256-bit 进程随机令牌双重校验）
+canvasMcpBridge.registerRoutes(app);
 // 登录端点必须挂在鉴权**之前**：此刻还没有 cookie，不能要求先过鉴权（ADR-0031 修订）
 const passwordStore = createPasswordStore(config.password, join(config.dataDir, "password"));
 /**
@@ -591,38 +682,38 @@ app.use(
  * 界面上选不到，或者选了之后 `conversationExists` 判成不存在。
  */
 const knownSessionIds = (): string[] => {
-	const state = runtime.state();
+	const state = activeRuntime().state();
 	const ids = new Set(state.conversations.map((item) => item.id));
 	for (const project of state.piProjects) for (const session of project.sessions) ids.add(session.id);
 	return [...ids];
 };
 
 const runAgentTask = createAgentRunner({
-	newConversation: (workspace) => runtime.newConversation(workspace),
+	newConversation: (workspace) => activeRuntime().newConversation(workspace),
 	setApprovalMode: (mode, conversationId) => {
-		runtime.setApprovalMode(mode, conversationId);
+		activeRuntime().setApprovalMode(mode, conversationId);
 	},
 	// 续跑一个已有会话时，跑完要把审批模式还原 —— 不能因为一次定时任务把用户的会话永久改成 ask
-	getApprovalMode: (conversationId) => approvalModeOf(runtime.state(), conversationId),
+	getApprovalMode: (conversationId) => approvalModeOf(activeRuntime().state(), conversationId),
 	conversationExists: (conversationId) => knownSessionIds().includes(conversationId),
 	openConversation: async (conversationId) => {
-		const result = await runtime.openConversation(conversationId);
+		const result = await activeRuntime().openConversation(conversationId);
 		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
 	},
 	conversationBusy: (conversationId) => {
-		const status = runtime.state().runningByConversation[conversationId]?.status ?? "idle";
+		const status = activeRuntime().state().runningByConversation[conversationId]?.status ?? "idle";
 		return status !== "idle" && status !== "error";
 	},
 	setModel: async (model, conversationId) => {
-		const result = await runtime.setModel(model, conversationId);
+		const result = await activeRuntime().setModel(model, conversationId);
 		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
 	},
 	sendMessage: async (text, conversationId) => {
-		const result = await runtime.sendMessage(text, undefined, undefined, conversationId);
+		const result = await activeRuntime().sendMessage(text, undefined, undefined, conversationId);
 		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
 	},
-	interrupt: (conversationId) => runtime.interrupt(conversationId),
-	messages: (conversationId) => runtime.state().messages[conversationId] ?? [],
+	interrupt: (conversationId) => activeRuntime().interrupt(conversationId),
+	messages: (conversationId) => activeRuntime().state().messages[conversationId] ?? [],
 	subscribeTurnEnd: (listener) => {
 		turnEndListeners.add(listener);
 		return () => turnEndListeners.delete(listener);
@@ -632,12 +723,12 @@ const runAgentTask = createAgentRunner({
 const cron = createCronService({
 	dataDir: config.dataDir,
 	// 任务按引擎分开存（`cron/<engine>.json`）：切引擎时只看到、只调度当前引擎自己的任务
-	engine: () => runtime.state().engine,
+	engine: () => activeRuntime().state().engine,
 	// 已打开的会话也算工作区：在另一个目录里开的会话，用户可能直接让它建定时任务
 	workspaces: () => [
 		config.workspace,
-		...runtime.state().piProjects.map((project) => project.cwd),
-		...runtime.state().conversations.map((item) => item.workspace),
+		...activeRuntime().state().piProjects.map((project) => project.cwd),
+		...activeRuntime().state().conversations.map((item) => item.workspace),
 	],
 	async execute(job, signal) {
 		// agent 任务：真开会话干活（能读文件、跑命令；写操作要任务上显式开启）
@@ -692,12 +783,13 @@ const tts = createTtsService(undefined, { dataDir: config.dataDir });
 app.use("/api/tts", ttsJsonErrorHandler);
 app.use("/api/tts", createTtsRouter(tts));
 app.use("/api/computer", createComputerRouter());
+registerBackgroundTaskRoutes(app, { manager: backgroundTasks, workspaceOf: workspaceOfConversation });
 app.use(
 	"/api/cron",
 	createCronRouter(cron, {
 		// 编辑器里的「会话 / 模型」选择器：读当前引擎的内存清单（不需要扫盘，量也小）
 		options: () => {
-			const state = runtime.state();
+			const state = activeRuntime().state();
 			const sessions = new Map<string, { id: string; title: string; workspace: string; model: string | null }>();
 			// 已打开的会话：标题 / 模型都以内存里的为准（刚改过名也能看到新名字）
 			for (const item of state.conversations) {
@@ -771,7 +863,7 @@ registerVoiceSettingsRoutes(app, { dataDir: config.dataDir, logger });
 // 引擎装没装 / 点一下装（ADR-0052）：只读查询 + 用户点了才装的安装接口
 registerEngineRoutes(app, { dataDir: config.dataDir, log: logger });
 
-const workspaceOf = () => runtime.state().files?.root ?? config.workspace;
+const workspaceOf = () => activeRuntime().state().files?.root ?? config.workspace;
 
 /**
  * 插件 / MCP 面板：**按当前引擎**取后端（这次修的正是这里 ——
@@ -794,6 +886,7 @@ const pluginStores: Record<string, PluginStore> = {
 	}),
 	claude: createClaudePluginStore({ log: (text) => logger.warn(text) }),
 	opencode: createOpencodePluginStore({ log: (text) => logger.warn(text) }),
+	agy: createAgyPluginStore({ log: (text) => logger.warn(text) }),
 	dsh: createNonePluginStore("dsh", "dsh 没有插件概念：扩展走它的 profile / patch 机制（~/.dsh）"),
 };
 const pluginStoreFor = (engineName: string): PluginStore =>
@@ -808,48 +901,68 @@ const mcpStores: Record<string, McpStore> = {
 	}),
 	claude: createClaudeMcpStore({ log: (text) => logger.warn(text) }),
 	opencode: createOpencodeMcpStore({ log: (text) => logger.warn(text) }),
+	agy: createAgyMcpStore({ log: (text) => logger.warn(text) }),
 	dsh: createNoneMcpStore("dsh", "dsh 的 MCP 配置还没接：它读自己 profile 里的配置（~/.dsh）"),
 };
 const mcpStoreFor = (engineName: string): McpStore =>
 	mcpStores[engineName] ?? createNoneMcpStore(engineName, `${engineName} 没有接入 MCP 面板`);
 
+const agyUsageFetcher = createAgyUsageFetcher({ bin: config.agyBin });
+const codexUsageFetcher = createCodexUsageFetcher({ client: engineWiring.codexClient });
+
 const auxRoutes = registerAuxRoutes(app, {
 	providerStore,
 	// 「官方内置」provider 的模型 / 端点在引擎目录里，测连与拉模型都要它
-	builtinProviders: () => providerPool({ models: runtime?.state().models ?? [], catalog: engineCatalogProviders }),
+	builtinProviders: () => {
+		const rt = activeRuntime();
+		return providerPool({
+			models: rt.state().models ?? [],
+			catalog: () => engineCatalogProvidersFor(rt.state().engine),
+		});
+	},
 	workspaceOf,
-	projects: () => runtime.state().piProjects,
-	deleteSession: (id, options) => runtime.deleteSession(id, options),
+	projects: () => activeRuntime().state().piProjects,
+	deleteSession: (id, options) => activeRuntime().deleteSession(id, options),
 	// 「完整历史」/「系统提示词」：只有 pi 有（快照的 capabilities 也是这么宣的）
-	sessionHistory: (id) => runtime.sessionHistoryHtml(id),
-	sessionSystemPrompt: (id) => runtime.sessionSystemPrompt(id),
+	sessionHistory: (id) => activeRuntime().sessionHistoryHtml(id),
+	sessionSystemPrompt: (id) => activeRuntime().sessionSystemPrompt(id),
 	pushStore,
 	// 订阅服务（OAuth）：引擎没有这个能力时界面上那一块不画
 	providerAuth: engine.providerAuth,
-	// 模型测速（模型面板的「测速」按钮）：交给当前引擎开一次性会话跑 ping
-	probeModel: (modelId) => runtime.probeModel(modelId),
+	// 模型测速（模型面板的「测速」按钮）：交给当前请求对应引擎开一次性会话跑 ping
+	probeModel: (modelId) => activeRuntime().probeModel(modelId),
 	// 提示词模板的「AI 生成」：当前引擎跑一次一次性问答（标准提示词的系统提示词在服务端）
-	// 前端会带上「用户正看着的那条会话」；没有（还没开会话）就回退到当前会话，
-	// 这样模板也能先走引擎直连（与标题 / 想想同一条路）
-	generateTemplatePrompt: (input, conversationId) =>
-		runtime.generateTemplatePrompt(input, conversationId ?? runtime.state().activeId),
+	generateTemplatePrompt: (input, conversationId) => {
+		const rt = activeRuntime();
+		return rt.generateTemplatePrompt(input, conversationId ?? rt.state().activeId);
+	},
 	// 定时任务表单的「AI 生成」：按任务标题写任务描述；同样回退到当前会话挑模型
-	generateCronPrompt: (name, conversationId) =>
-		runtime.generateCronPrompt(name, conversationId ?? runtime.state().activeId),
+	generateCronPrompt: (name, conversationId) => {
+		const rt = activeRuntime();
+		return rt.generateCronPrompt(name, conversationId ?? rt.state().activeId);
+	},
 	// 引擎当前报上来的模型：逐模型测试碰到「工作台没凭证」时靠它判断能不能交给引擎自己跑
-	engineModels: () => runtime.state().models,
-	// 插件 / MCP：按当前引擎分发（见上面 pluginStores / mcpStores 的注释）
-	engineOf: () => runtime.state().engine,
+	engineModels: () => activeRuntime().state().models,
+	// 插件 / MCP：按当前请求对应引擎分发
+	engineOf: () => activeRuntime().state().engine,
 	pluginStoreFor,
 	mcpStoreFor,
 	// MCP 市场：公开注册中心，1 小时磁盘缓存（数据目录下的 mcp-market/）
 	mcpMarket: createMcpMarket({ dataDir: config.dataDir }),
-	notify: (text, level) => runtime.notify(text, level),
+	notify: (text, level) => activeRuntime().notify(text, level),
 	log: (message, meta) => logger.info(message, meta),
 	onChange: async () => {
-		await runtime.reloadModels();
+		const rt = activeRuntime();
+		await rt.reloadModels();
 		await runProviderRequest({ type: "list_providers" }, () => {});
-		runtime.pushSnapshot();
+		rt.pushSnapshot();
+	},
+	onModelSpecsChange: () => runtimePool.refreshAllModelSpecs(),
+	engineQuota: async ({ force }) => {
+		const currentEngine = activeRuntime().state().engine;
+		if (currentEngine === "agy") return agyUsageFetcher({ force });
+		if (currentEngine === "codex") return codexUsageFetcher({ force });
+		return null;
 	},
 });
 
@@ -869,8 +982,8 @@ app.post("/api/shutdown", (_request, response) => {
 
 registerLiveRoutes(app, {
 	sinks,
-	snapshotFor: (clientId) => runtime.snapshotFor(clientId),
-	clientTracker: { setSlim: runtime.clientView.setSlim, drop: runtime.clientView.drop },
+	snapshotFor: (clientId) => runtimePool.snapshotFor(clientId),
+	clientTracker: runtimePool.clientTracker,
 	logger,
 	handleMessage: async (clientId, shim, raw) => {
 		await dispatchRequest(shim, raw, clientId);
@@ -882,10 +995,16 @@ registerHealthAndStatic(app, {
 	engine: config.engine,
 	webDist,
 	devWebPort: DEV_WEB_PORT,
-	counts: () => ({
-		sessions: runtime.state().piProjects.reduce((total, project) => total + project.sessions.length, 0),
-		conversations: runtime.state().conversations.length,
-	}),
+	counts: () => {
+		const all = runtimePool.all();
+		return {
+			sessions: all.reduce(
+				(total, rt) => total + rt.state().piProjects.reduce((sub, project) => sub + project.sessions.length, 0),
+				0,
+			),
+			conversations: all.reduce((total, rt) => total + rt.state().conversations.length, 0),
+		};
+	},
 });
 
 const httpServer = createServer(app);
@@ -897,8 +1016,8 @@ const httpServer = createServer(app);
  */
 registerWebSocketRoutes(httpServer, {
 	sinks,
-	snapshotFor: (clientId) => runtime.snapshotFor(clientId),
-	clientTracker: { setSlim: runtime.clientView.setSlim, drop: runtime.clientView.drop },
+	snapshotFor: (clientId) => runtimePool.snapshotFor(clientId),
+	clientTracker: runtimePool.clientTracker,
 	watchTerminal: auxRoutes.watchTerminal,
 	logger,
 	authorize: (request) => {
@@ -1048,11 +1167,16 @@ async function main(): Promise<void> {
 		logger.warn("接管陈旧锁（上一个进程已不在）", { previous: describeHolder(acquired.previous) });
 	}
 
-	const { conversations } = await runtime.init().then(() => ({ conversations: runtime.state().conversations }));
-	await cron.start();
-	// 分时价格索引（ADR-0026 D 期）：要在读历史 / 算账之前就绪；读不到就是空表 = 全部走引擎给的 cost
+	// 模型规格与价格索引（内置目录 + 用户覆写 + pi 配置）：在 runtime.init() 之前就绪，
+	// 确保首个快照里的非 pi 模型（agy / codex / claude / opencode / dsh）就能带上窗口上限与单价
+	setBuiltinModelSpecs(loadBuiltinModelSpecs());
+	await loadModelSpecOverrides(config.dataDir);
 	await catalogMigration.catch(() => undefined);
 	await refreshPriceIndex(piAgentDir());
+
+	const defaultRuntime = await runtimePool.initDefault();
+	const conversations = defaultRuntime.state().conversations;
+	await cron.start();
 	void runProviderRequest({ type: "list_providers" }, () => {}); // 启动先填一次 provider 列表
 	logger.info("会话索引已装载", { conversations: conversations.length });
 
@@ -1153,7 +1277,7 @@ async function main(): Promise<void> {
 		dataDir: config.dataDir,
 		engine: config.engine,
 		protocolVersion: PROTOCOL_VERSION,
-		conversations: runtime.state().conversations.length,
+		conversations: defaultRuntime.state().conversations.length,
 	});
 	// 对外开放但还没设密码：远程会全部被拒（且只能在本机设密码）—— 先把话说清楚
 	if (!passwordStore.get() && !isLoopbackHostname(config.host)) {
@@ -1165,7 +1289,7 @@ async function main(): Promise<void> {
 		logger.info("前端未构建，开发态请访问", { vite: `http://127.0.0.1:${DEV_WEB_PORT}` });
 	}
 
-	setInterval(() => sender.tick(Date.now()), TICK_MS);
+	setInterval(() => runtimePool.tick(Date.now()), TICK_MS);
 }
 
 async function shutdown(signal: string): Promise<void> {
@@ -1173,12 +1297,19 @@ async function shutdown(signal: string): Promise<void> {
 	shuttingDown = true;
 	logger.info("收到退出信号，正在关闭", { signal });
 	tts.close();
+	backgroundTaskNotifier.dispose();
+	try {
+		await backgroundTasks.dispose();
+	} catch (error) {
+		logger.error("清理后台任务进程失败", { message: error instanceof Error ? error.message : String(error) });
+	}
 	try {
 		await cron.stop();
 	} catch (error) {
 		logger.error("关闭定时任务失败", { message: error instanceof Error ? error.message : String(error) });
 	}
-	sender.flush(Date.now());
+	runtimePool.flush(Date.now());
+	await runtimePool.disposeAll();
 	engineWiring.close(); // 收掉 codex app-server 子进程（不给它留孤儿）
 	httpServer.close();
 	// 锁要还回去：只有还属于自己时才删（避免删掉接管者的锁）

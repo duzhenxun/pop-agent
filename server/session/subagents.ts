@@ -66,16 +66,21 @@ export function createSubagentBridge(options: {
 		state.subagentSettings = readSubagentSettings(options.agentDir);
 		const port = options.engine.subagents;
 		port?.setConcurrency(state.subagentSettings.enabled ? state.subagentSettings.concurrency : 1);
-		// 引擎能真正关掉委派时（codex）就把开关传下去：面格里「关掉」= 模型没有这个工具
+		// 引擎能真正关掉委派时（codex / claude / opencode / dsh / agy）就把开关传下去
 		port?.setEnabled?.(state.subagentSettings.enabled);
+		port?.reload?.();
 	};
 
 	/** 一条运行记录的变化：按会话落进 state，只保留最近 N 条 */
 	const applyRun = (run: SubagentRunView): void => {
 		const list = state.subagentsByConversation[run.conversationId] ?? [];
 		const previous = list.find((item) => item.id === run.id);
-		// 只在「刚变成失败」的那一下提示一次（之后的进度帧不再重复）
-		if (run.status === "failed" && previous?.status !== "failed") {
+		// 只在「本轮实时运行刚变成失败」的那一下提示一次（打开历史会话还原旧记录时不弹告警）
+		const wasLive =
+			previous?.status === "running" ||
+			previous?.status === "queued" ||
+			(previous === undefined && Date.now() - (run.endedAt ?? run.startedAt) < 15_000);
+		if (run.status === "failed" && previous?.status !== "failed" && wasLive) {
 			options.onNotice?.(`子代理「${run.label}」失败：${run.error ?? "未知错误"}`, "warn");
 		}
 		const next = [run, ...list.filter((item) => item.id !== run.id)].slice(0, KEEP_PER_CONVERSATION);
@@ -132,7 +137,6 @@ export function createSubagentBridge(options: {
 		},
 
 		async saveProfile(profile) {
-			if (!options.engine.subagents) return fail("subagent.unsupported", "当前引擎没有子代理");
 			try {
 				saveSubagentProfile(options.agentDir, profile);
 			} catch (error) {
@@ -144,7 +148,6 @@ export function createSubagentBridge(options: {
 		},
 
 		async deleteProfile(profileId) {
-			if (!options.engine.subagents) return fail("subagent.unsupported", "当前引擎没有子代理");
 			try {
 				deleteSubagentProfile(options.agentDir, profileId);
 			} catch (error) {

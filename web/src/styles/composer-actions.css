@@ -3,14 +3,17 @@
 .btn.btn-send,
 .btn.btn-queue,
 .btn.btn-stop {
+	display: inline-flex;
+	align-items: center;
 	padding: 6px 14px;
 	font-size: 15px;
 	line-height: 1.4;
 	border-radius: 8px;
 	min-height: 30px;
-	/* 三个按钮宽度也一致，切换「引导/排队/停止」时不会左右跳 */
+	/* 三个按钮宽度也一致，切换「引导/排队/停止」时不会左右跳；禁折行防止窄屏把按钮拉成两行高 */
 	min-width: 72px;
 	justify-content: center;
+	white-space: nowrap;
 }
 
 /* 「引导」：会让当前回合改道的动作 → 暖色底，提醒它和「排队」不是一回事 */

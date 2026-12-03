@@ -7,6 +7,7 @@
 import type { PiProject } from "../protocol.js";
 import { setPiProjects } from "../snapshot/state.js";
 import type { ServerState } from "../snapshot/state.js";
+import { mergeProjectsByCanonicalCwd } from "../util/canonical-cwd.js";
 
 type PiRefresher = {
 	/** force = 忽略最小间隔（启动与 get_state 用） */
@@ -70,7 +71,8 @@ export function createSessionsRefresher(options: {
 		list: () => slot.current?.() ?? Promise.resolve([]),
 		minIntervalMs: options.minIntervalMs,
 		now: options.now,
-		onLoaded: (projects) => {
+		onLoaded: (rawProjects) => {
+			const projects = mergeProjectsByCanonicalCwd(rawProjects);
 			setPiProjects(options.state, projects);
 			options.remember(projects); // 记下每个会话的文件路径（ADR-0021 §2）
 			options.onChanged();

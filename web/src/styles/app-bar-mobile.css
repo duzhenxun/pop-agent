@@ -124,6 +124,8 @@
 .is-mobile-shell .appbar-main .appbar-menu .side-foot-row {
 	min-width: 0;
 	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	touch-action: pan-x;
 	/* 这一行本来就只露一排图标，滚动条一占地方就看不见图标了（手势照样能滑） */
 	scrollbar-width: none;
 }

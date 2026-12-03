@@ -29,7 +29,7 @@
  * 这个文件只有纯数据与文案，能被纯映射模块直接引。
  */
 /** 第三方引擎（可切换、可能要装） */
-export type EngineKey = "codex" | "dsh" | "opencode" | "claude";
+export type EngineKey = "codex" | "agy" | "dsh" | "opencode" | "claude";
 /** 全部引擎：pi 是默认那个，也在同一个「缺了就装」的机制里（ADR-0052 §4） */
 export type AnyEngineKey = "pi" | EngineKey;
 
@@ -74,6 +74,13 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		packages: ["@openai/codex"],
 		guide: ["npm i -g @openai/codex（或按 Codex 官方文档用它的安装方式）"],
 	},
+	agy: {
+		label: "Antigravity",
+		bins: ["agy"],
+		binEnv: "POP_AGENT_AGY_BIN",
+		packages: [],
+		guide: ["安装 Google Antigravity 桌面端或 agy CLI（见 https://antigravity.google/docs/getting-started）"],
+	},
 	dsh: {
 		label: "DeepSeek Harness",
 		bins: ["dsh"],
@@ -100,7 +107,7 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 	},
 };
 
-export const ENGINE_KEYS: EngineKey[] = ["codex", "dsh", "opencode", "claude"];
+export const ENGINE_KEYS: EngineKey[] = ["codex", "agy", "dsh", "opencode", "claude"];
 
 export function isEngineKey(value: string): value is EngineKey {
 	return (ENGINE_KEYS as string[]).includes(value);

@@ -154,7 +154,9 @@ function settleWith(state: ServerState, nextId: (prefix: string) => string, now?
 			nextId,
 			at: now?.(),
 		});
-		setActionsOf(state, input.conversationId, result.actions);
+		const wanted = state.settings.thinkCount;
+		const limit = typeof wanted === "number" && Number.isInteger(wanted) && wanted >= 1 && wanted <= 5 ? wanted : 5;
+		setActionsOf(state, input.conversationId, result.actions.slice(-limit));
 	};
 }
 

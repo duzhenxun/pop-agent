@@ -57,12 +57,10 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 	 */
 	const items = useMemo(() => buildItems(messages), [messages, t]);
 	/**
-	 * 预览面板的垂直锚点：`.outline` 是 `row-reverse + flex-start`，默认会把面板顶在
-	 * 整个大纲的最上面，跟鼠标指着的方块毫无关系 —— 会话一长，点下面的方块、弹窗
-	 * 却在屏幕顶上。这里量出悬停方块的位置，把面板平移过去。
-	 *
-	 * 对齐的是面板里「当前高亮的那一条」而不是面板顶部：面板会带前后各两条语境，
-	 * 对顶部就会让高亮条和鼠标差出好几行。
+	 * 预览面板位置与滚动：
+	 * 展示全部大纲条目（不再只截前后 5 条）：
+	 *   - 条目较少时，面板随悬停方块上下对齐；
+	 *   - 条目较多撑满高度时，面板贴顶展开并自动把当前高亮条滚到面板中间，鼠标移进面板后可自由滚看全部。
 	 */
 	const [previewOffset, setPreviewOffset] = useState(0);
 	const outlineRef = useRef<HTMLDivElement | null>(null);
@@ -75,12 +73,14 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 		const dot = railRef.current?.children[hoverIndex] as HTMLElement | undefined;
 		if (!container || !preview || !dot) return;
 		const containerRect = container.getBoundingClientRect();
-		const previewRect = preview.getBoundingClientRect();
 		const active = preview.querySelector<HTMLElement>(".outline-entry-on");
-		// 高亮条相对面板顶部的偏移（面板自身的 marginTop 会一起平移，差值是稳定的）
+		if (active && preview.scrollHeight > preview.clientHeight) {
+			const targetTop = active.offsetTop - preview.clientHeight / 2 + active.offsetHeight / 2;
+			preview.scrollTop = Math.max(0, targetTop);
+		}
+		const previewRect = preview.getBoundingClientRect();
 		const activeTop = active ? active.getBoundingClientRect().top - previewRect.top : 0;
 		const dotTop = dot.getBoundingClientRect().top - containerRect.top;
-		// 别超出大纲可视范围：上方不出界，下方留 8px 余量
 		const max = Math.max(0, container.clientHeight - preview.offsetHeight - 8);
 		setPreviewOffset(Math.max(0, Math.min(dotTop - activeTop, max)));
 	}, [hoverIndex, items.length]);
@@ -90,12 +90,8 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 		document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 	};
 
-	// 悬停时不止显示这一条：上下各带两条，方便看清前后语境
-	const window =
-		hoverIndex === null ? [] : items.slice(Math.max(0, hoverIndex - 2), Math.min(items.length, hoverIndex + 3));
-
 	return (
-		<div className="outline" aria-label={t("对话大纲")} ref={outlineRef}>
+		<div className={`outline${hoverIndex !== null ? " outline-open" : ""}`} aria-label={t("对话大纲")} ref={outlineRef}>
 			<div className="outline-rail" ref={railRef} onMouseLeave={scheduleClose} onMouseEnter={keepOpen}>
 				{items.map((item, index) => (
 					<button
@@ -117,7 +113,11 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 					onMouseEnter={keepOpen}
 					onMouseLeave={scheduleClose}
 				>
-					{window.map((item) => {
+					<div className="outline-head">
+						<span>{t(`全部共 ${items.length} 问`, `${items.length} turns total`)}</span>
+						<span className="outline-head-tip">{t("点击任意一条定位", "Click any to jump")}</span>
+					</div>
+					{items.map((item) => {
 						const isCurrent = items[hoverIndex]?.id === item.id;
 						return (
 							<button
@@ -140,7 +140,6 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 							</button>
 						);
 					})}
-					<div className="outline-hint">{t("点击任意一条定位过去")}</div>
 				</div>
 			) : null}
 		</div>

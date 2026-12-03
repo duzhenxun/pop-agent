@@ -68,7 +68,9 @@ const EDIT = /^(write|edit|str_replace|apply_patch|patch|multi_edit|multiedit|no
 /** 联网的工具 */
 const WEB = /^(web_search|websearch|webfetch|web_fetch|fetch|browse|fetch_content)$/i;
 /** 派子代理的工具 */
-const AGENT = /^(agent|task|subagent|delegate)$/i;
+const AGENT = /^(agent|task|subagent|subagent_fork|invoke_subagent|define_subagent|spawn_agent|delegate)$/i;
+/** 后台任务 / 常驻脚本工具 */
+const BG_TASK = /(?:^|__|:|\/|\.)background_task$/i;
 /** 用 bash 跑 `ls` / `find` / `tree` 其实是在列目录：图标要跟着动作走，不跟着工具名走 */
 const LIST_COMMAND = /^\s*(ls|dir|tree|find)\b/;
 
@@ -327,7 +329,18 @@ function fieldsOf(raw: string): Fields {
 		// grep 的 pattern 优先；没有再退到 query（有的检索工具只给 query）
 		pattern: pick(record, ["pattern", "regex", "query"]),
 		query: pick(record, ["query", "queries", "q", "url", "prompt"]),
-		description: pick(record, ["description", "task", "prompt", "subagent_type"]),
+		description: pick(record, [
+			"description",
+			"Role",
+			"role",
+			"task",
+			"task_name",
+			"Name",
+			"prompt",
+			"Prompt",
+			"subagent_type",
+			"TypeName",
+		]),
 	};
 }
 
@@ -473,6 +486,18 @@ export function describeTool(name: string, argsSummary: string, argsFull?: strin
 			now: tNow("正在检索", "Searching"),
 			done: tNow("已检索", "Searched"),
 			detail: target ? oneLine(target, 80) : null,
+			full: target,
+		};
+	}
+
+	if (BG_TASK.test(name)) {
+		const target = fields.description || fields.command;
+		const detail = target ? oneLine(target, 60) : null;
+		return {
+			kind: "run",
+			now: tNow("正在操作后台任务", "Managing background task"),
+			done: tNow("已操作后台任务", "Updated background task"),
+			detail,
 			full: target,
 		};
 	}

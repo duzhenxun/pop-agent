@@ -14,8 +14,8 @@ import { trimUrlToken } from "./url-tokens.ts";
  * 现在网址一律由 url-tokens 认走，这里只认真正的本地路径（`pathTokens` 会把网址原样带出去）。
  */
 
-/** 处理一次「点了消息里的路径」（由 App 注入：打开右侧预览面板） */
-type PathOpener = (path: string) => void;
+/** 处理一次「点了消息里的路径」（由 App 注入：打开右侧预览面板，可选定位行号） */
+type PathOpener = (path: string, line?: number) => void;
 
 let opener: PathOpener | null = null;
 
@@ -24,8 +24,8 @@ export function setPathOpener(next: PathOpener | null): void {
 }
 
 /** 点开一条路径；没人接线时静默失败（纯文字渲染场景，例如模板预览） */
-export function openPathFromMessage(path: string): void {
-	opener?.(path);
+export function openPathFromMessage(path: string, line?: number): void {
+	opener?.(path, line);
 }
 
 /** 明显不是文件名的后缀（避免把 v1.2 这种版本号当路径） */
@@ -69,7 +69,23 @@ const FILE_EXTENSIONS = new Set([
 	"jpeg",
 	"gif",
 	"webp",
+	"avif",
+	"bmp",
+	"ico",
 	"svg",
+	"mp4",
+	"m4v",
+	"webm",
+	"ogv",
+	"mov",
+	"mkv",
+	"mp3",
+	"m4a",
+	"aac",
+	"wav",
+	"ogg",
+	"opus",
+	"flac",
 	"pdf",
 	"doc",
 	"docx",

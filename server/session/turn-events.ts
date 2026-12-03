@@ -14,7 +14,7 @@ import type { Notice, ServerEvent, UiMessage } from "../protocol.js";
 import type { EngineEvent } from "../engine/port.js";
 import type { ServerState } from "../snapshot/state.js";
 import { appendError, appendText, appendThinking, finishTool, reconcileText, startTool } from "../snapshot/messages.js";
-import { scheduledCost } from "../util/pricing-index.js";
+import { fallbackCost, scheduledCost } from "../util/pricing-index.js";
 
 /** 思考计时：messageId → 这一段思考的起点（跨事件累计，最后落成 message.thinkingMs） */
 const thinkingSince = new Map<string, number>();
@@ -184,12 +184,16 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 				// 分时价格（ADR-0026 D 期）：模型配了时段表就按「这次调用发生的时刻」算钱，
 				// 引擎给的 cost 只是兜底（厂商的分时价 pi 根本不知道，混着算只会更错）。
 				// 用增量而不是总额：一轮里跨过时段边界也能各算各的。
-				const scheduled = scheduledCost(
-					message.model ?? state.model,
-					{ input: event.input, output: event.output, cacheRead: event.cacheRead, cacheWrite: event.cacheWrite },
-					context.now(),
-				);
-				const delta = scheduled ?? event.cost;
+				const modelRef = message.model ?? state.model;
+				const usage = {
+					input: event.input,
+					output: event.output,
+					cacheRead: event.cacheRead,
+					cacheWrite: event.cacheWrite,
+				};
+				const atMs = context.now();
+				const scheduled = scheduledCost(modelRef, usage, atMs);
+				const delta = scheduled ?? event.cost ?? fallbackCost(modelRef, usage, atMs);
 				// 只有真的拿到过价格才给：拿不到就别编一个 0 出来
 				const cost =
 					previous?.cost === undefined && delta === undefined ? undefined : (previous?.cost ?? 0) + (delta ?? 0);

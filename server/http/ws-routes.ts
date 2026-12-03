@@ -35,7 +35,11 @@ export function registerWebSocketRoutes(
 		/** clientId → 写入函数（与 SSE 共用） */
 		sinks: Map<string, Sink>;
 		snapshotFor: (clientId: string) => Snapshot;
-		clientTracker?: { setSlim: (clientId: string, slim: boolean) => void; drop: (clientId: string) => void };
+		clientTracker?: {
+			bindEngine?: (clientId: string, engine: string | null) => void;
+			setSlim: (clientId: string, slim: boolean) => void;
+			drop: (clientId: string) => void;
+		};
 		/**
 		 * 订阅某个终端的输出。终端不存在时回 null（不能让连接挂着一条永远不会来数据的流）。
 		 * 返回取消订阅函数。
@@ -124,6 +128,8 @@ export function registerWebSocketRoutes(
 		// 同一个 clientId 重连（刷新 / 切回前台）时直接覆盖：旧连接即便还没关，
 		// 它的 close 回调会发现 map 里已经不是自己，不会把新连接一起清掉
 		options.sinks.set(clientId, sink);
+		// 先绑定这个标签页想看的引擎（多标签页同时看不同引擎 + 刷新/重启重连自动恢复）
+		options.clientTracker?.bindEngine?.(clientId, query.get("engine"));
 		// 能力协商：`slim=1` = 快照里可以省掉会话清单（变了再发）
 		options.clientTracker?.setSlim(clientId, query.get("slim") === "1");
 		options.logger.debug("WS 已连接", { clients: options.sinks.size, client: clientId.slice(0, 8) });

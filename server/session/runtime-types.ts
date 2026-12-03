@@ -155,6 +155,8 @@ export type Runtime = {
 	pushSnapshot(): void;
 	/** 热重载模型表（改完 provider / 模型配置后调用，免重启） */
 	reloadModels(): Promise<void>;
+	/** 仅刷新内存模型规格与费用统计（非 pi 模型覆写保存/恢复后即时生效，无需重新探测引擎） */
+	refreshModelSpecs(): Promise<void>;
 	/** 取消一条排队消息（真删队列，不是只从界面移除） */
 	cancelQueued(queueId: string): Result;
 	/**
@@ -195,11 +197,11 @@ export type Runtime = {
 	 */
 	canvasUndo(conversationId: string): Result;
 	canvasRedo(conversationId: string): Result;
-	/** 改节点的标题 / 说明 */
+	/** 改节点的标题 / 说明 / 类型 */
 	canvasUpdateNode(
 		conversationId: string,
 		nodeId: string,
-		patch: { title?: string; detail?: string },
+		patch: { title?: string; detail?: string; kind?: string },
 		parent?: string | null,
 	): Result;
 	/** 让 agent 开始做某一步：标 doing → 发一圈回合 → 回合结束自动推 done / blocked */
@@ -228,6 +230,10 @@ export type Runtime = {
 	 * 切智能体引擎（零重启）：项目清单 / 模型 / 能力矩阵跟着换。
 	 * 回合在飞时返回 `engine.busy`（不把半截回合丢给另一个引擎）。
 	 */
+	/** 走**当前激活引擎**的一次性文本补全（引擎切换后动态落到新引擎） */
+	completeWithEngine(conversationId: string, prompt: string, system: string): Promise<string | null>;
+	/** 同步其它引擎改动后的共享设置（只更新内存与推送，不重复写盘） */
+	syncSettings(next: ServerState["settings"]): void;
 	setEngine(name: string): Promise<Result>;
 	isBusy(): boolean;
 };
@@ -254,6 +260,12 @@ export type RuntimeOptions = {
 	canvasRedo?: (conversationId: string) => CanvasDoc | null;
 	/** 还能撒 / 还能前进几步（快照带给界面，按钮据此置灰） */
 	canvasHistoryOf?: (conversationId: string | null) => { undo: number; redo: number };
+	/** 会话被删除时清掉对应的画布文件与内存撤销栈 */
+	canvasForget?: (conversationId: string) => void;
+	/** 当前会话的受管后台任务列表（按会话强隔离） */
+	backgroundTasksOf?: (conversationId: string | null) => import("../protocol.js").BackgroundTaskView[];
+	/** 各会话正在运行的后台任务数量 */
+	backgroundTaskCounts?: () => Record<string, number>;
 	/** 审批规则落盘（ADR-0006）：「总是允许这类」跨重启生效 */
 	rules: RuleStore;
 	/** 回合看门狗超时（ADR-0023）；不给就用默认 20 分钟 */
@@ -272,11 +284,12 @@ export type RuntimeOptions = {
 	subagentAgentDir?: string;
 	/** pi 已有会话的扫描器（ADR-0021 §1）；不给就不显示那一栏（可选） */
 	piSessions?: () => Promise<PiProject[]>;
-	/**
-	 * 引擎目录（ADR-0024）：提供「有哪些引擎 / 按名字取实例 / 每个引擎的历史会话来源」。
+	/** 引擎目录（ADR-0024）：提供「有哪些引擎 / 按名字取实例 / 每个引擎的历史会话来源」。
 	 * 不给就只有 `engine` 一个（最小启动），切换请求会被拒。
 	 */
 	engines?: EngineCatalog;
+	/** 由上层 RuntimePool 统一探测各引擎 CLI 版本，单个 Runtime 不重复 spawn `--version` */
+	skipVersionProbe?: boolean;
 	/** 回合结束时回调（index 用它发推送通知）；failed/interrupted 决定推送文案的前缀 */
 	onTurnFinished?: (info: {
 		conversationId: string;

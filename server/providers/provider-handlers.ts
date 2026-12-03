@@ -3,7 +3,7 @@
  *
  * 保持极简：校验 → 写盘 → 用提示条回传结果（前端没有 request/response 配对机制）。
  */
-import type { EngineProviderCatalogEntry } from "../engine/port.js";
+import type { EngineProviderCatalogEntry, ModelProbeResult } from "../engine/port.js";
 import type { ProviderView, UpsertProviderRequest } from "../protocol.js";
 import { testCodex } from "./codex-test.js";
 import type { BuiltinProvider, ProviderCredential, ProviderStore } from "./provider-store.js";
@@ -31,6 +31,8 @@ type ProviderHandlerDeps = {
 		apiKey: string;
 		headers?: Record<string, string>;
 	}) => Promise<{ ok: boolean; status?: number; latencyMs?: number; message?: string }>;
+	/** 引擎侧探针（OAuth 订阅走引擎自己的 streamSimple，不把所有订阅都当 Codex） */
+	probeModel?: (modelId: string) => Promise<ModelProbeResult>;
 };
 
 type ProviderReply = { ok: true; result?: unknown } | { ok: false; error: { code: string; message: string } };
@@ -174,12 +176,33 @@ async function handleProviderRequest(
 			deps.notify(`provider「${provider}」还没有凭证（订阅登录或 api key），无法测试`, "warn");
 			return { ok: false, error: { code: "provider.no_key", message: "没有凭证" } };
 		}
-		// 订阅登录（OAuth）的 provider 走的是 Codex 那套端点与鉴权头，不是 /models
+		// 订阅登录（OAuth）：优先交给引擎自己探测（兼容 Anthropic / Copilot / Google / 扩展等），
+		// 仅 openai-codex 在没有引擎探针时直连 /codex/responses。
 		if (credential.kind === "oauth") {
 			const modelId = view.models[0]?.id ?? "";
 			if (modelId === "") {
 				deps.notify(`provider「${provider}」下还没有模型，先加一个模型再测试`, "warn");
 				return { ok: false, error: { code: "provider.no_model", message: "没有模型" } };
+			}
+			const isCodex = provider === "openai-codex" || view.api === "openai-codex-responses";
+			if (deps.probeModel && !isCodex) {
+				const probed = await deps.probeModel(`${provider}/${modelId}`);
+				const latencyMs = probed.ok ? (probed.ttftMs ?? probed.totalMs) : undefined;
+				deps.notify(
+					probed.ok
+						? `provider「${provider}」订阅已连接（${latencyMs}ms）`
+						: `provider「${provider}」连不上：${probed.message}`,
+					probed.ok ? "info" : "error",
+				);
+				return {
+					ok: true,
+					result: probed.ok ? { ok: true, latencyMs, source: "engine" } : { ok: false, message: probed.message },
+				};
+			}
+			if (!isCodex) {
+				const message = "当前订阅服务暂不支持直连探测，请直接发起对话测试";
+				deps.notify(`provider「${provider}」连不上：${message}`, "warn");
+				return { ok: true, result: { ok: false, message } };
 			}
 			const result = await testCodex({
 				baseUrl: view.baseUrl,
@@ -220,6 +243,7 @@ function createProviderDeps(options: {
 	notify: (text: string, level: "info" | "warn" | "error") => void;
 	logger: { info: (message: string, meta?: Record<string, unknown>) => void };
 	probe: ProviderHandlerDeps["probe"];
+	probeModel?: ProviderHandlerDeps["probeModel"];
 	builtinProviders: ProviderHandlerDeps["builtinProviders"];
 	enabled?: ProviderHandlerDeps["enabled"];
 }): ProviderHandlerDeps {
@@ -234,6 +258,7 @@ function createProviderDeps(options: {
 			write: async () => {},
 		},
 		probe: options.probe,
+		...(options.probeModel ? { probeModel: options.probeModel } : {}),
 	};
 }
 
@@ -246,6 +271,7 @@ function createProviderRunner(options: {
 	notify: (text: string, level: "info" | "warn" | "error") => void;
 	logger: { info: (message: string, meta?: Record<string, unknown>) => void };
 	probe: ProviderHandlerDeps["probe"];
+	probeModel?: ProviderHandlerDeps["probeModel"];
 	builtinProviders: ProviderHandlerDeps["builtinProviders"];
 	enabled?: ProviderHandlerDeps["enabled"];
 	/** 变更后把最新列表塞回 state 并推快照（前端只认快照，ADR-0004） */
@@ -306,6 +332,7 @@ export function createProviderWiring(options: {
 		/** 直接推一帧快照（不制造一条空提示） */
 		pushSnapshot: () => void;
 		reloadModels: () => Promise<void>;
+		probeModel?: (modelId: string) => Promise<ModelProbeResult>;
 		state: () => { providers: ProviderView[]; models: { id: string; label: string }[]; enabledModels: string[] };
 	};
 }): (request: { type: string } & Record<string, unknown>, reply: (result: ProviderReply) => void) => Promise<void> {
@@ -314,6 +341,10 @@ export function createProviderWiring(options: {
 		store: options.store,
 		logger: options.logger,
 		probe: options.probe,
+		probeModel: (modelId) => {
+			const probe = runtime().probeModel;
+			return probe ? probe(modelId) : Promise.resolve({ ok: false, message: "当前引擎不支持模型探测" });
+		},
 		...(options.enabled ? { enabled: options.enabled } : {}),
 		notify: (text, level) => runtime().notify(text, level),
 		builtinProviders: () =>

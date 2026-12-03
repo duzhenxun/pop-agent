@@ -98,6 +98,8 @@
 .is-mobile-shell .msg-files {
 	flex-wrap: nowrap;
 	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	touch-action: pan-x pan-y;
 	padding-bottom: 4px;
 	scrollbar-width: none;
 }

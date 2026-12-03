@@ -476,7 +476,7 @@ function MessageViewInner({
 	workspaceRoot: string | null;
 	onOpenFile?: (path: string, root: string | null) => void;
 	/** 点消息里的文件路径（报告产物清单 / 行内代码）：在右侧预览它 */
-	onOpenPath?: (path: string) => void;
+	onOpenPath?: (path: string, line?: number) => void;
 	/** 「从这里创建分支」：给了才画那枚图标（引擎不支持 / 临时对话时不给） */
 	onFork?: (messageId: string) => void;
 	/**
@@ -1115,7 +1115,7 @@ export function MessageList({
 	/** 点改动过的文件：在右侧面板按文件管理的方式打开它 */
 	onOpenFile?: (path: string, root: string | null) => void;
 	/** 点消息里的文件路径（报告产物清单 / 行内代码）：在右侧预览它 */
-	onOpenPath?: (path: string) => void;
+	onOpenPath?: (path: string, line?: number) => void;
 	/** 当前会话这一轮是否在跑：只有它才会给最后一条助手消息挂实时数字 */
 	running?: boolean;
 	/** 这一轮正在跑的工具（快照的 `running.activeTool`）：画「正在运行 bash…」用 */

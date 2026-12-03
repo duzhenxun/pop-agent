@@ -8,6 +8,7 @@
  */
 import type { EnginePort } from "../engine/port.js";
 import type { ConversationMeta, UiMessage } from "../protocol.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 import type { PiSessionOpener } from "./pi-opener.js";
 
 type ConversationFactory = {
@@ -67,8 +68,9 @@ export function createConversationFactory(options: {
 			const previousWorkspace = state.activeId
 				? state.conversations.find((item) => item.id === state.activeId)?.workspace
 				: undefined;
-			// 优先级：显式指定（项目行上的「+」）> 当前会话的目录 > 当前工作区
-			const workspace = workspaceOverride ?? previousWorkspace ?? state.files?.root ?? state.workspace;
+			// 优先级：显式指定（项目行上的「+」）> 当前会话的目录 > 当前工作区；统一解开软链接避免侧栏分裂出两个同名项目
+			const rawWorkspace = workspaceOverride ?? previousWorkspace ?? state.files?.root ?? state.workspace;
+			const workspace = canonicalCwd(rawWorkspace);
 			const title = seedText.replace(/\s+/g, " ").trim().slice(0, options.titleChars) || "新对话";
 
 			const {

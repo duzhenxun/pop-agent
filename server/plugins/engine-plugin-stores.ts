@@ -322,3 +322,106 @@ export function createOpencodePluginStore(_options: { log?: (text: string) => vo
 		},
 	};
 }
+
+// ---------------------------------------------------------------------------
+// Antigravity：`~/.gemini/config/config.json` 的 plugins 开关表 + `plugins/` 目录发现
+// ---------------------------------------------------------------------------
+
+function agyConfigFile(home?: string): string {
+	return join(home?.trim() || homedir(), ".gemini", "config", "config.json");
+}
+
+function discoverAgyPluginDirs(root: string): Map<string, { name?: string; disabled?: boolean; path: string }> {
+	const found = new Map<string, { name?: string; disabled?: boolean; path: string }>();
+	if (!existsSync(root)) return found;
+	let entries: string[] = [];
+	try {
+		entries = readdirSync(root, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+			.map((entry) => entry.name);
+	} catch {
+		return found;
+	}
+	for (const id of entries) {
+		const pluginDir = join(root, id);
+		const manifest = readJsonObject(join(pluginDir, "plugin.json"));
+		if ("error" in manifest) {
+			found.set(id, { path: pluginDir });
+			continue;
+		}
+		found.set(id, {
+			name: typeof manifest.json.name === "string" ? manifest.json.name : id,
+			disabled: manifest.json.disabled === true,
+			path: pluginDir,
+		});
+	}
+	return found;
+}
+
+export function createAgyPluginStore(options: { home?: string; log?: (text: string) => void } = {}): PluginStore {
+	const engine = "agy";
+	const can = { install: false, remove: false, toggle: true, update: false };
+	const configFile = agyConfigFile(options.home);
+	const globalPluginsDir = join(configFile, "..", "plugins");
+	const note =
+		"Antigravity 的插件开关写在 `~/.gemini/config/config.json` 的 `plugins` 表（与桌面端及 `agy plugin enable/disable` 共用）；安装/卸载请在 Antigravity 插件市场或 `agy plugin` 操作";
+
+	const build = (workspace: string): PluginsResult => {
+		const read = readJsonObject(configFile);
+		if ("error" in read) {
+			return view({ engine, source: configFile, can, note, packages: [], error: read.error });
+		}
+		const discovered = discoverAgyPluginDirs(globalPluginsDir);
+		for (const [id, info] of discoverAgyPluginDirs(join(workspace, ".agents", "plugins"))) {
+			discovered.set(id, info);
+		}
+		const pluginsTable = tableOf(read.json, "plugins");
+		const ids = new Set<string>([...discovered.keys(), ...Object.keys(pluginsTable)]);
+		const packages: PluginPackageInfo[] = [];
+		for (const id of ids) {
+			const dirInfo = discovered.get(id);
+			const rawState = pluginsTable[id];
+			const stateObj = rawState !== null && typeof rawState === "object" ? (rawState as Record<string, unknown>) : null;
+			const enabled = typeof stateObj?.enabled === "boolean" ? stateObj.enabled : !(dirInfo?.disabled ?? false);
+			packages.push(
+				packageRow({
+					source: id,
+					name: dirInfo?.name ?? id,
+					disabled: !enabled,
+					...(dirInfo?.path ? { installedPath: dirInfo.path } : {}),
+					installed: true,
+				}),
+			);
+		}
+		return view({ engine, source: `Antigravity · ${configFile}`, can, note, packages });
+	};
+
+	return {
+		async view(workspace) {
+			return build(workspace);
+		},
+		async act(input) {
+			const base = build(input.workspace);
+			if (input.action !== "enable" && input.action !== "disable") {
+				return { ...base, actionError: "Antigravity 的插件安装/卸载请在桌面端插件市场或用 `agy plugin` 执行" };
+			}
+			if (!input.source) return { ...base, actionError: "要改哪个插件？" };
+			const read = readJsonObject(configFile);
+			if ("error" in read) return { ...base, actionError: read.error };
+			const pluginsTable = { ...tableOf(read.json, "plugins") };
+			const prev = pluginsTable[input.source];
+			const prevObj = prev !== null && typeof prev === "object" ? (prev as Record<string, unknown>) : {};
+			pluginsTable[input.source] = { ...prevObj, enabled: input.action === "enable" };
+			try {
+				writeJsonObject(configFile, { ...read.json, plugins: pluginsTable });
+			} catch (error) {
+				options.log?.(`agy：写插件配置失败：${error instanceof Error ? error.message : String(error)}`);
+				return { ...base, actionError: error instanceof Error ? error.message : String(error) };
+			}
+			return {
+				...build(input.workspace),
+				notice: `${input.source}：${input.action === "enable" ? "已启用" : "已停用"}`,
+			};
+		},
+	};
+}

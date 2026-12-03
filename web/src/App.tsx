@@ -79,6 +79,7 @@ import { discardEphemeralChat } from "./close-ephemeral.ts";
 import { CloseEphemeralDialog } from "./components/CloseEphemeralDialog.tsx";
 import { nextTreeRoot } from "./file-tree-model.ts";
 import { realPathForToken, toolPathUses } from "./changed-files.ts";
+import { parseLocalFileHref } from "./markdown-media.ts";
 import type { UiMessage } from "./types.ts";
 import { archiveSession, toggleSessionPin } from "./session-actions.ts";
 import { deleteSession } from "./delete-session.ts";
@@ -624,9 +625,12 @@ export function App() {
 	 * 只写了文件名的：先换回模型当时用的真实地址，换不回来就交给服务端按文件名/后缀去找。
 	 */
 	const openPathFromMessage = useCallback(
-		(path: string) => {
+		(rawPath: string, rawLine?: number) => {
+			const parsed = parseLocalFileHref(rawPath);
+			const path = parsed?.path ?? rawPath;
+			const line = rawLine ?? parsed?.line;
 			const real = realPathForToken(path, toolPathUses(messagesRef.current)) ?? path;
-			openFileInPanel(real, snapshot?.files?.root ?? "");
+			openFileInPanel(real, snapshot?.files?.root ?? "", undefined, line);
 		},
 		[openFileInPanel, snapshot?.files?.root],
 	);
@@ -843,6 +847,49 @@ export function App() {
 		);
 		setActiveItem("canvas");
 	}, [panelItems]);
+
+	// 当前会话的后台任务（按会话强隔离）：有运行中任务时右栏自动挂「后台任务」页签；
+	// 只要跑过后台任务（bgTotal > 0），顶栏「后台」入口一直保留，方便随时展开看日志或重启
+	const bgTasks = snapshot?.backgroundTasks ?? [];
+	const bgTotal = bgTasks.length;
+	const bgRunning = bgTasks.filter((task) => task.status === "running").length;
+	const bgFailed = bgTasks.filter((task) => task.status === "failed").length;
+	const activeConvId = snapshot?.active.conversationId ?? null;
+	const prevBgRef = useRef<{ convId: string | null; running: number }>({ convId: null, running: 0 });
+
+	const bgTasksOpen = previewVisible && !panelLanding && activeItem === "tasks";
+
+	const toggleBackgroundTasks = useCallback(() => {
+		if (bgTasksOpen) {
+			setPreviewVisible(false);
+			setPreviewWide(false);
+			return;
+		}
+		setPreviewVisible(true);
+		setPanelLanding(false);
+		setPanelItems((current) =>
+			current.some((item) => item.id === "tasks") ? current : [...current, { id: "tasks", kind: "tasks" }],
+		);
+		setActiveItem("tasks");
+	}, [bgTasksOpen]);
+
+	useEffect(() => {
+		const prev = prevBgRef.current;
+		prevBgRef.current = { convId: activeConvId, running: bgRunning };
+		// 无任何任务，或切换到仅剩已完成任务的会话：收起按需页签，避免已完成记录占位
+		if (bgTotal === 0 || (bgRunning === 0 && prev.convId !== activeConvId)) {
+			setPanelItems((current) =>
+				current.some((item) => item.id === "tasks") ? current.filter((item) => item.id !== "tasks") : current,
+			);
+			return;
+		}
+		// 切到有运行中后台任务的会话，或本会话新起了后台任务：自动挂上右栏「后台任务」按需页签
+		if (bgRunning > 0 && (prev.convId !== activeConvId || bgRunning > prev.running)) {
+			setPanelItems((current) =>
+				current.some((item) => item.id === "tasks") ? current : [...current, { id: "tasks", kind: "tasks" }],
+			);
+		}
+	}, [activeConvId, bgRunning, bgTotal]);
 
 	/**
 	 * 可自定义快捷键（设置 → 快捷键）：键表存在本机，这套派发器只负责「按到的组合键 → 动作」。
@@ -1594,7 +1641,14 @@ export function App() {
 	const scroll = useStickToBottom(
 		`${messages.length}:${lastTextLength}:${snapshot?.running.streamingText?.length ?? 0}:${snapshot?.active.conversationId ?? ""}`,
 		snapshot?.active.conversationId ?? null,
+		// 空会话（欢迎页 + 模板卡片）不能自动贴底，否则小屏手机上会把顶部 Logo 和标题裁掉
+		messages.length > 0,
 	);
+	useLayoutEffect(() => {
+		if (messages.length !== 0) return;
+		const main = workspaceRef.current?.querySelector<HTMLElement>(".main");
+		if (main && main.scrollTop !== 0) main.scrollTop = 0;
+	}, [messages.length, snapshot?.active.conversationId]);
 	const lastMessage = messages.at(-1);
 	/** 「最后一条消息」的 id：顶栏那颗标题的右键菜单拿它做「从这儿分叉」（任何角色都行） */
 	const lastMessageId = lastMessage?.id ?? null;
@@ -1791,8 +1845,8 @@ export function App() {
 					<span
 						ref={headingSlotRef}
 						className="appbar-slot"
-						/* 左沿 / 宽度都锁在「对话这一栏」里（量的值，见上面 headingInset 的注释） */
-						style={{ marginLeft: headingInset, maxWidth: headingWidth ?? undefined }}
+						/* 桌面端左沿 / 宽度锁在「对话这一栏」里；手机单栏由 app-bar-mobile.css 的 flex 控制，不写死桌面测量值 */
+						style={mobileShell ? undefined : { marginLeft: headingInset, maxWidth: headingWidth ?? undefined }}
 						onContextMenu={
 							activeSessionId
 								? (event) => {
@@ -1961,6 +2015,35 @@ export function App() {
 					 */}
 					{/* 分栏开关前面那道竖线 **2026-11-23 去掉**（用户：「默认右边没有展开时，那个竖线可以不显示」）：
 					 * 分栏按钮跟前面那排入口本来就能靠图标区分，多一道线在右上角更像一条没对齐的杂边。 */}
+					{bgTotal > 0 ? (
+						<button
+							type="button"
+							className={`appbar-bg-tasks-btn${bgRunning > 0 ? " is-running" : bgFailed > 0 ? " is-failed" : ""}${bgTasksOpen ? " is-open" : ""}`}
+							onClick={toggleBackgroundTasks}
+							aria-pressed={bgTasksOpen}
+							title={
+								bgTasksOpen
+									? t("收起右侧「后台任务」面板", "Collapse the Background tasks panel")
+									: bgRunning > 0
+										? t(
+												"打开右侧「后台任务」页签，查看实时日志或停止任务",
+												"Open the Background tasks tab to inspect live logs or stop tasks",
+											)
+										: t(
+												"打开右侧「后台任务」页签，查看已结束任务日志或重新启动",
+												"Open the Background tasks tab to inspect finished logs or restart tasks",
+											)
+							}
+						>
+							<span
+								className={`bg-task-dot ${
+									bgRunning > 0 ? "bg-task-dot-running" : bgFailed > 0 ? "bg-task-dot-failed" : "bg-task-dot-exited"
+								}`}
+								aria-hidden="true"
+							/>
+							<span>{bgRunning > 0 ? t(`后台 ${bgRunning}`, `BG ${bgRunning}`) : t("后台", "BG")}</span>
+						</button>
+					) : null}
 					{splitLifted || wideLifted ? null : (
 						<button
 							type="button"
@@ -2400,8 +2483,9 @@ export function App() {
 								onWebNote={addWebNote}
 								/* 预览里候选文件被点中：用它**那个标签的根**打开（不一定是当前会话工作区） */
 								onOpenFilePath={openFileInPanel}
-								/* 「完整历史 / 系统提示词」两张卡片看的是**当前**会话 */
+								/* 「完整历史 / 系统提示词 / 后台任务」卡片看的是**当前**会话 */
 								conversationId={snapshot?.active.conversationId ?? null}
+								bgTaskCounts={{ running: bgRunning, total: bgTotal }}
 							/>
 						) : null}
 					</div>

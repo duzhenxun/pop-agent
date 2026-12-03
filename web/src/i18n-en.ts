@@ -349,6 +349,8 @@ export const EN: Record<string, string> = {
 		"Official opencode agent (ACP): built-in tools plus MCP/plugin ecosystem, switchable model and thinking level, conversations shared with the opencode CLI / TUI; approvals depend on opencode's own permission config",
 	"Claude Code（ACP）：Anthropic 官方 agent，模型可切、工具逐次确认，会话与 claude CLI 共用；思考档与子代理面板不暴露":
 		"Claude Code (ACP): the official Anthropic agent with switchable models and per-action permissions, conversations shared with the claude CLI; no thinking level and no subagent panel",
+	"Google Antigravity（ACP）：官方 agy acp 引擎，模型与推理档可切、权限逐次确认，会话与 Antigravity 桌面端互通":
+		"Google Antigravity (ACP): official agy acp engine with switchable models and thinking levels, per-action permissions, and conversations shared with the Antigravity desktop app",
 	审批拦截: "Approval gate",
 	自行授权: "Self-approved",
 	模型可切: "switchable models",

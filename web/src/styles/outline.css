@@ -20,41 +20,81 @@
 	pointer-events: auto;
 	display: flex;
 	flex-direction: column;
-	gap: 7px;
+	gap: 6px;
 	padding: 6px 4px;
 	border-radius: 10px;
-	background: color-mix(in srgb, var(--bg-elev) 70%, transparent);
+	/* 平时尽量隐去、不抢视线；鼠标移上或展开预览时再显出来 */
+	background: transparent;
+	opacity: 0.3;
 	max-height: 100%;
 	overflow: auto;
+	scrollbar-width: none;
+	transition:
+		opacity 0.16s ease,
+		background 0.16s ease;
 }
 
-/* 空心方块：当前悬停的才填色 */
+.outline-rail::-webkit-scrollbar {
+	display: none;
+}
+
+.outline-rail:hover,
+.outline-open .outline-rail {
+	opacity: 1;
+	background: color-mix(in srgb, var(--bg-elev) 76%, transparent);
+}
+
+/* 细轻量空心小方块：平时很淡，当前悬停的才亮色 */
 .outline-dot {
-	width: 9px;
-	height: 9px;
+	width: 7px;
+	height: 7px;
 	padding: 0;
-	border: 1.5px solid var(--text-faint);
+	border: 1px solid color-mix(in srgb, var(--text-faint) 75%, transparent);
 	border-radius: 2px;
 	background: transparent;
 	cursor: pointer;
+	flex: none;
+	transition:
+		border-color 0.12s ease,
+		background 0.12s ease;
 }
 
 .outline-dot:hover,
 .outline-dot-on {
 	border-color: var(--accent);
-	background: color-mix(in srgb, var(--accent) 60%, transparent);
+	background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .outline-preview {
 	pointer-events: auto;
-	width: min(420px, 42vw);
-	max-height: 60vh;
+	width: min(440px, 44vw);
+	max-height: min(72vh, 100%);
 	overflow: auto;
-	padding: 8px 10px;
+	padding: 0 10px 8px;
 	border: 1px solid var(--border-strong, var(--border));
 	border-radius: 10px;
 	background: var(--bg-elev);
-	box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+	box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+}
+
+.outline-head {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 4px 6px;
+	margin-bottom: 4px;
+	background: var(--bg-elev);
+	border-bottom: 1px solid var(--border);
+	font-size: 12px;
+	color: var(--text-dim);
+}
+
+.outline-head-tip {
+	color: var(--text-faint);
 }
 
 .outline-item {

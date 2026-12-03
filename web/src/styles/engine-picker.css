@@ -189,6 +189,57 @@
 	color: var(--text-dim);
 }
 
+.engine-picker-dot {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+}
+
+.engine-picker-dot-running {
+	background: var(--ok, #16a34a);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok, #16a34a) 22%, transparent);
+	animation: engine-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.engine-picker-dot-approval {
+	background: var(--warn, #d97706);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn, #d97706) 28%, transparent);
+	animation: engine-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.engine-option-status {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.5;
+}
+
+.engine-option-status-running {
+	color: var(--ok, #16a34a);
+	background: color-mix(in srgb, var(--ok, #16a34a) 12%, transparent);
+}
+
+.engine-option-status-approval {
+	color: var(--warn, #d97706);
+	background: color-mix(in srgb, var(--warn, #d97706) 15%, transparent);
+}
+
+@keyframes engine-dot-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+
 .engine-option-tail {
 	flex: none;
 	margin-left: auto;
@@ -251,13 +302,13 @@
    390 宽的屏上算出来 left = -70px —— 左边直接被切掉看不见（真实踩过）。 */
 .is-mobile-shell .engine-pop {
 	position: fixed;
-	top: calc(var(--appbar-h, 46px) + 4px);
+	top: calc(var(--vvtop, 0px) + var(--appbar-h, 46px) + 4px);
 	left: 8px;
 	right: 8px;
 	width: auto;
-	/* 旧版 Edge/Chromium 不认 dvh：先给 vh，下面那行再覆盖（PR3） */
+	/* 旧版 Edge/Chromium 不认 dvh：先给 vh，再退到 --vvh（跟软键盘/工具栏同步） */
 	max-height: calc(100vh - var(--appbar-h, 46px) - 16px);
-	max-height: calc(100dvh - var(--appbar-h, 46px) - 16px);
+	max-height: calc(var(--vvh, 100dvh) - var(--appbar-h, 46px) - 16px);
 }
 
 /* ---- 状态栏里的引擎胶囊（顶栏改成竖栏时搬下来的，见 StatusBar）---- *

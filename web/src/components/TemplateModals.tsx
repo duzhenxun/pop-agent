@@ -80,8 +80,6 @@ export function TemplateGallery({
 		setSettings({ quickPhrases: phrases.filter((_, i) => i !== index) });
 	};
 
-	/** 有内容的条目（空字符串的脏数据不画、也不参与计数） */
-	const visiblePhrases = phrases.filter((phrase) => (localizePhrase(phrase, language) ?? "").trim() !== "");
 	const insert = (template: PromptTemplate) => {
 		// 插进输入框的是**当前语言**那份正文（英文界面插英文提示词，不是只把标题翻掉）
 		const { text } = localizeTemplate(template, language);
@@ -148,69 +146,60 @@ export function TemplateGallery({
 					<span className="settings-sub">{t("改完自动保存", "Saved automatically")}</span>
 				</div>
 				{/*
-				 * 每条 = 一颗可点的胶囊 + 一个 × 删除：
+				 * 每条 = 一颗可点的胶囊 + 一个 × 删除；末尾紧跟行内添加输入框（回车也能加）：
 				 *   - 点名字：直接发出去（Shift+点击只填入输入框）；
 				 *   - 点 ×：删掉这一条（立刻落库）。
 				 */}
-				{visiblePhrases.length > 0 ? (
-					<div className="tpl-quick-chips">
-						{phrases.map((phrase, index) => {
-							const shownPhrase = localizePhrase(phrase, language);
-							if (!shownPhrase) return null; // 脏数据（空条目）不画
-							return (
-								<span className="quick-chip tpl-quick-chip" key={phrase.text + index}>
-									<button
-										type="button"
-										className="tpl-quick-send"
-										disabled={running}
-										title={t(
-											`${shownPhrase}（点击直接发送 · Shift+点击只填入）`,
-											`${shownPhrase} (click to send · Shift+click to fill in)`,
-										)}
-										onClick={(event) => {
-											onQuickPhrase?.(shownPhrase, event.shiftKey ? "fill" : "send");
-											onClose();
-										}}
-									>
-										{shownPhrase}
-									</button>
-									<button
-										type="button"
-										className="tpl-quick-x"
-										title={t("删除这条", "Delete this one")}
-										aria-label={t("删除这条", "Delete this one")}
-										onClick={() => removePhrase(index)}
-									>
-										×
-									</button>
-								</span>
-							);
-						})}
-					</div>
-				) : null}
-				{/* 添加：一个小输入框 + 一颗按钮（回车也能加） */}
-				<div className="tpl-quick-add">
-					<input
-						className="settings-input tpl-quick-input"
-						value={newPhrase}
-						placeholder={t("添加一条快捷指令…", "Add a quick command…")}
-						maxLength={200}
-						onChange={(event) => setNewPhrase(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key !== "Enter") return;
-							event.preventDefault();
-							addPhrase();
-						}}
-					/>
-					<button type="button" className="btn btn-tiny" onClick={addPhrase} disabled={newPhrase.trim() === ""}>
-						{t("添加", "Add")}
-					</button>
-				</div>
-				<div className="tpl-hint">
-					{t(
-						"最多 30 条、每条 200 字；增删立刻生效。点名字直接发送，Shift+点击只填入输入框。",
-						"Up to 30 items, 200 characters each; changes apply immediately. Click to send, Shift+click to fill.",
-					)}
+				<div className="tpl-quick-chips">
+					{phrases.map((phrase, index) => {
+						const shownPhrase = localizePhrase(phrase, language);
+						if (!shownPhrase) return null; // 脏数据（空条目）不画
+						return (
+							<span className="quick-chip tpl-quick-chip" key={phrase.text + index}>
+								<button
+									type="button"
+									className="tpl-quick-send"
+									disabled={running}
+									title={t(
+										`${shownPhrase}（点击直接发送 · Shift+点击只填入）`,
+										`${shownPhrase} (click to send · Shift+click to fill in)`,
+									)}
+									onClick={(event) => {
+										onQuickPhrase?.(shownPhrase, event.shiftKey ? "fill" : "send");
+										onClose();
+									}}
+								>
+									{shownPhrase}
+								</button>
+								<button
+									type="button"
+									className="tpl-quick-x"
+									title={t("删除这条", "Delete this one")}
+									aria-label={t("删除这条", "Delete this one")}
+									onClick={() => removePhrase(index)}
+								>
+									×
+								</button>
+							</span>
+						);
+					})}
+					<span className="tpl-quick-add">
+						<input
+							className="settings-input tpl-quick-input"
+							value={newPhrase}
+							placeholder={t("添加一条快捷指令…", "Add a quick command…")}
+							maxLength={200}
+							onChange={(event) => setNewPhrase(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key !== "Enter") return;
+								event.preventDefault();
+								addPhrase();
+							}}
+						/>
+						<button type="button" className="btn btn-tiny" onClick={addPhrase} disabled={newPhrase.trim() === ""}>
+							{t("添加", "Add")}
+						</button>
+					</span>
 				</div>
 				<div className="tpl-foot">
 					{/* 传 null = 显式「恢复默认模板」（服务端专门处理这个手势） */}

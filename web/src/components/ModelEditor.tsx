@@ -222,13 +222,19 @@ export function ModelEditor({
 		setTestBusy(true);
 		setTestResult(null);
 		const result = await testModel(provider.provider, form.id);
+		const okParts = [
+			t("已连接", "Connected"),
+			result.message && result.status === undefined
+				? result.message
+				: result.latencyMs !== undefined
+					? `${result.latencyMs}ms`
+					: null,
+			result.status !== undefined ? `HTTP ${result.status}` : null,
+		].filter((part): part is string => part !== null && part !== "");
 		setTestResult({
 			ok: result.ok,
 			text: result.ok
-				? t(
-						`已连接 · ${result.latencyMs}ms · HTTP ${result.status}`,
-						`Connected · ${result.latencyMs}ms · HTTP ${result.status}`,
-					)
+				? okParts.join(" · ")
 				: t(`未连接 · ${result.message}`, `Not connected · ${result.message}`),
 		});
 		setTestBusy(false);

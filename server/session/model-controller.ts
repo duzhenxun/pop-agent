@@ -8,6 +8,7 @@
  */
 import type { EngineModelInfo, EnginePort } from "../engine/port.js";
 import type { ModelOption, ProtocolError } from "../protocol.js";
+import { enrichModelOptions } from "../util/model-specs.js";
 
 export type Result = { ok: true } | { ok: false; error: ProtocolError };
 
@@ -51,7 +52,7 @@ export function createModelController(options: {
 			try {
 				const list = (await options.engine.listModels?.(conversationId ?? undefined)) ?? [];
 				if (list.length > 0 || options.state.models.length === 0) {
-					options.state.models = list.map((model) => ({ id: model.id, label: model.label }));
+					options.state.models = enrichModelOptions(list);
 				}
 				/** 引擎标的「这个会话现在用哪个」（会话文件里的 model_change） */
 				const currentId = list.find((model) => model.current)?.id ?? null;
@@ -177,7 +178,7 @@ export function createModelRefresher(options: {
 			return;
 		}
 		if (list.length > 0) {
-			options.state.models = list.map((model) => ({ id: model.id, label: model.label }));
+			options.state.models = enrichModelOptions(list);
 			// 还没有当前模型（刚切引擎 / 还没开会话）：用引擎给的默认项，别让选择器空着
 			if (!options.state.model) {
 				const preferred = list.find((model) => model.current) ?? list[0];

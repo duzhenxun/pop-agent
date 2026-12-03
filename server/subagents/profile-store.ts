@@ -17,7 +17,7 @@ import { join } from "node:path";
 import type { SubagentProfileView, SubagentSettingsView } from "../protocol.js";
 
 /** 运行时用的一份模板（引擎要的就是这几个字段） */
-type SubagentProfileSpec = {
+export type SubagentProfileSpec = {
 	id: string;
 	label: string;
 	description: string;

@@ -8,7 +8,7 @@
  * 读取是**惰性 + 缓存**：`ensure()` 第一次读盘，之后走内存；
  * 写入时先写临时文件再 rename（半截 JSON 会让画布永远打不开）。
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CanvasArtifact, CanvasDoc, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasNodeStatus } from "../protocol.js";
 
@@ -118,6 +118,15 @@ function parseDoc(raw: string): CanvasDoc | null {
 export function createCanvasStore(dataDir: string): CanvasStore {
 	const dir = join(dataDir, "canvas");
 	const cache = new Map<string, CanvasDoc | null>();
+	const mtimes = new Map<string, number>();
+
+	const mtimeOf = (conversationId: string): number => {
+		try {
+			return statSync(join(dir, fileNameOf(conversationId))).mtimeMs;
+		} catch {
+			return 0;
+		}
+	};
 	/**
 	 * 撤销 / 重做栈（一条会话一对）。
 	 *
@@ -159,6 +168,7 @@ export function createCanvasStore(dataDir: string): CanvasStore {
 			writeFileSync(temp, JSON.stringify(doc, null, "\t"), "utf8");
 			// rename 是原子的：进程半路挂了也只会留下一个 .tmp，不会留下半截正文
 			renameSync(temp, target);
+			mtimes.set(conversationId, mtimeOf(conversationId));
 		} catch {
 			// 落盘失败不影响本次使用（内存里这份还是对的），下次读盘才会回到旧值
 		}
@@ -170,9 +180,13 @@ export function createCanvasStore(dataDir: string): CanvasStore {
 	return {
 		ensure(conversationId) {
 			if (conversationId === null) return null;
-			if (cache.has(conversationId)) return cache.get(conversationId) ?? null;
-			const doc = load(conversationId);
+			const diskMtime = mtimeOf(conversationId);
+			if (cache.has(conversationId) && mtimes.get(conversationId) === diskMtime) {
+				return cache.get(conversationId) ?? null;
+			}
+			const doc = diskMtime === 0 ? null : load(conversationId);
 			cache.set(conversationId, doc);
+			mtimes.set(conversationId, diskMtime);
 			return doc;
 		},
 
@@ -222,6 +236,7 @@ export function createCanvasStore(dataDir: string): CanvasStore {
 
 		forget(conversationId) {
 			cache.delete(conversationId);
+			mtimes.delete(conversationId);
 			historyByConversation.delete(conversationId);
 			try {
 				rmSync(join(dir, fileNameOf(conversationId)), { force: true });

@@ -307,8 +307,9 @@ export function createTurnPlumbing(options: {
 		options.notice("已插队：正在打断当前步骤，接着按你这句话继续", "info", conversationId);
 		const task = (async () => {
 			const settled = await settleInterrupt(conversationId).catch(() => false);
-			if (!settled) {
-				options.notice("引擎没在 5 秒内停下：这条已改为排队，等这一轮结束自动发送", "warn", conversationId);
+			// 打断指令已发出且条目仍保留在插队位（steer）：超时只代表引擎收尾偏慢，并没有撤销打断或退回普通排队
+			if (!settled && (options.isTurnRunning?.(conversationId) ?? true)) {
+				options.notice("引擎收尾较慢：已发出打断指令，等当前步骤停下后将立即优先发送", "warn", conversationId);
 			}
 		})();
 		interrupting.set(conversationId, task);

@@ -209,6 +209,8 @@ export type SubagentEnginePort = {
 	 * 而不是「留个调不通的按钮」。不实现 = 只靠并发上限（pi 的做法：模板停用即可）。
 	 */
 	setEnabled?(enabled: boolean): void;
+	/** 面板保存/删除了模板或开关：进程级配置型引擎（opencode / dsh）在空闲时回收子进程使新配置立即生效 */
+	reload?(): void;
 	/** 切引擎 / 退出：停掉所有子代理，放掉它们的会话句柄 */
 	dispose?(): void | Promise<void>;
 };

@@ -11,6 +11,7 @@
  */
 import type { EnginePort } from "../engine/port.js";
 import type { PiProject } from "../protocol.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 import { defaultPiSessionsRoot, moveSessionFile } from "./pi-sessions.js";
 import { piAgentDir } from "./pi-sessions-provider.js";
 
@@ -35,7 +36,8 @@ export function createSessionMover(deps: {
 }): (conversationId: string, workspace: string) => Promise<MoveResult> {
 	const sessionsRoot = deps.sessionsRoot ?? defaultPiSessionsRoot(piAgentDir());
 
-	return async (conversationId, workspace) => {
+	return async (conversationId, rawWorkspace) => {
+		const workspace = canonicalCwd(rawWorkspace);
 		const session = deps
 			.projects()
 			.flatMap((project) => project.sessions)
@@ -49,7 +51,7 @@ export function createSessionMover(deps: {
 				error: { code: "session.not_found", message: "这条会话没有可移动的落盘文件" },
 			};
 		}
-		if (session.cwd === workspace) {
+		if (canonicalCwd(session.cwd) === workspace) {
 			return { ok: true, workspace }; // 没动，别白跑一遍磁盘
 		}
 		if (deps.isBusy(conversationId)) {
