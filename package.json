@@ -1,6 +1,6 @@
 {
 	"name": "pop-agent",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"bin": {
 		"pop-agent": "dist/server/cli.js",
 		"pop": "dist/server/cli.js"
