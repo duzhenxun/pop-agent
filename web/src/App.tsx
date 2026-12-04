@@ -1478,9 +1478,8 @@ export function App() {
 	/** 能不能从某条消息派生分支：引擎得有这能力，临时对话不行（没有会话文件可 fork） */
 	const canFork = (snapshot?.engineCapabilities.forkChat ?? false) && !ephemeralActive;
 	/**
-	 * 从某条消息派生分支。**消息气泡下面那颗**的语义是「只把这条消息作为开头开新会话」
-	 * （用户 2026-11-24）——之前的对话真的丢掉，所以这里传的是 `startMessageId`；
-	 * 「整段复制一份」走会话行右键 / 顶栏标题菜单（那边不传 startMessageId）。
+	 * 从某条消息派生分支：保留从会话开头到这条消息为止的全部历史，**后面的对话不带过去**，
+	 * 原会话保持不变（走 `messageId`，由引擎按会话树截断到该条回复结束处）。
 	 *
 	 * 必须 `useCallback`：这个函数会当作 prop 传给 `MessageView`，而它是 `memo` 的 ——
 	 * 每次渲染新建一个箭头函数会让 memo 全部失效，一个流式增量（甚至一次悬停）就把整屏消息
@@ -1488,7 +1487,7 @@ export function App() {
 	 */
 	const forkActiveMessage = useCallback(
 		(messageId: string) => {
-			if (activeSessionId) forkSession(activeSessionId, undefined, messageId);
+			if (activeSessionId) forkSession(activeSessionId, messageId);
 		},
 		[activeSessionId],
 	);

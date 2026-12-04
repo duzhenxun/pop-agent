@@ -522,9 +522,9 @@ export function closeEphemeral(conversationId: string): void {
  * 派生一条新会话（分支），服务端建好后自动切过去，原会话不变。
  *
  * 两种语义：
- *   - 只传 `messageId`（会话行右键 / 标题菜单）= 到这条消息为止的整段复制；
- *   - 传 `startMessageId`（消息气泡下面的分叉）= **从这条消息起**开一条新会话，之前的丢掉。
- * 两个 id 都是界面消息的 id（= 会话 entry id）。
+ *   - 只传 `messageId`（消息气泡下面的分叉 / 标题菜单）= 保留从根到这条消息为止的对话，后面的丢掉；不传则到当前末尾；
+ *   - 传 `startMessageId`（保留参数）= 从这条消息起到末尾的切片，之前的丢掉。
+ * 两个 id 都是界面消息的 id（服务端会自动兼容实时生成的临时 id 与会话 entry id）。
  */
 export function forkSession(conversationId: string, messageId?: string, startMessageId?: string): void {
 	focusComposer();
@@ -1207,6 +1207,8 @@ export function setSettings(payload: {
 	sessionPrefs?: SessionPrefs;
 	/** 每个项目的默认模型（workspace → `provider/model`）：整表覆盖 */
 	defaultModels?: Record<string, string>;
+	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示） */
+	enabledEngines?: string[];
 	/** 「想想」一次生成几条建议（1–5） */
 	thinkCount?: number;
 	/** 「想想」隐藏回合最多等多久（秒，5–180） */

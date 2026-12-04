@@ -23,6 +23,7 @@ import { registerPickPathRoutes } from "../files/pick-path-routes.js";
 import { registerFileRoutes } from "../files/files-routes.js";
 import { registerSessionRoutes, type SessionDeleteResult } from "../sessions/session-routes.js";
 import type { PushStore } from "../push/push.js";
+import type { MobilePushStore } from "../push/mobile-push.js";
 import { registerPushRoutes } from "../push/push-routes.js";
 import { registerTemplatePromptRoutes } from "../session/template-prompt-routes.js";
 import type { GenerateTemplatePromptResult, TemplatePromptInput } from "../session/template-prompt.js";
@@ -51,6 +52,7 @@ export function registerAuxRoutes(
 			id: string,
 		) => Promise<{ ok: true; prompt: string } | { ok: false; code: string; message: string }>;
 		pushStore: PushStore;
+		mobilePushStore?: MobilePushStore;
 		/** 订阅服务（OAuth）：引擎不实现就不传，界面上那一块自然不出现 */
 		providerAuth?: ProviderAuthPort;
 		/**
@@ -114,7 +116,10 @@ export function registerAuxRoutes(
 				}
 			: {}),
 	});
-	registerPushRoutes(app, { store: options.pushStore });
+	registerPushRoutes(app, {
+		store: options.pushStore,
+		...(options.mobilePushStore ? { mobileStore: options.mobilePushStore } : {}),
+	});
 	if (options.generateTemplatePrompt) {
 		registerTemplatePromptRoutes(app, { generate: options.generateTemplatePrompt, log: options.log });
 	}

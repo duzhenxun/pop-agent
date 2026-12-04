@@ -9,6 +9,7 @@ import type {
 	ApprovalMode,
 	CanvasDoc,
 	CanvasNodeStatus,
+	PendingApproval,
 	PiProject,
 	Notice,
 	ProtocolError,
@@ -239,6 +240,16 @@ export type Runtime = {
 };
 
 export type RuntimeOptions = {
+	/**
+	 * 回合进入 `awaiting_approval`（出现新的待审批请求）时通知宿主（用于向手机发送审批强提醒）。
+	 * 同一 `requestId` 只触发一次；不提供则静默忽略。
+	 */
+	onApprovalPending?: (info: {
+		conversationId: string;
+		title: string;
+		workspace?: string;
+		approval: PendingApproval;
+	}) => void;
 	/** 启动信息（只进日志，不进对话流） */
 	onStartupInfo?: (text: string) => void;
 	engine: EnginePort;

@@ -1417,7 +1417,7 @@ export function Composer({
 				</div>
 			</div>
 
-			{galleryOpen ? (
+			{galleryOpen && !editing ? (
 				<TemplateGallery
 					templates={templates}
 					phrases={phraseEntries}

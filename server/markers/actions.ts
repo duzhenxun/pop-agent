@@ -50,12 +50,12 @@ const MAX_PROMPT_CHARS = 2000;
 /** 已认识的标记命名空间（只剥离这些，避免误删正文里的普通双括号） */
 const KNOWN_TOOLS = ["action", "suggest"];
 
-/** 匹配 `[[tool:op:body]]`（body 里不允许再出现 `[[`，避免嵌套误伤） */
+/** 匹配 `[[tool:op:body]]`（容忍模型偶发多吐的 `[` / `]`，如 `[[action:suggest:...]]]`；body 里不允许再出现 `[` 或 `]`） */
 // op 段可选：[[suggest:下一步]] 与 [[action:suggest:下一步]] 都要认
-const TOKEN_RE = /\[\[\s*([a-z]+)\s*:\s*(?:([a-z]+)\s*:\s*)?([^[\]]*?)\s*\]\]/gi;
+const TOKEN_RE = /\[{2,}\s*([a-z]+)\s*:\s*(?:([a-z]+)\s*:\s*)?([^[\]]*?)\s*\]{2,}/gi;
 
 /** 流式期间：末尾那个还没闭合的半截标记（例如 `[[action:su`）也不该显示出来 */
-const TRAILING_INCOMPLETE_RE = /[ \t]*\[\[\s*(?:action|suggest)(?:\s*:[^\]]*)?$/i;
+const TRAILING_INCOMPLETE_RE = /[ \t]*\[{2,}\s*(?:action|suggest)(?:\s*:[^\]]*)?$/i;
 
 type ParsedActionToken = { kind: "suggest"; label: string; prompt: string } | { kind: "clear" };
 
@@ -198,10 +198,23 @@ type MarkerStreamFilter = {
 
 export function createMarkerStreamFilter(): MarkerStreamFilter {
 	let pending = "";
+	/** 刚吞掉一个已知标记的 `]]` 后，继续吞掉紧跟在后面的多余 `]`（兼容跨 chunk 的 `]]` + `]`） */
+	let swallowTrailingBrackets = false;
 
 	const drain = (final: boolean): string => {
 		let out = "";
 		for (;;) {
+			if (swallowTrailingBrackets) {
+				let i = 0;
+				while (i < pending.length && pending[i] === "]") i += 1;
+				if (i > 0) pending = pending.slice(i);
+				// 如果整段都是 `]` 且还没结束，继续等下一个 chunk；一旦见到非 `]` 就退出吞括号状态
+				if (pending.length === 0) {
+					if (final) swallowTrailingBrackets = false;
+					return out;
+				}
+				swallowTrailingBrackets = false;
+			}
 			const start = pending.indexOf("[[");
 			if (start < 0) {
 				// 没有完整的 "[["：但结尾可能孤立着一个 "["（下一个 chunk 才补上第二个）→ 扣住它
@@ -230,10 +243,17 @@ export function createMarkerStreamFilter(): MarkerStreamFilter {
 			}
 
 			const expression = rest.slice(0, end + 2);
-			pending = rest.slice(end + 2);
-			// 认识的名字空间：丢弃；不认识的：当普通文本吐出（与 stripMarkers 一个口径）
-			const known = /^\[\[\s*(?:action|suggest)\s*:/i.test(expression);
-			if (!known) out += expression;
+			// 认识的名字空间：丢弃（并吞掉紧贴着的多余 `]`）；不认识的：当普通文本吐出
+			const known = /^\[{2,}\s*(?:action|suggest)\s*:/i.test(expression);
+			if (known) {
+				let closeEnd = end + 2;
+				while (closeEnd < rest.length && rest[closeEnd] === "]") closeEnd += 1;
+				pending = rest.slice(closeEnd);
+				if (!final && pending.length === 0) swallowTrailingBrackets = true;
+			} else {
+				out += expression;
+				pending = rest.slice(end + 2);
+			}
 		}
 	};
 

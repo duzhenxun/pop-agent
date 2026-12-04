@@ -240,6 +240,8 @@ type ClientSettings = {
 	sessionPrefs: SessionPrefs;
 	/** 每个项目的默认模型（workspace → `provider/model`）：新会话按它起步 */
 	defaultModels: Record<string, string>;
+	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示） */
+	enabledEngines: string[];
 	/** 「想想」一次生成几条建议 */
 	thinkCount: number;
 	/** 「想想」隐藏回合的最大等待（秒） */
@@ -249,6 +251,23 @@ type ClientSettings = {
 };
 
 const MAX_DEFAULT_MODELS = 200;
+const MAX_ENABLED_ENGINES = 50;
+
+/** 纯函数：归一化「可用 Agent 白名单」——只留非空去重引擎名；空数组代表全部显示 */
+function normalizeEnabledEngines(input: unknown): string[] {
+	if (!Array.isArray(input)) return [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const item of input) {
+		if (typeof item !== "string") continue;
+		const name = item.trim();
+		if (name === "" || seen.has(name)) continue;
+		seen.add(name);
+		out.push(name);
+		if (out.length >= MAX_ENABLED_ENGINES) break;
+	}
+	return out;
+}
 
 /** 纯函数：归一化「项目默认模型」——只收绝对路径键与非空模型 id，超出上限就截断 */
 function normalizeDefaultModels(input: unknown): Record<string, string> {
@@ -345,6 +364,7 @@ export function defaultSettings(): ClientSettings {
 		projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 		sessionPrefs: { pinned: [], archived: [], order: [] },
 		defaultModels: {},
+		enabledEngines: [],
 		thinkCount: DEFAULT_THINK_COUNT,
 		thinkTimeoutSec: DEFAULT_THINK_TIMEOUT_SEC,
 		appearance: null,
@@ -471,6 +491,7 @@ function mergeSettings(current: ClientSettings, patch: unknown): ClientSettings 
 	if ("projectPrefs" in record) next.projectPrefs = normalizeProjectPrefs(record.projectPrefs);
 	if ("sessionPrefs" in record) next.sessionPrefs = normalizeSessionPrefs(record.sessionPrefs);
 	if ("defaultModels" in record) next.defaultModels = normalizeDefaultModels(record.defaultModels);
+	if ("enabledEngines" in record) next.enabledEngines = normalizeEnabledEngines(record.enabledEngines);
 	if ("thinkCount" in record)
 		next.thinkCount = normalizeInt(record.thinkCount, MIN_THINK_COUNT, MAX_THINK_COUNT, DEFAULT_THINK_COUNT);
 	if ("thinkTimeoutSec" in record)

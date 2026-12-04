@@ -1051,14 +1051,13 @@ type CloseEphemeralRequest = {
 };
 
 /**
- * 从某条消息派生一条新会话（分支）。两种语义靠 `startMessageId` 分：
+ * 从某条消息派生一条新会话（分支）：
  *
- *   - **不给 `startMessageId`**（侧栏会话行右键 / 顶栏标题菜单）：新会话 = 从根到
- *     `messageId`（或当前叶子）那一整段，等价于「把这条会话复制一份接着聊」；
- *   - **给 `startMessageId`**（消息气泡下面的分叉，用户 2026-11-24）：新会话 = 从
- *     这条消息起、到末尾为止，**之前的对话真的丢掉**。
+ *   - **不给 `startMessageId`**（消息气泡下面的分叉 / 侧栏会话行右键 / 顶栏标题菜单）：新会话 = 从根到
+ *     `messageId`（缺省为当前叶子）为止的对话，**之后的对话不带过去**；
+ *   - **给 `startMessageId`**（可选切片模式）：新会话 = 从该起点到 `messageId`（或末尾），之前的丢掉。
  *
- * `messageId` / `startMessageId` 都是界面上的 `UiMessage.id`（= 会话 entry id）：服务端负责
+ * `messageId` / `startMessageId` 是界面上的 `UiMessage.id`（兼容实时临时 id 与会话 entry id）：服务端负责
  * 把它换算成「这一轮的最后一个 entry」—— 助手气泡是多条 entry 合并出来的，直接按首条切会把工具块砍掉。
  */
 type ForkSessionRequest = {

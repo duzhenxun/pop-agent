@@ -55,7 +55,11 @@ import {
 } from "./plugins/engine-plugin-stores.js";
 import { createMcpMarket } from "./mcp/mcp-market.js";
 import { migrateStoreToCatalog } from "./providers/catalog-writes.js";
-import { createPushStore, notifyTurnFinished } from "./push/push.js";
+import { createPushStore, notifyApprovalRequired, notifyTurnFinished } from "./push/push.js";
+import { createMobilePushStore } from "./push/mobile-push.js";
+import { loadOrCreateRelayConfig } from "./relay/config.js";
+import { registerRelayRoutes } from "./relay/routes.js";
+import { createRelayTunnelClient } from "./relay/tunnel-client.js";
 import { registerAuxRoutes } from "./http/aux-routes.js";
 // ADR-0047：右侧「网页」页的代理（绕开 X-Frame-Options / CSP frame-ancestors）
 import { registerWebProxyRoutes } from "./web-proxy/proxy-routes.js";
@@ -63,7 +67,7 @@ import { handleMessage, type ClientSink } from "./ws/handle-message.js";
 import { replyFrame } from "./ws/reply-frame.js";
 import { registerHealthAndStatic } from "./http/health-and-static.js";
 import { registerWebSocketRoutes } from "./http/ws-routes.js";
-import { decide, effectiveAddress, isCrossOriginRejected, isLoopback } from "./http/auth.js";
+import { effectiveAddress, evaluateAuth, isCrossOriginRejected, isLoopback } from "./http/auth.js";
 import { registerUploadRoutes } from "./uploads/upload-routes.js";
 import { AsrService } from "./asr/service.js";
 import { asrRawErrorHandler, registerAsrRoutes } from "./asr/routes.js";
@@ -86,6 +90,7 @@ import { registerAuthRoutes } from "./http/auth-routes.js";
 import { createLoginGuard } from "./http/login-guard.js";
 import { createLoginActivity } from "./http/login-activity.js";
 import { createTotpStore } from "./http/totp-store.js";
+import { createDeviceTokenStore } from "./http/device-tokens.js";
 import { BRAND_NAME } from "./brand.js";
 import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
 import { clientContextMiddleware, currentClientId } from "./http/client-context.js";
@@ -373,6 +378,18 @@ const pushStore = createPushStore({
 	// 回合结束时用户可能根本不在电脑前。
 	log: (message, meta) => logger.warn(message, meta),
 });
+const relayConfigPath = join(config.dataDir, "relay.json");
+const relayClient = createRelayTunnelClient({
+	localPort: () => config.port,
+	config: loadOrCreateRelayConfig(relayConfigPath, process.env.POP_AGENT_RELAY_URL),
+	configFile: relayConfigPath,
+	log: (message, meta) => logger.info(message, meta),
+});
+const mobilePushStore = createMobilePushStore({
+	file: join(config.dataDir, "mobile-push-devices.json"),
+	relayHeaders: () => relayClient.pushHeaders(),
+	log: (message, meta) => logger.warn(message, meta),
+});
 
 const runProviderRequest = createProviderWiring({
 	store: providerStore,
@@ -525,7 +542,12 @@ const runtimePool = createRuntimePool({
 			completeText: createCompleteTextFor(() => ownRef.current),
 			onTurnFinished: (info) => {
 				notifyTurnFinished(pushStore, info);
+				mobilePushStore.notifyTurnFinished(info);
 				for (const listener of turnEndListeners) listener(info);
+			},
+			onApprovalPending: (info) => {
+				notifyApprovalRequired(pushStore, info);
+				mobilePushStore.notifyApprovalRequired(info);
 			},
 			rules: sharedRuleStore,
 			onStartupInfo: (text) => logger.info(text),
@@ -652,22 +674,40 @@ const loginActivity = createLoginActivity({ file: join(config.dataDir, "login-ac
  * 和密码分开存：密码是"谁都能读的一行明文"（同机多账户共享），密钥不行。
  */
 const totpStore = createTotpStore(join(config.dataDir, "totp.json"));
+/** 手机 App 设备 Bearer Token（0600 落盘）与一次性扫码配对：踢下线时同步关闭对应 WS */
+let disconnectDeviceWs: (deviceId: string) => void = () => {};
+const deviceTokenStore = createDeviceTokenStore({
+	file: join(config.dataDir, "device-tokens.json"),
+	onRevoke: (deviceId) => {
+		disconnectDeviceWs(deviceId);
+		mobilePushStore.removeByDeviceId(deviceId);
+	},
+});
+const defaultLanHost = localAddresses.find((addr) => !addr.includes(":"));
+const defaultPairServerUrl = () =>
+	relayClient.status().publicUrl ?? (defaultLanHost ? `http://${defaultLanHost}:${config.port}` : undefined);
 registerAuthRoutes(app, {
 	getPassword: () => passwordStore.get(),
 	setPassword: (password) => passwordStore.set(password),
 	guard: loginGuard,
 	activity: loginActivity,
 	totp: totpStore,
+	deviceTokens: deviceTokenStore,
+	defaultServerUrl: defaultPairServerUrl,
+	hostLabel: hostname(),
 	issuer: BRAND_NAME,
 	account: `pop-agent@${hostname()}`,
 	brandName: BRAND_NAME,
 });
-// 鉴权其次：本机放行，其它来源必须过密码；页面请求给登录页，接口请求给 401
+// 鉴权其次：本机放行，其它来源必须过密码或已配对设备 Token；页面请求给登录页，接口请求给 401
 app.use(
 	authMiddleware({
 		getPassword: () => passwordStore.get(),
 		brandName: BRAND_NAME,
 		totpEnabled: () => totpStore.status().enabled,
+		deviceTokens: deviceTokenStore,
+		guard: loginGuard,
+		activity: loginActivity,
 		originPolicy: policy,
 	}),
 );
@@ -852,8 +892,12 @@ registerUploadRoutes(app, { uploadStore, logger }); // 附件（ADR-0020 §P3）
 // .app 的路径不在这里定死 —— 桥每次启动时现找，用户刚点完「安装」就能直接用
 const asrService = new AsrService({ log: logger, dataDir: config.dataDir });
 registerAsrRoutes(app, asrService, logger);
+registerRelayRoutes(app, relayClient);
 app.use("/api/asr", asrRawErrorHandler);
-process.once("exit", () => asrService.dispose());
+process.once("exit", () => {
+	relayClient.stop();
+	asrService.dispose();
+});
 // 网页代理（ADR-0047）：必须挂在鉴权之后 —— 它是「拿你的网络身份去取任意网页」的入口
 registerWebProxyRoutes(app, { log: (text) => logger.warn(text) });
 // 网页诊断日志（语音状态机那几个节点）：只写日志，见 client-log-routes.ts 的说明
@@ -927,6 +971,7 @@ const auxRoutes = registerAuxRoutes(app, {
 	sessionHistory: (id) => activeRuntime().sessionHistoryHtml(id),
 	sessionSystemPrompt: (id) => activeRuntime().sessionSystemPrompt(id),
 	pushStore,
+	mobilePushStore,
 	// 订阅服务（OAuth）：引擎没有这个能力时界面上那一块不画
 	providerAuth: engine.providerAuth,
 	// 模型测速（模型面板的「测速」按钮）：交给当前请求对应引擎开一次性会话跑 ping
@@ -1014,11 +1059,12 @@ const httpServer = createServer(app);
  * 鉴权与 HTTP 面同一套判断（本机放行 / 远程要密码 / 同源门禁），
  * 否则 WS 就成了绕过密码的后门。SSE 端点保留作兜底（见 ws-routes.ts 文件头）。
  */
-registerWebSocketRoutes(httpServer, {
+const wsRoutes = registerWebSocketRoutes(httpServer, {
 	sinks,
 	snapshotFor: (clientId) => runtimePool.snapshotFor(clientId),
 	clientTracker: runtimePool.clientTracker,
 	watchTerminal: auxRoutes.watchTerminal,
+	asr: asrService,
 	logger,
 	authorize: (request) => {
 		const forwarded = request.headers["x-forwarded-for"];
@@ -1030,17 +1076,24 @@ registerWebSocketRoutes(httpServer, {
 		const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
 		// 同源门禁：本机直连时，别的网页不能凭空开一条 WS 来偷看快照
 		if (isCrossOriginRejected({ origin, host, policy, local: isLoopback(remote) })) return false;
-		return (
-			decide({
-				password: passwordStore.get(),
-				remoteAddress: remote,
-				host,
-				authorization: request.headers.authorization,
-				cookie: request.headers.cookie,
-			}) === "allow"
-		);
+		const evaluated = evaluateAuth({
+			password: passwordStore.get(),
+			remoteAddress: remote,
+			host,
+			authorization: request.headers.authorization,
+			cookie: request.headers.cookie,
+			totpEnabled: totpStore.status().enabled,
+			deviceTokens: deviceTokenStore,
+			guard: loginGuard,
+			activity: loginActivity,
+		});
+		if (evaluated.outcome !== "allow") return false;
+		return evaluated.deviceId ? { ok: true, deviceId: evaluated.deviceId } : true;
 	},
 });
+disconnectDeviceWs = (deviceId) => {
+	wsRoutes.disconnectDevice(deviceId);
+};
 
 // 客户端请求分发在 ws/handle-message.ts（index 只负责装配）
 
@@ -1289,6 +1342,7 @@ async function main(): Promise<void> {
 		logger.info("前端未构建，开发态请访问", { vite: `http://127.0.0.1:${DEV_WEB_PORT}` });
 	}
 
+	relayClient.start();
 	setInterval(() => runtimePool.tick(Date.now()), TICK_MS);
 }
 
@@ -1296,6 +1350,7 @@ async function shutdown(signal: string): Promise<void> {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	logger.info("收到退出信号，正在关闭", { signal });
+	relayClient.stop();
 	tts.close();
 	backgroundTaskNotifier.dispose();
 	try {

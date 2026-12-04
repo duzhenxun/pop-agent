@@ -1,0 +1,7 @@
+# 将 relay.example.com 替换为你的公网域名，Caddy 自动签发 Let's Encrypt HTTPS 证书
+relay.example.com {
+	reverse_proxy 127.0.0.1:8787 {
+		# 关键：关闭缓冲以保证流式 TTS (/api/tts/stream) 和 SSE 零延迟直出
+		flush_interval -1
+	}
+}

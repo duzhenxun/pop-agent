@@ -65,12 +65,19 @@ export async function fetchAccessPasswordStatus(): Promise<PasswordResult> {
  * 远程改密码要带上 `currentPassword`（当前密码），本机不用。
  * 长度校验服务端也有一份（4–200）；这里先挡一下，省一次往返。
  */
-export async function saveAccessPassword(password: string, currentPassword?: string): Promise<PasswordSaveResult> {
+export async function saveAccessPassword(
+	password: string,
+	currentPassword?: string,
+	code?: string,
+): Promise<PasswordSaveResult> {
 	try {
+		const payload: { password: string; currentPassword?: string; code?: string } = { password };
+		if (currentPassword !== undefined) payload.currentPassword = currentPassword;
+		if (code !== undefined && code.trim() !== "") payload.code = code.trim();
 		const response = await fetch("/api/auth/password", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify(currentPassword === undefined ? { password } : { password, currentPassword }),
+			body: JSON.stringify(payload),
 			cache: "no-store",
 			credentials: "same-origin",
 		});
@@ -220,6 +227,213 @@ export async function disableTotp(): Promise<TotpResult> {
 		const body = await readBody(response);
 		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
 		return { ok: true };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 手机 App 扫码配对与已配对设备管理（Bearer Token，单端踢下线）
+// ---------------------------------------------------------------------------
+
+export type PairedDevice = {
+	id: string;
+	name: string;
+	platform?: string;
+	createdAt: number;
+	lastUsedAt: number;
+	lastAddress?: string;
+};
+
+export type PairingTicket = {
+	id: string;
+	code: string;
+	createdAt: number;
+	expiresAt: number;
+	expiresInSeconds: number;
+	payload: string;
+	serverUrl?: string;
+};
+
+export async function fetchPairedDevices(): Promise<
+	{ ok: true; devices: PairedDevice[]; defaultServerUrl?: string } | { ok: false; error: string }
+> {
+	try {
+		const response = await fetch("/api/auth/devices", { cache: "no-store", credentials: "same-origin" });
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		const raw = Array.isArray(body.devices) ? body.devices : [];
+		const devices: PairedDevice[] = [];
+		for (const item of raw) {
+			if (item === null || typeof item !== "object") continue;
+			const record = item as Record<string, unknown>;
+			if (
+				typeof record.id !== "string" ||
+				typeof record.name !== "string" ||
+				typeof record.createdAt !== "number" ||
+				typeof record.lastUsedAt !== "number"
+			) {
+				continue;
+			}
+			devices.push({
+				id: record.id,
+				name: record.name,
+				createdAt: record.createdAt,
+				lastUsedAt: record.lastUsedAt,
+				...(typeof record.platform === "string" && record.platform !== "" ? { platform: record.platform } : {}),
+				...(typeof record.lastAddress === "string" && record.lastAddress !== ""
+					? { lastAddress: record.lastAddress }
+					: {}),
+			});
+		}
+		const defaultServerUrl =
+			typeof body.defaultServerUrl === "string" && body.defaultServerUrl !== "" ? body.defaultServerUrl : undefined;
+		return { ok: true, devices, ...(defaultServerUrl ? { defaultServerUrl } : {}) };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function createPairingTicket(
+	serverUrl?: string,
+): Promise<{ ok: true; ticket: PairingTicket } | { ok: false; error: string }> {
+	try {
+		const payload: { serverUrl?: string } = {};
+		if (typeof serverUrl === "string" && serverUrl.trim() !== "") payload.serverUrl = serverUrl.trim();
+		const response = await fetch("/api/auth/pair/create", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(payload),
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		if (
+			typeof body.id !== "string" ||
+			typeof body.code !== "string" ||
+			typeof body.payload !== "string" ||
+			typeof body.expiresAt !== "number"
+		) {
+			return { ok: false, error: tNow("服务端没返回配对码，请重试", "Server did not return a pairing code") };
+		}
+		return {
+			ok: true,
+			ticket: {
+				id: body.id,
+				code: body.code,
+				createdAt: typeof body.createdAt === "number" ? body.createdAt : Date.now(),
+				expiresAt: body.expiresAt,
+				expiresInSeconds: typeof body.expiresInSeconds === "number" ? body.expiresInSeconds : 120,
+				payload: body.payload,
+				...(typeof body.serverUrl === "string" && body.serverUrl !== "" ? { serverUrl: body.serverUrl } : {}),
+			},
+		};
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function revokePairedDevice(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+	try {
+		const response = await fetch(`/api/auth/devices/${encodeURIComponent(id)}`, {
+			method: "DELETE",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function revokeAllPairedDevices(): Promise<
+	{ ok: true; revoked: number } | { ok: false; error: string }
+> {
+	try {
+		const response = await fetch("/api/auth/devices/revoke-all", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true, revoked: typeof body.revoked === "number" ? body.revoked : 0 };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 官方公网 Relay 中继连接状态与开关
+// ---------------------------------------------------------------------------
+
+export type RelayStatus = {
+	state: "disabled" | "connecting" | "connected" | "reconnecting" | "error";
+	enabled: boolean;
+	relayUrl: string | null;
+	defaultRelayUrl: string;
+	hostId: string;
+	publicUrl: string | null;
+	lastError: string | null;
+};
+
+function parseRelayStatus(body: Record<string, unknown>, fallbackDefault = "https://relay.xs25.cn"): RelayStatus {
+	const rawState = body.state;
+	const state: RelayStatus["state"] =
+		rawState === "connecting" || rawState === "connected" || rawState === "reconnecting" || rawState === "error"
+			? rawState
+			: "disabled";
+	return {
+		state,
+		enabled: body.enabled === true,
+		relayUrl: typeof body.relayUrl === "string" ? body.relayUrl : null,
+		defaultRelayUrl: typeof body.defaultRelayUrl === "string" ? body.defaultRelayUrl : fallbackDefault,
+		hostId: typeof body.hostId === "string" ? body.hostId : "",
+		publicUrl: typeof body.publicUrl === "string" ? body.publicUrl : null,
+		lastError: typeof body.lastError === "string" ? body.lastError : null,
+	};
+}
+
+export async function fetchRelayStatus(): Promise<{ ok: true; status: RelayStatus } | { ok: false; error: string }> {
+	try {
+		const response = await fetch("/api/relay/status", { cache: "no-store", credentials: "same-origin" });
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true, status: parseRelayStatus(body) };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function saveRelayConfig(patch: {
+	enabled?: boolean;
+	relayUrl?: string | null;
+	wait?: boolean;
+}): Promise<{ ok: true; connected: boolean; status: RelayStatus } | { ok: false; error: string }> {
+	try {
+		const response = await fetch("/api/relay/config", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(patch),
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		const statusObj =
+			body.status && typeof body.status === "object"
+				? (body.status as Record<string, unknown>)
+				: body;
+		const status = parseRelayStatus({
+			...statusObj,
+			...(typeof body.defaultRelayUrl === "string" ? { defaultRelayUrl: body.defaultRelayUrl } : {}),
+		});
+		return { ok: true, connected: body.connected === true || status.state === "connected", status };
 	} catch {
 		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
 	}

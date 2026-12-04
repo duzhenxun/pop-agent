@@ -1,0 +1,6 @@
+{
+	"name": "pop-voice-call",
+	"version": "0.1.0",
+	"private": true,
+	"main": "index.ts"
+}

@@ -22,12 +22,29 @@
  */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocketServer, WebSocket, type RawData } from "ws";
+import type { AsrEngine, AsrStatus } from "../asr/service.js";
 import type { Snapshot } from "../protocol.js";
 import type { Sink } from "./live-routes.js";
 
 /** 心跳间隔：中间代理一般 60s 掐空闲连接，25s 一次 ping 足够保活 */
 const BEAT_MS = 25_000;
+
+export type WsAsrBridge = {
+	setEngine(engine: AsrEngine | undefined): void;
+	current(engine?: AsrEngine): AsrStatus;
+	ensureStarted(engine?: AsrEngine): AsrStatus;
+	startUtterance(engine?: AsrEngine): void;
+	pushAudio(pcm: Buffer, engine?: AsrEngine): Promise<string>;
+	endUtterance(timeoutMs?: number, engine?: AsrEngine): Promise<string>;
+};
+
+export type WsAuthorizeResult = boolean | { ok: boolean; deviceId?: string };
+
+export type WebSocketRoutesHandle = {
+	/** 踢下线指定设备时立即关闭它当前挂着的全部 WebSocket 连接 */
+	disconnectDevice(deviceId: string): number;
+};
 
 export function registerWebSocketRoutes(
 	server: Server,
@@ -45,14 +62,16 @@ export function registerWebSocketRoutes(
 		 * 返回取消订阅函数。
 		 */
 		watchTerminal: (id: string, listener: (chunk: string) => void) => (() => void) | null;
-		/** 握手鉴权：与 HTTP 面**同一套**判断（本机放行 / 远程要密码 / 同源门禁） */
-		authorize: (request: IncomingMessage) => boolean;
+		/** 可选：移动端实时二进制语音流通道（`/ws?asr=1`） */
+		asr?: WsAsrBridge;
+		/** 握手鉴权：与 HTTP 面**同一套**判断（本机放行 / 远程要密码或设备 Token / 同源门禁） */
+		authorize: (request: IncomingMessage) => WsAuthorizeResult;
 		logger: {
 			debug: (message: string, meta?: Record<string, unknown>) => void;
 			warn: (message: string, meta?: Record<string, unknown>) => void;
 		};
 	},
-): void {
+): WebSocketRoutesHandle {
 	/**
 	 * `perMessageDeflate`：快照一帧几百 KB（长对话 2MB），SSE 时代是靠 gzip 压的；
 	 * WS 默认**不压**，不显式打开的话流量会翻好几倍（手机上尤其明显）。
@@ -63,6 +82,26 @@ export function registerWebSocketRoutes(
 		maxPayload: 1024 * 1024,
 		perMessageDeflate: { threshold: 1024 },
 	});
+	/** 已配对设备的活跃 WS 连接表：用于桌面端点击「踢下线」时秒断连接 */
+	const deviceSockets = new Map<string, Set<WebSocket>>();
+
+	function trackDeviceSocket(deviceId: string | undefined, ws: WebSocket): void {
+		if (!deviceId) return;
+		let set = deviceSockets.get(deviceId);
+		if (!set) {
+			set = new Set();
+			deviceSockets.set(deviceId, set);
+		}
+		set.add(ws);
+		const untrack = () => {
+			const bucket = deviceSockets.get(deviceId);
+			if (!bucket) return;
+			bucket.delete(ws);
+			if (bucket.size === 0) deviceSockets.delete(deviceId);
+		};
+		ws.on("close", untrack);
+		ws.on("error", untrack);
+	}
 
 	server.on("upgrade", (request, socket, head) => {
 		let path = "";
@@ -80,22 +119,160 @@ export function registerWebSocketRoutes(
 			socket.destroy();
 			return;
 		}
-		if (!options.authorize(request)) {
+		const auth = options.authorize(request);
+		const allowed = typeof auth === "boolean" ? auth : auth.ok;
+		const deviceId = typeof auth === "boolean" ? undefined : auth.deviceId;
+		if (!allowed) {
 			// 101 之前拒：给一个明确的 403，前端据此退回 SSE（那里有 cookie 登录页那一套）
 			socket.write("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
 			socket.destroy();
 			return;
 		}
-		wss.handleUpgrade(request, socket, head, (ws) => handleConnection(ws, request, query));
+		wss.handleUpgrade(request, socket, head, (ws) => {
+			trackDeviceSocket(deviceId, ws);
+			handleConnection(ws, request, query);
+		});
 	});
 
 	function handleConnection(ws: WebSocket, request: IncomingMessage, query: URLSearchParams): void {
+		if (query.get("asr") === "1") {
+			connectAsr(ws, query);
+			return;
+		}
 		const terminalId = query.get("terminal");
 		if (terminalId !== null && terminalId !== "") {
 			connectTerminal(ws, terminalId);
 			return;
 		}
 		connectEvents(ws, request, query);
+	}
+
+	function parseAsrEngine(raw: unknown): AsrEngine | undefined {
+		return raw === "auto" || raw === "local" || raw === "cloud" ? raw : undefined;
+	}
+
+	function rawDataToBuffer(data: RawData): Buffer {
+		if (Buffer.isBuffer(data)) return data;
+		if (Array.isArray(data)) return Buffer.concat(data);
+		return Buffer.from(data);
+	}
+
+	/**
+	 * 实时语音流通道（`/ws?asr=1&engine=auto|local|cloud`）：
+	 *   - 上行二进制帧：16kHz 单声道 int16 PCM 音频块，服务端实时回 `{ type: "partial", text }`；
+	 *   - 上行文本 JSON 帧：`start` / `end` / `cancel` / `ping` 控制指令；
+	 *   - 适配手机锁屏语音通话模式：单条长连接完成全双工流式上行识别，断线自动取消悬挂会话。
+	 */
+	function connectAsr(ws: WebSocket, query: URLSearchParams): void {
+		const asr = options.asr;
+		if (!asr) {
+			ws.close(1011, "asr unavailable");
+			return;
+		}
+		let engine = parseAsrEngine(query.get("engine"));
+		if (engine) asr.setEngine(engine);
+		let utteranceOpen = false;
+		let queue: Promise<void> = Promise.resolve();
+
+		const sendJson = (payload: Record<string, unknown>) => {
+			if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+		};
+
+		sendJson({ type: "status", status: asr.current(engine) });
+
+		const beat = setInterval(() => {
+			if (ws.readyState === WebSocket.OPEN) ws.ping();
+		}, BEAT_MS);
+
+		ws.on("message", (data, isBinary) => {
+			queue = queue
+				.then(async () => {
+					if (ws.readyState !== WebSocket.OPEN) return;
+					if (isBinary) {
+						const status = asr.current(engine);
+						if (status.state !== "ready") {
+							sendJson({ type: "error", code: "asr.not_ready", status });
+							return;
+						}
+						if (!utteranceOpen) {
+							asr.startUtterance(engine);
+							utteranceOpen = true;
+						}
+						const text = await asr.pushAudio(rawDataToBuffer(data), engine);
+						sendJson({ type: "partial", text });
+						return;
+					}
+					let msg: Record<string, unknown>;
+					try {
+						const parsed = JSON.parse(rawDataToBuffer(data).toString("utf8")) as unknown;
+						if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+						msg = parsed as Record<string, unknown>;
+					} catch {
+						sendJson({ type: "error", code: "asr.bad_frame", message: "控制帧必须是有效 JSON" });
+						return;
+					}
+					const type = msg.type;
+					if (type === "ping") {
+						sendJson({ type: "pong" });
+						return;
+					}
+					if (type === "start") {
+						const nextEngine = parseAsrEngine(msg.engine);
+						if (nextEngine) {
+							engine = nextEngine;
+							asr.setEngine(engine);
+						}
+						const status = asr.ensureStarted(engine);
+						if (status.state !== "ready") {
+							sendJson({ type: "error", code: "asr.not_ready", status });
+							return;
+						}
+						asr.startUtterance(engine);
+						utteranceOpen = true;
+						sendJson({ type: "ready", status });
+						return;
+					}
+					if (type === "end") {
+						const status = asr.current(engine);
+						if (status.state !== "ready") {
+							sendJson({ type: "error", code: "asr.not_ready", status });
+							return;
+						}
+						const text = await asr.endUtterance(undefined, engine);
+						utteranceOpen = false;
+						sendJson({ type: "final", text });
+						return;
+					}
+					if (type === "cancel") {
+						if (utteranceOpen) {
+							asr.startUtterance(engine);
+							utteranceOpen = false;
+						}
+						sendJson({ type: "cancelled" });
+					}
+				})
+				.catch((error) => {
+					sendJson({
+						type: "error",
+						code: "asr.failed",
+						message: error instanceof Error ? error.message : String(error),
+					});
+				});
+		});
+
+		const cleanup = () => {
+			clearInterval(beat);
+			if (utteranceOpen) {
+				utteranceOpen = false;
+				try {
+					asr.startUtterance(engine);
+				} catch {
+					// 断开时尽力取消云端会话
+				}
+			}
+		};
+		ws.on("close", cleanup);
+		ws.on("error", cleanup);
 	}
 
 	/** 终端通道：把 PTY 的输出原样推过去（与 SSE 里 `data: JSON.stringify(chunk)` 同格式） */
@@ -170,4 +347,20 @@ export function registerWebSocketRoutes(
 		}
 		return null;
 	}
+
+	return {
+		disconnectDevice(deviceId) {
+			const bucket = deviceSockets.get(deviceId);
+			if (!bucket) return 0;
+			let closed = 0;
+			for (const ws of [...bucket]) {
+				if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+					ws.close(4001, "device revoked");
+					closed += 1;
+				}
+			}
+			deviceSockets.delete(deviceId);
+			return closed;
+		},
+	};
 }

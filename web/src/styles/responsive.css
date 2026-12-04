@@ -203,9 +203,8 @@ html.is-mobile-shell body {
 	max-width: 88%;
 }
 
-/* 提示词模板 / 技能等大弹窗：整屏（高度跟 backdrop 走，而 backdrop 量的是**可视化视口**） */
+/* 技能/新建项目/预览等大弹窗：整屏（高度跟 backdrop 走，而 backdrop 量的是**可视化视口**） */
 .is-mobile-shell .modal.big-modal,
-.is-mobile-shell .modal.tpl-modal,
 .is-mobile-shell .modal.new-project,
 .is-mobile-shell .modal.file-preview {
 	width: 100vw;
@@ -303,9 +302,15 @@ html.is-mobile-shell body {
 	min-height: 0;
 }
 
-/* 项目列表：自然高度，内容多了就在 46vh 处自己滚 ——
-	给下面的文件管理留出下半屏（手机上没拖拽分隔条，高度只能这样分） */
+/* 项目列表：默认撑满整个侧栏抽屉高度（带底部安全区留白，避免底部留白块或被 home 条遮挡）；
+ * 仅当底部确实存在且展开了文件管理（.side-files:not(.side-files-closed)）时才限高 46vh 分屏。 */
 .is-mobile-shell .side-host .sidebar-list {
+	flex: 1 1 auto;
+	max-height: none;
+	padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.is-mobile-shell .side-host > .sidebar:has(> .side-files:not(.side-files-closed)) .sidebar-list {
 	flex: 0 1 auto;
 	max-height: 46vh;
 }
@@ -393,12 +398,14 @@ html.is-mobile-shell body {
 	display: none;
 }
 
-/* 弹窗（模型 / 技能 / 推送 / 子代理 / 设置）在手机上**居中**、左右各留一条 16px 灰条：
+/* 弹窗（模型 / 技能 / 推送 / 子代理 / 设置 / 提示词模板）在手机上**居中**、左右各留一条 12px 灰条：
    点灰条就是落在遮罩上（关掉）。
    早先是贴左边的抽屉式（只右边留 36px），但设置面板里两列勾选框会整体看起来偏左，
    所以改成两边对称 —— 灰条两侧都能点，手感也更像手机原生的居中小 sheet。
-   留白写死 16px（不用 --gap）：`--gap` 现在是 0（整体栏间距归零的试验），拿来当留白会直接贴满屏。 */
-.is-mobile-shell .modal.big-modal {
+   留白写死 12px（不用 --gap）：`--gap` 现在是 0（整体栏间距归零的试验），拿来当留白会直接贴满屏。 */
+.is-mobile-shell .modal.big-modal,
+.is-mobile-shell .modal.tpl-modal,
+.is-mobile-shell .modal.tpl-editor {
 	width: calc(100vw - 24px);
 	max-width: calc(100vw - 24px);
 	height: auto;
@@ -414,6 +421,11 @@ html.is-mobile-shell body {
 	/* 遮罩是 flex 居中：auto 外边距让它稳稳落在正中，两边留白一样宽 */
 	margin: 0 auto;
 	box-shadow: 0 12px 40px rgb(0 0 0 / 34%);
+}
+
+/* 模板编辑弹窗底栏三个按钮在 390px 窄屏上并排会裁掉最右侧「填入输入框」，允许自然换行 */
+.is-mobile-shell .tpl-foot-editor {
+	flex-wrap: wrap;
 }
 
 /* 手机上不拖大小（整屏铺满就是最好的尺寸），也不显示手柄 */

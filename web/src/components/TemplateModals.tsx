@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { setDraft } from "../store.ts";
 import type { PromptTemplate, QuickPhrase } from "../types.ts";
 import { setSettings, generateTemplatePrompt } from "../ws.ts";
@@ -87,7 +88,7 @@ export function TemplateGallery({
 		onClose();
 	};
 
-	return (
+	return createPortal(
 		<div
 			className="modal-backdrop"
 			role="dialog"
@@ -208,7 +209,8 @@ export function TemplateGallery({
 					</button>
 				</div>
 			</div>
-		</div>
+		</div>,
+		document.body,
 	);
 }
 
@@ -286,7 +288,7 @@ export function TemplateEditor({
 		return next;
 	};
 
-	return (
+	return createPortal(
 		<div
 			className="modal-backdrop"
 			role="dialog"
@@ -419,6 +421,7 @@ export function TemplateEditor({
 					</button>
 				</div>
 			</div>
-		</div>
+		</div>,
+		document.body,
 	);
 }

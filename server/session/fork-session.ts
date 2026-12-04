@@ -10,11 +10,43 @@
  * 为什么必须「先确保源会话在引擎里打开」：派生是按源会话的树裁剪 entry 的，
  * 而引擎只在会话被打开时才持有它的树。用户通常就在这里，所以多数情况下是零成本。
  */
-import type { ConversationMeta } from "../protocol.js";
+import type { ConversationMeta, UiMessage } from "../protocol.js";
 import type { ConversationSeed } from "./conversation-create.js";
 
 type ForkResult =
 	{ ok: true; conversationId: string; workspace: string } | { ok: false; error: { code: string; message: string } };
+
+/**
+ * 把界面里的 `UiMessage.id` 换算成引擎持久化转录里的真实 entry id。
+ *
+ * 刚聊完的新回合还没切走重载时，前端手里拿着的是宿主临时生成的 `msg-*` id，
+ * 而不是引擎会话树里的 entry id；直接拿它去 `getEntry` 会查不到。
+ * 若在 `persisted` 里直接命中就原样返回；否则按「当前界面里同角色第 N 条非空消息」对齐到真实 entry id。
+ */
+export function resolvePersistedMessageId(
+	messageId: string | undefined,
+	uiMessages: readonly UiMessage[],
+	persisted: readonly UiMessage[],
+): string | undefined {
+	if (!messageId) return undefined;
+	if (persisted.some((message) => message.id === messageId)) return messageId;
+	const index = uiMessages.findIndex((message) => message.id === messageId);
+	if (index < 0) return messageId;
+	const target = uiMessages[index]!;
+	let roleOrdinal = 0;
+	for (let i = 0; i < index; i += 1) {
+		const candidate = uiMessages[i];
+		if (candidate && candidate.role === target.role && candidate.blocks.length > 0) roleOrdinal += 1;
+	}
+	let seen = 0;
+	for (const candidate of persisted) {
+		if (candidate.role === target.role) {
+			if (seen === roleOrdinal) return candidate.id;
+			seen += 1;
+		}
+	}
+	return messageId;
+}
 
 export function createForkSession(deps: {
 	create: (seedText: string, workspace?: string, seed?: ConversationSeed) => Promise<string>;
@@ -23,6 +55,10 @@ export function createForkSession(deps: {
 	infoOf: (conversationId: string) => { title: string; workspace: string } | null;
 	/** 源会话没在引擎里打开时先打开它（派生要按它的会话树裁剪） */
 	open: (conversationId: string) => Promise<boolean>;
+	/** 当前内存中的界面消息（用于把刚聊完未重载的临时 msg-* id 对齐到引擎真实 entry id） */
+	messagesOf?: (conversationId: string) => readonly UiMessage[];
+	/** 从引擎读取持久化后的界面消息（带真实 entry id） */
+	readUiMessages?: (conversationId: string) => Promise<UiMessage[]>;
 	clientView: { setActive: (clientId: string, conversationId: string) => void };
 	notice: (text: string, level: "info" | "warn" | "error") => void;
 	pushSnapshot: () => void;
@@ -54,11 +90,24 @@ export function createForkSession(deps: {
 			return { ok: false, error: { code: "session.open_failed", message: "打不开源会话，无法派生分支" } };
 		}
 
+		let resolvedMessageId = messageId;
+		let resolvedStartMessageId = startMessageId;
+		if ((messageId || startMessageId) && deps.readUiMessages && deps.messagesOf) {
+			const persisted = await deps.readUiMessages(conversationId).catch(() => []);
+			const uiMessages = deps.messagesOf(conversationId) ?? [];
+			resolvedMessageId = resolvePersistedMessageId(messageId, uiMessages, persisted);
+			resolvedStartMessageId = resolvePersistedMessageId(startMessageId, uiMessages, persisted);
+		}
+
 		const title = `分支 · ${info.title}`;
 		let id: string;
 		try {
 			id = await deps.create(title, info.workspace, {
-				fork: { sourceConversationId: conversationId, messageId, ...(startMessageId ? { startMessageId } : {}) },
+				fork: {
+					sourceConversationId: conversationId,
+					messageId: resolvedMessageId,
+					...(resolvedStartMessageId ? { startMessageId: resolvedStartMessageId } : {}),
+				},
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -68,9 +117,11 @@ export function createForkSession(deps: {
 
 		if (clientId) deps.clientView.setActive(clientId, id);
 		deps.notice(
-			startMessageId
+			resolvedStartMessageId
 				? "🌱 已以这条消息为开头开了新会话（之前的对话没带过去）"
-				: "🌱 已派生新分支会话并自动切换（原对话保持不变）",
+				: resolvedMessageId
+					? "🌱 已从此处分叉出新会话并自动切换（保留到此处的对话，原会话不变）"
+					: "🌱 已派生新分支会话并自动切换（原对话保持不变）",
 			"info",
 		);
 		void deps.refreshSessions(true).catch(() => undefined);

@@ -1,0 +1,9 @@
+{
+	"platforms": ["apple", "android"],
+	"apple": {
+		"modules": ["PopVoiceCallModule"]
+	},
+	"android": {
+		"modules": ["cn.xs25.popagent.voice.PopVoiceCallModule"]
+	}
+}

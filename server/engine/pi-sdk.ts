@@ -218,10 +218,22 @@ type ForkEntry = { type?: string; id: string; message?: unknown };
  * 第一条；直接按它切会把这一轮的思考和工具块全丢掉。所以从这条消息往下走，走到
  * 「下一个用户消息之前」的最后一个 entry —— 那才是「这条回复真的说完了」的位置。
  */
-function resolveForkLeaf(manager: SessionHandle["sessionManager"], messageId: string): string | null {
+export function resolveForkLeaf(manager: SessionHandle["sessionManager"], messageId: string): string | null {
 	if (!manager.getEntry(messageId)) return null;
+	// 优先沿当前活跃分支往后走，碰到下一条用户消息就停（避免在多分支会话里走到旁支）
+	const activeBranch = manager.getBranch();
+	const activeIndex = activeBranch.findIndex((entry) => entry.id === messageId);
+	if (activeIndex >= 0) {
+		let leaf = messageId;
+		for (let i = activeIndex + 1; i < activeBranch.length; i += 1) {
+			const next = activeBranch[i]!;
+			if (next.type === "message" && asRecord(next.message).role === "user") break;
+			leaf = next.id;
+		}
+		return leaf;
+	}
 	let leaf = messageId;
-	// 沿树往下（只认最后一个孩子）；碰到下一条用户消息就停：那是下一轮了
+	// 兜底：不在当前活跃分支上时，沿树往下（只认最后一个孩子）；碰到下一条用户消息就停
 	for (let guard = 0; guard < 10_000; guard += 1) {
 		const next = manager.getChildren(leaf).at(-1);
 		if (!next) break;

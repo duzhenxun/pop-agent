@@ -241,6 +241,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	});
 	const piRefresher = { refresh: sessionsRefresher.refresh };
 
+	let lastNotifiedApprovalId: string | null = null;
+
 	const services = createRuntimeServices({
 		options,
 		now,
@@ -267,6 +269,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			const current = state.running.conversationId;
 			const stillRunning = current !== null && state.runningByConversation[current] !== undefined;
 			if (stillRunning) state.running.status = nextPending ? "awaiting_approval" : "streaming";
+			if (nextPending === null) {
+				lastNotifiedApprovalId = null;
+			} else if (nextPending.requestId !== lastNotifiedApprovalId) {
+				lastNotifiedApprovalId = nextPending.requestId;
+				const conversationId = current ?? Object.keys(state.runningByConversation)[0] ?? "";
+				const meta = state.conversations.find((item) => item.id === conversationId);
+				const workspace =
+					meta?.workspace ?? (conversationId ? state.filesRootByConversation[conversationId] : undefined) ?? options.workspace;
+				options.onApprovalPending?.({
+					conversationId,
+					title: meta?.title ?? "会话",
+					workspace,
+					approval: { ...nextPending },
+				});
+			}
 			pushSnapshot();
 		},
 		isWaitingForUser: () => state.pendingApproval !== null,
@@ -608,6 +625,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		conversations: () => state.conversations,
 		infoOf: (id) => piOpener.infoOf(id),
 		open: async (id) => (await piOpener.open(id, (force) => piRefresher.refresh(force))) !== null,
+		messagesOf: (id) => state.messages[id] ?? [],
+		readUiMessages: (id) => engine.readUiMessages(id),
 		clientView,
 		notice,
 		pushSnapshot,

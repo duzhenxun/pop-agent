@@ -76,6 +76,7 @@ import {
 	type LoginActivityEntry,
 } from "../access-password.ts";
 import { ShortcutsPane } from "./ShortcutsPane.tsx";
+import { DevicePairingSettings } from "./DevicePairingSettings.tsx";
 import { TotpSettings } from "./TotpSettings.tsx";
 
 /** 上面那串占位示例的英文（三行示例，分行和中文那串一一对应） */
@@ -208,6 +209,8 @@ function RemoteSettings() {
 	const [draft, setDraft] = useState("");
 	/** 远程改密码时要先输入的「当前密码」（本机不用） */
 	const [currentDraft, setCurrentDraft] = useState("");
+	/** 开了身份验证器时，远程改密码还需要 6 位验证码 */
+	const [totpCodeDraft, setTotpCodeDraft] = useState("");
 	const [saving, setSaving] = useState(false);
 	/** 「登录保护」：连续错几次 / 暂停多少分钟（服务端默认 3 / 30） */
 	const [guard, setGuard] = useState(DEFAULT_LOGIN_GUARD_SETTINGS);
@@ -281,8 +284,16 @@ function RemoteSettings() {
 			showToast({ text: t("先输入当前密码", "Enter the current password first") });
 			return;
 		}
+		if (remote && passwordSet && totpOn && totpCodeDraft.trim() === "") {
+			showToast({ text: t("先输入 6 位验证码", "Enter the 6-digit authenticator code first") });
+			return;
+		}
 		setSaving(true);
-		void saveAccessPassword(password, remote ? currentDraft : undefined).then((result) => {
+		void saveAccessPassword(
+			password,
+			remote ? currentDraft : undefined,
+			remote && totpOn ? totpCodeDraft : undefined,
+		).then((result) => {
 			setSaving(false);
 			if (!result.ok) {
 				showToast({ text: result.error });
@@ -292,6 +303,7 @@ function RemoteSettings() {
 			setStatusError("");
 			setDraft("");
 			setCurrentDraft("");
+			setTotpCodeDraft("");
 			showToast({ text: t("访问密码已保存，立即生效", "Password saved — active now") });
 		});
 	};
@@ -353,6 +365,18 @@ function RemoteSettings() {
 							onChange={(event) => setCurrentDraft(event.target.value)}
 						/>
 					) : null}
+					{remote && passwordSet && totpOn ? (
+						<input
+							className="settings-input settings-password-input"
+							type="text"
+							inputMode="numeric"
+							autoComplete="one-time-code"
+							value={totpCodeDraft}
+							placeholder={t("6 位验证码", "6-digit code")}
+							aria-label={t("6 位验证码", "6-digit code")}
+							onChange={(event) => setTotpCodeDraft(event.target.value)}
+						/>
+					) : null}
 					<input
 						className="settings-input settings-password-input"
 						type="password"
@@ -384,6 +408,8 @@ function RemoteSettings() {
 				</div>
 				{/* 身份验证器：密码之后的第二把钥匙（用户 2026-11-27：「在密码下面加一个身份验证器」） */}
 				<TotpSettings enabled={totpOn} local={!remote} onChange={setTotpOn} onToast={(text) => showToast({ text })} />
+				{/* 手机 App 扫码配对与设备管理：签发独立 Bearer Token，支持单端踢下线 */}
+				<DevicePairingSettings local={!remote} onToast={(text) => showToast({ text })} />
 				{/* 登录保护：堵在线爆破。默认 3 次 / 30 分钟，锁的时长与阀值都存服务端（重启后锁还在） */}
 				<div className="settings-row">
 					<span className="settings-field">{t("登录保护", "Login protection")}</span>
@@ -735,6 +761,8 @@ function UiSettings() {
 		<>
 			{/* 顶栏名称：挨着顶栏，所以放在「左侧栏」上面（原在「外观」） */}
 			<BrandSettings />
+			{/* 可用 Agent 白名单：勾选后仅在前台与手机端显示所选引擎（写服务端 settings，多端同步） */}
+			<EnabledEnginesSettings />
 			{/* 「顶栏高度」设置已去掉（用户 2026-11-24：「这个设置不要了，固定不可改」）：
 			 * 顶栏现在就固定为标准大小（见 appbar-scale.ts 的 initAppbarScale） */}
 			{/* 三处字号并排：聊天正文 → 侧栏项目名 → 侧栏会话名。
@@ -744,6 +772,61 @@ function UiSettings() {
 			<AppbarPartsSettings />
 			<StatusbarSettings />
 		</>
+	);
+}
+
+/**
+ * 「可用 Agent」白名单：决定前台顶栏引擎切换器与手机 App 抽屉里显示哪些 Agent。
+ * 写服务端 `settings.enabledEngines`（空数组 = 全部显示），多端实时同步。
+ */
+function EnabledEnginesSettings() {
+	const t = useT();
+	const snapshot = useAppSelector((state) => state.snapshot);
+	const allEngines = snapshot?.engines ?? [];
+	if (allEngines.length <= 1) return null;
+
+	const allowlist = snapshot?.settings.enabledEngines ?? [];
+	const isChecked = (name: string) => allowlist.length === 0 || allowlist.includes(name);
+
+	const toggleEngine = (name: string, checked: boolean) => {
+		const currentSet = new Set(allowlist.length === 0 ? allEngines.map((e) => e.name) : allowlist);
+		if (checked) {
+			currentSet.add(name);
+		} else {
+			if (currentSet.size <= 1) {
+				showToast({ text: t("至少保留一个可用的 Agent", "Keep at least one Agent enabled") });
+				return;
+			}
+			currentSet.delete(name);
+		}
+		const allSelected = allEngines.every((e) => currentSet.has(e.name));
+		setSettings({ enabledEngines: allSelected ? [] : [...currentSet] });
+	};
+
+	return (
+		<div className="settings-panel">
+			<div className="settings-head">
+				<span>{t("可用 Agent", "Enabled Agents")}</span>
+				<span className="settings-sub">
+					{t("勾选的才会显示在前台和手机端", "Only checked Agents appear in Web and Mobile")}
+				</span>
+			</div>
+			<div className="settings-checks">
+				{allEngines.map((eng) => {
+					const checked = isChecked(eng.name);
+					return (
+						<label className="settings-toggle settings-check" key={eng.name}>
+							<input
+								type="checkbox"
+								checked={checked}
+								onChange={(event) => toggleEngine(eng.name, event.target.checked)}
+							/>
+							{t(eng.label)}
+						</label>
+					);
+				})}
+			</div>
+		</div>
 	);
 }
 

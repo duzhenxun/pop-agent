@@ -1,0 +1,68 @@
+{
+	"expo": {
+		"name": "PopAgent",
+		"slug": "pop-agent-mobile",
+		"version": "0.1.0",
+		"orientation": "portrait",
+		"icon": "./assets/icon.png",
+		"splash": {
+			"image": "./assets/splash-icon.png",
+			"resizeMode": "contain",
+			"backgroundColor": "#0b1120"
+		},
+		"scheme": "popagent",
+		"userInterfaceStyle": "automatic",
+		"newArchEnabled": true,
+		"ios": {
+			"supportsTablet": true,
+			"bundleIdentifier": "cn.xs25.popagent",
+			"infoPlist": {
+				"UIBackgroundModes": ["audio", "remote-notification"],
+				"NSMicrophoneUsageDescription": "用于语音输入和锁屏语音通话模式下向你的电脑 Agent 发出语音指令。",
+				"NSSpeechRecognitionUsageDescription": "用于将你的语音实时转写为文本发送给电脑上的 Agent。",
+				"NSCameraUsageDescription": "用于扫描电脑端二维码完成设备配对，以及拍照上传图片到对话。",
+				"NSPhotoLibraryUsageDescription": "用于从相册选择图片或截图发送给电脑端的 Agent。"
+			}
+		},
+		"android": {
+			"package": "cn.xs25.popagent",
+			"adaptiveIcon": {
+				"foregroundImage": "./assets/android-icon-foreground.png",
+				"backgroundColor": "#0b1120"
+			},
+			"edgeToEdgeEnabled": true,
+			"permissions": [
+				"android.permission.CAMERA",
+				"android.permission.RECORD_AUDIO",
+				"android.permission.FOREGROUND_SERVICE",
+				"android.permission.FOREGROUND_SERVICE_MICROPHONE",
+				"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+				"android.permission.POST_NOTIFICATIONS",
+				"android.permission.WAKE_LOCK"
+			]
+		},
+		"plugins": [
+			"expo-secure-store",
+			[
+				"expo-camera",
+				{
+					"cameraPermission": "允许 PopAgent 使用相机扫描电脑端配对二维码"
+				}
+			],
+			[
+				"expo-audio",
+				{
+					"microphonePermission": "允许 PopAgent 在语音对话与锁屏语音模式下使用麦克风"
+				}
+			],
+			[
+				"expo-image-picker",
+				{
+					"photosPermission": "允许 PopAgent 读取相册图片上传到对话",
+					"cameraPermission": "允许 PopAgent 拍照上传图片到对话"
+				}
+			],
+			"expo-notifications"
+		]
+	}
+}

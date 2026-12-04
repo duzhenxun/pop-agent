@@ -154,6 +154,7 @@ export function createServerState(
 			projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 			sessionPrefs: { pinned: [], archived: [], order: [] },
 			defaultModels: {},
+			enabledEngines: [],
 			thinkCount: 5,
 			thinkTimeoutSec: 20,
 			appearance: null,
@@ -412,6 +413,7 @@ export function buildSnapshot(
 				hidden: [...state.settings.projectPrefs.hidden],
 			},
 			defaultModels: { ...state.settings.defaultModels },
+			enabledEngines: [...(state.settings.enabledEngines ?? [])],
 			appearance: state.settings.appearance ? { ...state.settings.appearance } : null,
 			sessionPrefs: {
 				pinned: [...state.settings.sessionPrefs.pinned],

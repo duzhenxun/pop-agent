@@ -18,6 +18,35 @@ type Logger = { warn: (message: string, ctx?: Record<string, unknown>) => void }
 
 /** 一块最多 512KB（320ms 的 16k 单声道 int16 才 10KB，给足余量） */
 const MAX_CHUNK_BYTES = 512 * 1024;
+/** 整段上传转写上限：4MB（约 2 分钟 16kHz 16-bit 单声道 PCM） */
+const MAX_TRANSCRIBE_BYTES = 4 * 1024 * 1024;
+/** 整段转写拆分给底层 ASR 的单片大小 */
+const TRANSCRIBE_SLICE_BYTES = 64 * 1024;
+
+/**
+ * 从客户端上传的音频缓冲中提取裸 PCM 字节：
+ *   - 若为标准 RIFF/WAVE 文件，按 chunk 定位 `data` 段返回其负载（兼容 iOS/Android 录音带 JUNK/LIST 头）；
+ *   - 否则原样按 16kHz 单声道 int16 PCM 处理。
+ */
+export function extractPcm16(buffer: Buffer): Buffer {
+	if (
+		buffer.length >= 12 &&
+		buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+		buffer.subarray(8, 12).toString("ascii") === "WAVE"
+	) {
+		let offset = 12;
+		while (offset + 8 <= buffer.length) {
+			const chunkId = buffer.subarray(offset, offset + 4).toString("ascii");
+			const chunkSize = buffer.readUInt32LE(offset + 4);
+			const dataStart = offset + 8;
+			const dataEnd = Math.min(buffer.length, dataStart + chunkSize);
+			if (chunkId === "data") return buffer.subarray(dataStart, dataEnd);
+			// RIFF chunk 按偶数字节对齐
+			offset = dataStart + chunkSize + (chunkSize % 2);
+		}
+	}
+	return buffer;
+}
 
 export const asrRawErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
 	const tooLarge = (error as { type?: string })?.type === "entity.too.large";
@@ -138,4 +167,39 @@ export function registerAsrRoutes(app: Express, bridge: AsrService, _log?: Logge
 		}
 		response.json({ text: await bridge.endUtterance(undefined, engine) });
 	});
+
+	/**
+	 * 移动端整段语音转写入口：一次 POST 提交 16kHz 单声道 PCM 或 WAV 文件，直接拿到最终文字。
+	 * 省去 start/chunk/end 多次往返，适合手机端本地 VAD 切句后直接提交。
+	 */
+	app.post(
+		"/api/asr/transcribe",
+		express.raw({ type: () => true, limit: MAX_TRANSCRIBE_BYTES }),
+		async (request, response) => {
+			const engine = engineOf(request, bridge);
+			const status = bridge.ensureStarted(engine);
+			if (status.state !== "ready") {
+				response.status(503).json(status);
+				return;
+			}
+			const raw = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
+			const pcm = extractPcm16(raw);
+			if (pcm.length === 0) {
+				response.status(400).json({ ok: false, error: "音频内容为空" });
+				return;
+			}
+			bridge.startUtterance(engine);
+			for (let offset = 0; offset < pcm.length; offset += TRANSCRIBE_SLICE_BYTES) {
+				const slice = pcm.subarray(offset, Math.min(pcm.length, offset + TRANSCRIBE_SLICE_BYTES));
+				await bridge.pushAudio(slice, engine);
+			}
+			const text = await bridge.endUtterance(undefined, engine);
+			response.json({
+				ok: true,
+				text,
+				bytes: pcm.length,
+				...(status.provider ? { provider: status.provider } : {}),
+			});
+		},
+	);
 }

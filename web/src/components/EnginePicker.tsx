@@ -89,9 +89,15 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	 */
 	const [anchor, setAnchor] = useState<{ left: number; top: number; arrow: number } | null>(null);
 
-	const engines: EngineOption[] = snapshot?.engines ?? [];
+	const allEngines: EngineOption[] = snapshot?.engines ?? [];
 	const activeName = snapshot?.engine ?? "";
-	const active = engines.find((engine) => engine.name === activeName);
+	const enabledAllowlist = snapshot?.settings.enabledEngines ?? [];
+	// 设置里勾了白名单时，只展示勾选的引擎（当前正在用的引擎始终保留，避免切不回来）
+	const engines: EngineOption[] =
+		enabledAllowlist.length > 0
+			? allEngines.filter((engine) => enabledAllowlist.includes(engine.name) || engine.name === activeName)
+			: allEngines;
+	const active = allEngines.find((engine) => engine.name === activeName);
 	// 其它引擎在后台的运行态（多引擎池保活并发跑：当前有任务也可自由切换）
 	const otherEngines = engines.filter((engine) => engine.name !== activeName);
 	const otherRunningCount = otherEngines.reduce((sum, engine) => sum + (engine.runningCount ?? 0), 0);

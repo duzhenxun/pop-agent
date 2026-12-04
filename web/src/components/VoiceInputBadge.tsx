@@ -12,6 +12,7 @@
  *   - 要发了：说完就直接发，**没有撤销窗口**（用户 2026-11-21 明确不要这个功能）。
  */
 import type { CSSProperties } from "react";
+import { isInNativeApp, openNativeVoiceCall } from "../native-bridge.ts";
 import { useT } from "../use-language.ts";
 import { useDraggableBadge } from "../use-draggable-badge.ts";
 import { toggleVoiceInput, useVoiceInputStatus, useVoiceSilenceRatio } from "../voice-input.ts";
@@ -28,19 +29,23 @@ export function VoiceInputBadge({ inline = false }: { inline?: boolean } = {}) {
 	const listening = status === "listening";
 	const sending = status === "sending";
 
-	const title = sending
-		? t("正在发送…", "Sending…")
-		: listening
-			? t(
-					"正在听…说完停 2.2 秒会自动发送；点一下立刻停止并保留文字",
-					"Listening… it auto-sends after 2.2s of silence; tap to stop and keep the text",
-				)
-			: t(
-					"点一下开始语音输入（按住可拖到任意位置，右键回到默认位置）",
-					"Tap to start voice input (drag to move, right-click to reset)",
-				);
+	const inNativeApp = isInNativeApp();
+	const title = inNativeApp
+		? t("点一下进入原生锁屏语音通话", "Tap to open native lock-screen voice call")
+		: sending
+			? t("正在发送…", "Sending…")
+			: listening
+				? t(
+						"正在听…说完停 2.2 秒会自动发送；点一下立刻停止并保留文字",
+						"Listening… it auto-sends after 2.2s of silence; tap to stop and keep the text",
+					)
+				: t(
+						"点一下开始语音输入（按住可拖到任意位置，右键回到默认位置）",
+						"Tap to start voice input (drag to move, right-click to reset)",
+					);
 
 	const activate = () => {
+		if (openNativeVoiceCall()) return;
 		// 发送中（本地引擎收尾那几十毫秒）点一下不做任何事：没有撤销窗口了
 		if (!sending) toggleVoiceInput();
 	};

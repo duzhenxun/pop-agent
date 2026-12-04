@@ -81,7 +81,16 @@ type PushSubscriptionView = {
 	lastStatus?: string;
 };
 
-type PushPayload = { title: string; body: string; url?: string; tag?: string };
+type PushPayload = {
+	title: string;
+	body: string;
+	url?: string;
+	tag?: string;
+	/** 高优通知（如等待审批）：在支持它的平台上常驻提示直到用户处理 */
+	requireInteraction?: boolean;
+	/** 额外结构化载荷（给 SW / 移动客户端直达对应审批卡片） */
+	data?: Record<string, unknown>;
+};
 
 /**
  * 一次推送的文案：要么全体一样，要么**按订阅算**。
@@ -381,5 +390,48 @@ export function notifyTurnFinished(
 		}))
 		.catch(() => {
 			// 具体原因已经在 store 内部记过了，这里只保证不冒泡
+		});
+}
+
+export type ApprovalPushInfo = {
+	conversationId: string;
+	title: string;
+	workspace?: string;
+	approval: {
+		requestId: string;
+		toolName: string;
+		argsSummary: string;
+		riskNote?: string;
+		scopeHint?: string;
+	};
+};
+
+/**
+ * 等待审批（`awaiting_approval`）时的强提醒通知：
+ *   - 标题显式标出 `⚠️ 需要审批 · <项目名>`，锁屏上一眼区分「等你点确认」和「已经跑完」；
+ *   - 正文展示工具名与截断后的命令/参数摘要，点开直达该会话并带上 `approval=<requestId>`。
+ */
+export function notifyApprovalRequired(store: PushStore, info: ApprovalPushInfo): void {
+	const summary = info.approval.argsSummary.replace(/\s+/g, " ").trim().slice(0, 120);
+	const body = summary ? `${info.approval.toolName}：${summary}` : `等待确认：${info.approval.toolName}`;
+	void store
+		.send((subscription) => ({
+			title: `⚠️ 需要审批 · ${projectNameOf(info.workspace, brandNameOf(subscription))}`,
+			body,
+			url: `/?session=${encodeURIComponent(info.conversationId)}&approval=${encodeURIComponent(info.approval.requestId)}`,
+			tag: `approval-${info.approval.requestId}`,
+			requireInteraction: true,
+			data: {
+				kind: "approval",
+				conversationId: info.conversationId,
+				requestId: info.approval.requestId,
+				toolName: info.approval.toolName,
+				argsSummary: summary,
+				...(info.approval.riskNote ? { riskNote: info.approval.riskNote } : {}),
+				...(info.approval.scopeHint ? { scopeHint: info.approval.scopeHint } : {}),
+			},
+		}))
+		.catch(() => {
+			// 推送是附带动作，绝不向上冒泡中断审批流
 		});
 }

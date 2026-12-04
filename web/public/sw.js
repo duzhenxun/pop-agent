@@ -17,7 +17,8 @@ self.addEventListener("push", (event) => {
 			badge: "/icons/icon-192.png?v=9",
 			// 同 tag 的通知会互相替换，避免攒一堆
 			tag: data.tag || "pop-agent",
-			data: { url: data.url || "/" },
+			requireInteraction: data.requireInteraction === true,
+			data: { ...(data.data && typeof data.data === "object" ? data.data : {}), url: data.url || "/" },
 		}),
 	);
 });

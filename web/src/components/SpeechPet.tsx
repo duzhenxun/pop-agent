@@ -22,6 +22,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { readStored, writeStored } from "../ui-prefs.ts";
 import { ProjectMenuPopover, type MenuPoint } from "./ProjectMenuPopover.tsx";
+import { openNativeVoiceCall } from "../native-bridge.ts";
 import { requestOpenPanel } from "../open-panel.ts";
 import { requestStopSpeech, setSpeechPaused, useReading, useSpeechPaused } from "../speech-control.ts";
 import { PET_ENABLED_KEY, usePetAnimal, writePetEnabled } from "../speech-pet-prefs.ts";
@@ -233,7 +234,10 @@ export function SpeechPet() {
 			longPressed.current = false;
 			return;
 		}
-		if (!reading) return;
+		if (!reading) {
+			openNativeVoiceCall();
+			return;
+		}
 		setSpeechPaused(!paused);
 	};
 

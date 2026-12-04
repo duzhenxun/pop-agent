@@ -928,10 +928,10 @@ function MessageViewInner({
 							className="msg-foot-copy msg-foot-fork"
 							onClick={() => onFork(message.id)}
 							title={t(
-								"以这条消息为开头开一条新会话（之前的对话不会带过去，原会话不变）",
-								"Start a new chat from this message (earlier turns are dropped; original chat stays unchanged)",
+								"从这里分叉出新会话（保留到这里为止的对话，后面的不带过去，原会话不变）",
+								"Fork a new chat from here (keeps messages up to here; later turns are dropped; original stays unchanged)",
 							)}
-							aria-label={t("以这条消息为开头开新会话", "Start a new chat from this message")}
+							aria-label={t("从这里分叉出新会话", "Fork a new chat from here")}
 						>
 							<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
 								<path d="M4.4 3.6v6.2a2.4 2.4 0 0 0 2.4 2.4h2.4" strokeLinecap="round" />

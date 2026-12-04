@@ -35,6 +35,7 @@ import { normalizeVoiceSettings } from "./voice-settings-shape.ts";
 import { shouldResumeListening } from "./continuous-listen.ts";
 import { textSummary, voiceLog } from "./voice-log.ts";
 import { showToast } from "./toast.ts";
+import { openNativeVoiceCall } from "./native-bridge.ts";
 import { readStored, writeStored } from "./ui-prefs.ts";
 import { tNow } from "./use-language.ts";
 
@@ -999,6 +1000,7 @@ export function stopVoiceInput(): void {
 }
 
 export function toggleVoiceInput(): void {
+	if (openNativeVoiceCall()) return;
 	if (status === "idle") void startVoiceInput();
 	else stopVoiceInput();
 }

@@ -13,6 +13,7 @@
  */
 import type { Express } from "express";
 import { type PushStore } from "./push.js";
+import type { MobilePushPlatform, MobilePushStore } from "./mobile-push.js";
 import { BRAND_NAME } from "../brand.js";
 
 /** 界面自称的长度上限：web 侧是 24（`brand-name.ts`），这里留宽一点，不跟客户端卡得一样紧 */
@@ -46,7 +47,10 @@ function brandNamePatch(raw: unknown): { brandName?: string } {
 	return typeof raw === "string" ? { brandName: sanitizeBrand(raw) } : {};
 }
 
-export function registerPushRoutes(app: Express, options: { store: PushStore }): void {
+export function registerPushRoutes(
+	app: Express,
+	options: { store: PushStore; mobileStore?: MobilePushStore },
+): void {
 	app.get("/api/push/key", async (_request, response) => {
 		response.json({ publicKey: await options.store.publicKey() });
 	});
@@ -222,5 +226,88 @@ export function registerPushRoutes(app: Express, options: { store: PushStore }):
 
 	app.get("/api/push/count", async (_request, response) => {
 		response.json({ total: await options.store.count() });
+	});
+
+	// ---------------------------------------------------------------------------
+	// 原生手机 App 推送（Expo / APNs / FCM 经 Relay 转发）
+	// ---------------------------------------------------------------------------
+
+	app.get("/api/push/mobile/devices", (_request, response) => {
+		const devices = options.mobileStore?.list() ?? [];
+		response.json({ ok: true, devices, total: devices.length });
+	});
+
+	app.post("/api/push/mobile/register", (request, response) => {
+		if (!options.mobileStore) {
+			response.status(501).json({ ok: false, error: "当前服务未启用移动推送" });
+			return;
+		}
+		const body = (request.body ?? {}) as {
+			pushToken?: unknown;
+			platform?: unknown;
+			deviceId?: unknown;
+			name?: unknown;
+			enabled?: unknown;
+			relayUrl?: unknown;
+		};
+		const pushToken = typeof body.pushToken === "string" ? body.pushToken.trim() : "";
+		if (pushToken === "" || pushToken.length > 512) {
+			response.status(400).json({ ok: false, error: "pushToken 无效或过长" });
+			return;
+		}
+		const platformRaw = body.platform;
+		if (platformRaw !== "expo" && platformRaw !== "ios" && platformRaw !== "android") {
+			response.status(400).json({ ok: false, error: "platform 必须是 expo / ios / android" });
+			return;
+		}
+		const platform: MobilePushPlatform = platformRaw;
+		const result = options.mobileStore.register({
+			pushToken,
+			platform,
+			...(typeof body.deviceId === "string" ? { deviceId: body.deviceId } : {}),
+			...(typeof body.name === "string" ? { name: body.name } : {}),
+			...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+			...(typeof body.relayUrl === "string" ? { relayUrl: body.relayUrl } : {}),
+		});
+		response.json(result);
+	});
+
+	app.post("/api/push/mobile/unregister", (request, response) => {
+		if (!options.mobileStore) {
+			response.status(501).json({ ok: false, error: "当前服务未启用移动推送" });
+			return;
+		}
+		const body = (request.body ?? {}) as { pushToken?: unknown; deviceId?: unknown; id?: unknown };
+		const pushToken = typeof body.pushToken === "string" ? body.pushToken.trim() : undefined;
+		const deviceId = typeof body.deviceId === "string" ? body.deviceId.trim() : undefined;
+		const id = typeof body.id === "string" ? body.id.trim() : undefined;
+		if (!pushToken && !deviceId && !id) {
+			response.status(400).json({ ok: false, error: "至少提供 pushToken、deviceId 或 id 之一" });
+			return;
+		}
+		response.json(options.mobileStore.unregister({ pushToken, deviceId, id }));
+	});
+
+	app.post("/api/push/mobile/test", async (request, response) => {
+		if (!options.mobileStore) {
+			response.status(501).json({ ok: false, error: "当前服务未启用移动推送" });
+			return;
+		}
+		const body = (request.body ?? {}) as { id?: unknown; title?: unknown; body?: unknown };
+		const targetIds = typeof body.id === "string" && body.id.trim() !== "" ? [body.id.trim()] : undefined;
+		const result = await options.mobileStore.send(
+			{
+				title: typeof body.title === "string" && body.title.trim() !== "" ? body.title.trim() : BRAND_NAME,
+				body:
+					typeof body.body === "string" && body.body.trim() !== ""
+						? body.body.trim()
+						: "原生手机推送测试：通道正常",
+				priority: "high",
+				sound: "default",
+				data: { kind: "test" },
+			},
+			targetIds,
+		);
+		response.json({ ok: true, ...result });
 	});
 }
