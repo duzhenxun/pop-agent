@@ -11,6 +11,7 @@
  * 协议细节见 ADR-0037；映射规则在 dsh-map.ts（纯函数）。
  */
 import { createJsonRpcStdioClient } from "./jsonrpc-stdio.js";
+import { probeCliVersion } from "./cli-version.js";
 
 type DshClientOptions = {
 	/** dsh 可执行文件；默认 PATH 里的 `dsh` */
@@ -36,8 +37,9 @@ const CLIENT_CAPABILITIES = {
 };
 
 export function createDshClient(options: DshClientOptions = {}): DshClient {
+	const bin = options.bin ?? "dsh";
 	return createJsonRpcStdioClient({
-		bin: options.bin ?? "dsh",
+		bin,
 		args: () => {
 			const patches = typeof options.patches === "function" ? options.patches() : (options.patches ?? []);
 			return ["--profile", "acp", ...patches.flatMap((file) => ["--patch", file])];
@@ -53,7 +55,12 @@ export function createDshClient(options: DshClientOptions = {}): DshClient {
 				protocolVersion: 1,
 				clientCapabilities: CLIENT_CAPABILITIES,
 			})) as { agentInfo?: { version?: string } } | undefined;
-			return { version: result?.agentInfo?.version ?? null };
+			// `@deepseek-ai/dsh-acp` 握手把 `agentInfo.version` 硬编码为占位符 "0.0.1"，
+			// 优先回落到 `dsh --version` 真实版本号（如 `0.2.0-rc.2`），避免切进 DeepSeek 后状态栏跳成 v0.0.1。
+			const raw = result?.agentInfo?.version?.trim() ?? "";
+			const cliVer = await probeCliVersion(bin).catch(() => null);
+			const version = cliVer ?? (raw !== "" && raw !== "0.0.1" ? raw : null);
+			return { version };
 		},
 	});
 }
