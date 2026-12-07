@@ -19,6 +19,7 @@
  * 分组规则与 codex / dsh 保持一致：按 cwd 分组、组名取目录名、临时目录里的会话不进侧栏。
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { killTree, resolveCli } from "../util/spawn-cli.js";
 import type { PiProject, PiSessionSummary } from "../protocol.js";
@@ -275,6 +276,44 @@ export async function readOpencodeExport(
 /** 删一条会话（opencode 原生删除：`opencode session delete <sid>`） */
 export async function deleteOpencodeSession(bin: string, sessionId: string): Promise<void> {
 	await runOpencode(bin, ["session", "delete", sessionId], { timeoutMs: 20_000 });
+}
+
+/** 改会话显示名（opencode 原生接口：`opencode api session.update --param sessionID=<sid> -d '{"title":...}'`） */
+export async function renameOpencodeSession(
+	bin: string,
+	sessionId: string,
+	title: string,
+	options: { cwd?: string; timeoutMs?: number } = {},
+): Promise<void> {
+	const normalized = title.replace(/\s+/g, " ").trim().slice(0, 120);
+	if (normalized === "") {
+		throw new Error("会话名称不能为空");
+	}
+	const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : undefined;
+	const stdout = await runOpencode(
+		bin,
+		["api", "session.update", "--param", `sessionID=${sessionId}`, "-d", JSON.stringify({ title: normalized })],
+		{ ...(cwd ? { cwd } : {}), timeoutMs: options.timeoutMs ?? 20_000 },
+	);
+	const start = stdout.indexOf("{");
+	if (start >= 0) {
+		try {
+			const parsed = JSON.parse(stdout.slice(start)) as {
+				_tag?: unknown;
+				message?: unknown;
+				error?: unknown;
+			};
+			if (typeof parsed._tag === "string" && parsed._tag.endsWith("Error")) {
+				throw new Error(typeof parsed.message === "string" ? parsed.message : parsed._tag);
+			}
+			if (typeof parsed.error === "string" && parsed.error.trim() !== "") {
+				throw new Error(parsed.error.trim());
+			}
+		} catch (error) {
+			if (error instanceof SyntaxError) return;
+			throw error;
+		}
+	}
 }
 
 /**

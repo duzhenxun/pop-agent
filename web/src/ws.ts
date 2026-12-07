@@ -602,13 +602,18 @@ export function suggestSessionTitle(conversationId: string): Promise<boolean> {
 			for (const frame of body.frames ?? []) {
 				const parsed = JSON.parse(frame) as {
 					type?: string;
+					ok?: boolean;
+					error?: { message?: string };
 					result?: { ok?: boolean; error?: { message?: string } };
 					payload?: { message?: string };
 				};
-				// reply 里的 ok 决定成败；notice 带的是服务端写好的可读原因
-				if (parsed.type === "reply") ok = parsed.result?.ok === true;
-				if (parsed.type === "reply" && parsed.result?.error?.message) {
-					setAppState({ lastError: { text: parsed.result.error.message, conversationId } });
+				// reply 里的 ok 决定成败（失败时 replyFrame 把 error 放在顶层 parsed.error）
+				if (parsed.type === "reply") {
+					ok = parsed.ok === true && parsed.result?.ok !== false;
+					const errorMessage = parsed.error?.message ?? parsed.result?.error?.message;
+					if (!ok && errorMessage) {
+						setAppState({ lastError: { text: errorMessage, conversationId } });
+					}
 				}
 				if (parsed.type === "notice" && parsed.payload?.message && !ok) {
 					setAppState({ lastError: { text: parsed.payload.message, conversationId } });

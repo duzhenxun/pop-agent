@@ -30,7 +30,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDshClient, type DshClient } from "./dsh-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
-import { deleteDshSession, forkDshSessionLog, locateSessionFile, readSessionHeader, readSessionLog } from "./dsh-log.js";
+import {
+	deleteDshSession,
+	forkDshSessionLog,
+	locateSessionFile,
+	readSessionHeader,
+	readSessionLog,
+	renameDshSession,
+} from "./dsh-log.js";
 import { lastTurnUsageFromLog, logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
@@ -348,6 +355,8 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			});
 			const sessionId = created?.sessionId;
 			if (!sessionId) throw new Error("dsh 没有返回 sessionId");
+			const canonicalId = isolated ? sessionOptions.sessionId : sessionId;
+			if (!isolated) options.aliasSession?.(sessionOptions.sessionId, sessionId);
 			const binding: Binding = {
 				sessionId,
 				cwd: sessionOptions.workspace,
@@ -355,8 +364,8 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 				...(sessionOptions.ephemeral ? { ephemeral: true } : {}),
 				config: created.configOptions ?? [],
 			};
-			bindings.set(sessionOptions.sessionId, binding);
-			bySession.set(sessionId, sessionOptions.sessionId);
+			bindings.set(canonicalId, binding);
+			bySession.set(sessionId, canonicalId);
 
 			// 默认模型：优先「账号路由」，否则第一次 prompt 会报 no API key（见 pickDefaultModelValue）
 			const wanted = pickDefaultModelValue(binding.config, options.model);
@@ -366,10 +375,14 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 					(model) => modelValueFor(binding.config, model.id) === wanted,
 				);
 				if (!current || (wantedId && wantedId.id !== current)) {
-					await setOption(sessionOptions.sessionId, "model", wanted);
+					await setOption(canonicalId, "model", wanted);
 				}
 			}
-			return { sessionPath: null, engineSessionId: sessionId };
+			return {
+				sessionPath: null,
+				engineSessionId: sessionId,
+				...(isolated ? {} : { sessionId }),
+			};
 		},
 
 		async openSession(openOptions: EngineOpenOptions) {
@@ -570,6 +583,28 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			const file = logFileOf(bindingOf(sessionId), sessionId);
 			if (!file) return null;
 			return statsFromLog(readSessionLog(file));
+		},
+
+		/** 原生改名：若会话处于活跃写锁先 park 释放，再向 v4 日志追加 `session/title` 帧并同步投影缓存 */
+		async renameSession(handle, name) {
+			if (!/^[A-Za-z0-9_-]{8,120}$/.test(handle)) {
+				throw new Error(`非法的 DSH 会话 id：${handle}`);
+			}
+			const ownerId = bySession.get(handle) ?? handle;
+			if (active.has(ownerId) || active.has(handle)) {
+				throw new Error("本轮回复正在进行中，请等回复结束后再改名");
+			}
+			const binding = bindings.get(ownerId) ?? bindings.get(handle) ?? null;
+			if (binding?.live) {
+				await this.parkSession?.(ownerId);
+			}
+			renameDshSession({
+				sessionRoot: sessionsRoot,
+				dshHome: home,
+				sessionId: handle,
+				cwd: binding?.cwd || undefined,
+				title: name,
+			});
 		},
 
 		/** 删除 DSH 会话目录及投影缓存（先释放当前进程的活跃句柄，避免写回） */

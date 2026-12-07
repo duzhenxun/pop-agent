@@ -17,7 +17,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { PiProject, PiSessionSummary } from "../protocol.js";
-import { firstUserText, locateSessionFile, readSessionHeader, readSessionLog, sessionTitle } from "./dsh-log.js";
+import { firstUserText, readSessionHeader, readSessionLog, sessionTitle } from "./dsh-log.js";
 import { isScratchCwd } from "./scratch.js";
 
 type DshWorkspaceRow = {
@@ -92,9 +92,27 @@ function readProjCache(
 	cwd: string | null;
 	startedAt: number | null;
 	model: string | null;
+	mtimeMs: number | null;
 } {
-	const file = join(home, "storages", "session_projcache", "sessions", `${sessionId}.json`);
-	if (!existsSync(file)) return { title: null, updatedAt: null, cwd: null, startedAt: null, model: null };
+	const cacheDir = join(home, "storages", "session_projcache", "sessions");
+	const candidates = sessionId.startsWith("session-")
+		? [join(cacheDir, `${sessionId}.json`), join(cacheDir, `${sessionId.slice("session-".length)}.json`)]
+		: [join(cacheDir, `${sessionId}.json`)];
+	let file: string | null = null;
+	let mtimeMs: number | null = null;
+	for (const candidate of candidates) {
+		if (!existsSync(candidate)) continue;
+		try {
+			const stat = statSync(candidate);
+			if (mtimeMs === null || stat.mtimeMs > mtimeMs) {
+				file = candidate;
+				mtimeMs = stat.mtimeMs;
+			}
+		} catch {
+			/* 忽略不可读文件 */
+		}
+	}
+	if (!file) return { title: null, updatedAt: null, cwd: null, startedAt: null, model: null, mtimeMs: null };
 	try {
 		const parsed = JSON.parse(readFileSync(file, "utf8")) as DshProjCache;
 		const rows = parsed.record?.rows;
@@ -111,16 +129,17 @@ function readProjCache(
 			cwd: parsed.record?.identity?.cwd ?? null,
 			startedAt: typeof parsed.record?.identity?.createdAt === "number" ? parsed.record.identity.createdAt : null,
 			model,
+			mtimeMs,
 		};
 	} catch {
-		return { title: null, updatedAt: null, cwd: null, startedAt: null, model: null };
+		return { title: null, updatedAt: null, cwd: null, startedAt: null, model: null, mtimeMs: null };
 	}
 }
 
 /** 会话目录名就是会话 id（`session-<uuid>`） */
-function sessionDirs(sessionsRoot: string): Array<{ id: string; file: string; mtimeMs: number }> {
+function sessionDirs(sessionsRoot: string): Array<{ id: string; file: string; mtimeMs: number; size: number }> {
 	if (!existsSync(sessionsRoot)) return [];
-	const out: Array<{ id: string; file: string; mtimeMs: number }> = [];
+	const out: Array<{ id: string; file: string; mtimeMs: number; size: number }> = [];
 	let groups;
 	try {
 		groups = readdirSync(sessionsRoot, { withFileTypes: true });
@@ -138,26 +157,31 @@ function sessionDirs(sessionsRoot: string): Array<{ id: string; file: string; mt
 		}
 		for (const entry of entries) {
 			if (!entry.isDirectory() || !entry.name.startsWith("session-")) continue;
-			const file = locateSessionFile(sessionsRoot, entry.name, undefined);
+			const v4 = join(groupDir, entry.name, "session.v4.jsonl.zstd");
+			const legacy = join(groupDir, entry.name, "session.jsonl.zstd");
+			const file = existsSync(v4) ? v4 : existsSync(legacy) ? legacy : null;
 			if (!file) continue;
 			let mtimeMs = 0;
+			let size = 0;
 			try {
-				mtimeMs = statSync(file).mtimeMs;
+				const st = statSync(file);
+				mtimeMs = st.mtimeMs;
+				size = st.size;
 			} catch {
 				continue;
 			}
-			out.push({ id: entry.name, file, mtimeMs });
+			out.push({ id: entry.name, file, mtimeMs, size });
 		}
 	}
 	return out;
 }
 
-/** 日志兜底读取（每个文件按 mtime 缓存，扫描侧栏时不反复解压） */
-const logCache = new Map<string, { mtimeMs: number; cwd: string; title: string | null; createdAt: number }>();
+/** 日志兜底读取（每个文件按 mtime + size 缓存，避免同毫秒追加事件命中旧缓存） */
+const logCache = new Map<string, { mtimeMs: number; size: number; cwd: string; title: string | null; createdAt: number }>();
 
-function logMeta(file: string, mtimeMs: number): { cwd: string; title: string | null; createdAt: number } {
+function logMeta(file: string, mtimeMs: number, size: number): { cwd: string; title: string | null; createdAt: number } {
 	const known = logCache.get(file);
-	if (known && known.mtimeMs === mtimeMs) return known;
+	if (known && known.mtimeMs === mtimeMs && known.size === size) return known;
 	const header = readSessionHeader(file);
 	let title: string | null = null;
 	try {
@@ -168,6 +192,7 @@ function logMeta(file: string, mtimeMs: number): { cwd: string; title: string | 
 	}
 	const entry = {
 		mtimeMs,
+		size,
 		cwd: typeof header?.cwd === "string" ? header.cwd : "",
 		title,
 		createdAt: typeof header?.createdAt === "number" ? header.createdAt : 0,
@@ -177,15 +202,23 @@ function logMeta(file: string, mtimeMs: number): { cwd: string; title: string | 
 }
 
 /** 会话 id（`session-<uuid>`）→ 统一成侧栏用的 id（等于目录名，ACP 也认这个） */
-function summaryOf(home: string, session: { id: string; file: string; mtimeMs: number }): DshSessionMeta | null {
+function summaryOf(
+	home: string,
+	session: { id: string; file: string; mtimeMs: number; size: number },
+): DshSessionMeta | null {
 	const cache = readProjCache(home, session.id);
-	const fallback = cache.cwd && cache.title ? null : logMeta(session.file, session.mtimeMs);
+	// 日志文件比 projcache 新时（例如刚追加了 session/title 帧），必须读日志拿最新标题，不能被旧投影缓存盖住
+	const cacheFresh = cache.mtimeMs !== null && cache.mtimeMs >= session.mtimeMs;
+	const fallback = cacheFresh && cache.cwd && cache.title ? null : logMeta(session.file, session.mtimeMs, session.size);
 	const cwd = cache.cwd ?? fallback?.cwd ?? "";
 	if (cwd === "" || isScratchCwd(cwd)) return null;
+	const title = cacheFresh
+		? (cache.title ?? fallback?.title ?? session.id)
+		: (fallback?.title ?? cache.title ?? session.id);
 	return {
 		id: session.id,
 		cwd,
-		title: cache.title ?? fallback?.title ?? session.id,
+		title,
 		startedAt: cache.startedAt ?? fallback?.createdAt ?? session.mtimeMs,
 		updatedAt: cache.updatedAt ?? session.mtimeMs,
 		model: cache.model,

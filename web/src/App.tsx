@@ -1985,7 +1985,15 @@ export function App() {
 												event.stopPropagation();
 												if (!activeSessionId || titling) return;
 												setTitling(true);
-												void suggestSessionTitle(activeSessionId).finally(() => setTitling(false));
+												void suggestSessionTitle(activeSessionId)
+													.then((ok) => {
+														if (!ok) {
+															showToast({
+																text: getAppState().lastError?.text ?? t("AI 重命名失败，稍后再试", "AI rename failed"),
+															});
+														}
+													})
+													.finally(() => setTitling(false));
 											}}
 										>
 											<ConversationIcon className="appbar-title-badge-icon" />
@@ -2028,7 +2036,15 @@ export function App() {
 								onAiRename={() => {
 									if (!activeSessionId || titling) return;
 									setTitling(true);
-									void suggestSessionTitle(activeSessionId).finally(() => setTitling(false));
+									void suggestSessionTitle(activeSessionId)
+										.then((ok) => {
+											if (!ok) {
+												showToast({
+													text: getAppState().lastError?.text ?? t("AI 重命名失败，稍后再试", "AI rename failed"),
+												});
+											}
+										})
+										.finally(() => setTitling(false));
 								}}
 								onOpenInNewTab={() =>
 									window.open(sessionUrlFor(window.location.href, activeSessionId), "_blank", "noopener")

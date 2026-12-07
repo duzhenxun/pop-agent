@@ -21,7 +21,7 @@
  * 只有 `source.kind === "user"` 才是真的用户发言，其余一律不进对话区、也不拿来取标题。
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
@@ -415,4 +415,88 @@ export function forkDshSessionLog(input: {
 	writeFileSync(targetFile, compressed);
 	registerDshWorkspaceSession(input.dshHome, input.cwd, forkedSessionId);
 	return { sessionId: forkedSessionId, sessionFile: targetFile };
+}
+
+/** 同步更新 `<DSH_HOME>/storages/session_projcache/sessions/<id>.json` 里的标题投影（尽力而为） */
+function syncDshProjCacheTitle(dshHome: string | undefined, sessionId: string, title: string, seq: number): void {
+	if (!dshHome) return;
+	const cacheDir = join(dshHome, "storages", "session_projcache", "sessions");
+	const names = sessionId.startsWith("session-")
+		? [`${sessionId}.json`, `${sessionId.slice("session-".length)}.json`]
+		: [`${sessionId}.json`];
+	for (const name of names) {
+		const file = join(cacheDir, name);
+		if (!existsSync(file)) continue;
+		try {
+			const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+				record?: { rows?: Record<string, unknown> };
+			};
+			const rows = parsed.record?.rows;
+			if (!rows || typeof rows !== "object") continue;
+			const prev = rows.title;
+			rows.title = {
+				...(prev && typeof prev === "object" ? (prev as Record<string, unknown>) : { ver: 1 }),
+				seq,
+				val: title,
+			};
+			const tmp = `${file}.tmp-${process.pid}`;
+			writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf8");
+			renameSync(tmp, file);
+		} catch {
+			// 损坏的缓存直接删掉，让列表扫描退回读取 `.v4.jsonl.zstd` 里的真实 `session/title`
+			try {
+				rmSync(file, { force: true });
+			} catch {
+				/* 忽略清理失败 */
+			}
+		}
+	}
+}
+
+/**
+ * 原生改名：向 DSH v4 会话日志追加一条 `session/title` 事件帧，并同步投影缓存。
+ *
+ * 严格遵循 `@deepseek-ai/dsh-session-title` 不变量：
+ *   - `source: { kind: "user" }` 时 `messageSeqs` 必须为空数组 `[]`（同时锁定标题，避免被 DSH 自动标题覆盖）；
+ *   - `seq` 必须等于当前已有事件条数；`time` 单调不减；
+ *   - `.zstd` 日志按多帧追加：压缩为一个开启 `ZSTD_c_checksumFlag` 的独立帧直接 `appendFileSync`，不重写历史帧。
+ */
+export function renameDshSession(input: {
+	sessionRoot: string;
+	dshHome?: string;
+	sessionId: string;
+	cwd?: string;
+	title: string;
+}): { title: string; sessionFile: string } {
+	const normalized = input.title.replace(/\s+/g, " ").trim().slice(0, 120);
+	if (normalized === "") {
+		throw new Error("会话名称不能为空");
+	}
+	const sessionFile = locateSessionFile(input.sessionRoot, input.sessionId, input.cwd);
+	if (!sessionFile) {
+		throw new Error("找不到这条 DSH 会话的日志文件（会话可能尚未落盘，请先发一条消息）");
+	}
+	const log = readSessionLog(sessionFile);
+	const nextSeq = log.events.length;
+	const lastTime = log.events.reduce(
+		(max, ev) => (typeof ev.time === "number" && Number.isFinite(ev.time) ? Math.max(max, ev.time) : max),
+		0,
+	);
+	const event: DshLogEvent = {
+		type: "session/title",
+		seq: nextSeq,
+		time: Math.max(Date.now(), lastTime),
+		data: {
+			title: normalized,
+			messageSeqs: [],
+			source: { kind: "user" },
+		},
+	};
+	const payload = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
+	const frame = sessionFile.endsWith(".zstd")
+		? zstdCompressSync(payload, { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } })
+		: payload;
+	appendFileSync(sessionFile, frame);
+	syncDshProjCacheTitle(input.dshHome, input.sessionId, normalized, nextSeq);
+	return { title: normalized, sessionFile };
 }
