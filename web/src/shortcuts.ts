@@ -31,6 +31,7 @@ export type ShortcutId =
 	| "canvas"
 	| "terminal"
 	| "contentSearch"
+	| "commandPalette"
 	| "toggleMic"
 	| "pauseSpeech"
 	| "stopSpeech"
@@ -163,6 +164,15 @@ export const SHORTCUT_DEFS: readonly ShortcutDefinition[] = [
 		hintEn: "Same as the Stop button: ends the running turn",
 		group: "chat",
 		defaultCombo: "Alt+S",
+	},
+	{
+		id: "commandPalette",
+		group: "panels",
+		label: "命令面板",
+		labelEn: "Command palette",
+		hint: "一键搜索切换历史会话、项目、引擎、模型、技能和工作台动作",
+		hintEn: "Quickly search and jump to sessions, projects, engines, models, skills, and actions",
+		defaultCombo: "Mod+K",
 	},
 	{
 		id: "settings",

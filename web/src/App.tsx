@@ -51,6 +51,8 @@ import {
 	persistConversation,
 	refreshResources,
 	renameSession,
+	setEngine,
+	setModel,
 	suggestSessionTitle,
 	switchConversation,
 } from "./ws.ts";
@@ -110,6 +112,7 @@ import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from ".
 import { isSideConversation, sideChannelFor } from "./side-chat.ts";
 import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -211,6 +214,7 @@ export function App() {
 	const workspaceRef = useRef<HTMLDivElement | null>(null);
 	const rightColRef = useRef<HTMLDivElement | null>(null);
 	const [contentSearchOpen, setContentSearchOpen] = useState(false);
+	const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 	/**
 	 * 「新建项目」对话框在这一层画（以前挂在 Sidebar 里）。
 	 *
@@ -959,6 +963,9 @@ export function App() {
 					return;
 				case "contentSearch":
 					setContentSearchOpen(true);
+					return;
+				case "commandPalette":
+					setCommandPaletteOpen((open) => !open);
 					return;
 				case "toggleMic":
 					// 这里只管「按一下开 / 再按一下关」（hold 手感由监听器里的按下 / 松开两步处理）
@@ -2360,7 +2367,6 @@ export function App() {
 												<>
 													<NewChatTemplates
 														templates={snapshot.settings.templates ?? []}
-														conversationId={snapshot.active.conversationId}
 														onFillDraft={fillNewChatDraft}
 													/>
 													<NewChatQuickBar
@@ -2570,7 +2576,6 @@ export function App() {
 										<NewChatTemplates
 											hideGreeting
 											templates={snapshot.settings.templates ?? []}
-											conversationId={snapshot.active.conversationId}
 											onFillDraft={fillNewChatDraft}
 										/>
 										<NewChatQuickBar
@@ -2678,6 +2683,35 @@ export function App() {
 				onClose={() => setContentSearchOpen(false)}
 				onOpen={(path, line) => openFileInPanel(path, searchRoot ?? "", undefined, line)}
 				presetGlob={contentSearchPreset}
+			/>
+
+			<CommandPalette
+				open={commandPaletteOpen}
+				snapshot={snapshot}
+				shortcuts={shortcuts}
+				activeConversationId={newSession ? null : (snapshot?.active.conversationId ?? null)}
+				onClose={() => setCommandPaletteOpen(false)}
+				onSwitchSession={(sessionId) => switchConversation(sessionId)}
+				onStartSessionInProject={(cwd) => startNewSession(cwd)}
+				onSwitchEngine={(engineName) => setEngine(engineName)}
+				onSwitchModel={(modelId) => {
+					void setModel(modelId, newSession ? null : (snapshot?.active.conversationId ?? null));
+				}}
+				onInsertSkill={(skillName) => fillNewChatDraft(`/skill:${skillName} `)}
+				onNewChat={() => startNewSession()}
+				onNewProject={() => setNewProjectOpen(true)}
+				onOpenTempChat={() => openTool("side")}
+				onToggleCanvas={toggleCanvas}
+				onToggleTerminal={() => setBottomTermOpen((current) => !current)}
+				onToggleFiles={() => {
+					if (previewVisible && isFilesTabActive()) setPreviewVisible(false);
+					else openFilesTool();
+				}}
+				onOpenContentSearch={openContentSearch}
+				onToggleLeft={() => setCollapsed((value) => !value)}
+				onToggleRight={toggleSplit}
+				onOpenMenuPanel={(panel) => setMenuPanel(panel)}
+				onToggleCheatSheet={toggleShortcutSheet}
 			/>
 
 			{snapshot?.pendingApproval ? <ApprovalDialog approval={snapshot.pendingApproval} /> : null}
