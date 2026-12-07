@@ -23,7 +23,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 type DshLogEvent = {
 	type: string;
@@ -349,27 +349,67 @@ export function forkDshSessionLog(input: {
 		throw new Error("分叉点所在轮次尚未正常结束（缺少 turn/end），暂时不能分叉");
 	}
 
-	const slicedEvents = log.events
-		.slice(0, turnEndIndex + 1)
-		.filter((ev) => ev.type !== "session/end-seed")
-		.map((ev, index) => ({ ...ev, seq: index }));
-
+	const now = Date.now();
 	const forkedSessionId = `session-${randomUUID()}`;
+	const rawPrefix = log.events.slice(0, turnEndIndex + 1);
+	const seqMap = new Map<number, number>();
+	const filtered: DshLogEvent[] = [];
+	for (const ev of rawPrefix) {
+		if (ev.type === "session/end-seed") continue;
+		const nextSeq = filtered.length;
+		if (typeof ev.seq === "number") seqMap.set(ev.seq, nextSeq);
+		filtered.push({ ...ev, seq: nextSeq });
+	}
+	const forkedEvents: DshLogEvent[] = [];
+	for (const ev of filtered) {
+		const nextSeq = forkedEvents.length;
+		if (ev.type === "session-log-deepseek/delivery-accepted" && ev.data && typeof ev.data === "object") {
+			if (nextSeq === 0) continue;
+			const oldThrough = typeof ev.data.throughSeq === "number" ? ev.data.throughSeq : nextSeq - 1;
+			const mappedThrough = seqMap.get(oldThrough) ?? Math.min(oldThrough, nextSeq - 1);
+			forkedEvents.push({
+				...ev,
+				seq: nextSeq,
+				data: {
+					...ev.data,
+					sessionId: forkedSessionId,
+					throughSeq: Math.max(0, Math.min(mappedThrough, nextSeq - 1)),
+				},
+			});
+			continue;
+		}
+		forkedEvents.push(ev.seq === nextSeq ? ev : { ...ev, seq: nextSeq });
+	}
+
 	const version = typeof log.header?.version === "number" ? log.header.version : 4;
 	const header: Record<string, unknown> = {
 		type: "session",
 		version,
 		id: forkedSessionId,
-		createdAt: Date.now(),
+		createdAt: now,
 		cwd: input.cwd,
-		parentSession: input.sourceSessionId,
 		isSeeded: false,
 		delegationDepth: 0,
 		...(typeof log.header?.agentPreset === "string" ? { agentPreset: log.header.agentPreset } : {}),
 	};
 
-	const jsonl = `${[header, ...slicedEvents].map((line) => JSON.stringify(line)).join("\n")}\n`;
-	const compressed = zstdCompressSync(Buffer.from(jsonl, "utf8"));
+	/**
+	 * DSH `@deepseek-ai/dsh-session-persistence-jsonl` 与 `@deepseek-ai/dsh-acp` 双重硬性契约：
+	 *   1. 第一个 Zstd 帧解压后必须严格只有一行 header JSON（`assertZstdHeaderFrame`）；
+	 *   2. 事件批次必须作为独立的后续 Zstd 帧拼接，且所有帧开启 checksum（`ZSTD_c_checksumFlag = 1`）；
+	 *   3. `@deepseek-ai/dsh-acp` 的 `resumeSession` 会拒绝任何带 `parentSession` 的会话（视作 subagent，`session is not resumable`），
+	 *      因此顶层派生会话必须省略 `parentSession`、保持 `isSeeded: false`，并将 `delivery-accepted` 水印归属改写为新会话 id。
+	 */
+	const zstdOpts = { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } };
+	const headerFrame = zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`, "utf8"), zstdOpts);
+	const eventsFrame =
+		forkedEvents.length > 0
+			? zstdCompressSync(
+					Buffer.from(`${forkedEvents.map((line) => JSON.stringify(line)).join("\n")}\n`, "utf8"),
+					zstdOpts,
+				)
+			: Buffer.alloc(0);
+	const compressed = eventsFrame.length > 0 ? Buffer.concat([headerFrame, eventsFrame]) : headerFrame;
 	const targetFile = join(input.sessionRoot, projectKey(input.cwd), forkedSessionId, "session.v4.jsonl.zstd");
 	mkdirSync(dirname(targetFile), { recursive: true });
 	writeFileSync(targetFile, compressed);
