@@ -1,25 +1,12 @@
-/* 「声音与语音」面板（VoicePanel）：一块一块的开关行，左边标题 + 灰色小字说明，
- * 右边「试听」+ 勾选框；滑块行右边跟一个数值。整体沿用设置面板的字号与配色。
- *
- * 两块内容（声音提示 / 语音播报）上下排列：不再左右分栏，避免窄列把「朗读回复」、
- * 「语速」「语音」挤成竖排，也给滑块和音色下拉框留出足够宽度。 */
+/* 「声音与语音」面板（VoicePanel）：复用 .settings-stack + .settings-panel 卡片分组，与设置 / 远程 / 电脑控制统一。 */
 .voice-panel {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr);
-	/* 18 → 10：整块设置以前一屏放不下，滚起来才发现「占地方太多」（用户 2026-11-21） */
-	gap: 10px;
-	align-items: start;
 	min-height: 0;
-	/* 只让外层 .big-modal-body 滚：两处都 overflow 会出现两条滚动条、还会互相抢滚轮 */
-	padding: 2px 16px 10px 2px;
 }
 
 .voice-section {
-	/* 不加 min-width:0 的话，滑块/下拉的 min-width 会把栅格列顶宽、冲出弹窗 */
+	/* 不加 min-width:0 的话，滑块/下拉的 min-width 会把栅格列顶宽、冲出容器 */
 	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
+	gap: 4px;
 }
 
 .voice-row {
@@ -506,8 +493,29 @@
 	cursor: grab;
 }
 
+.voice-mic-icon {
+	width: 20px;
+	height: 20px;
+	display: block;
+	flex: none;
+}
+
+.voice-row-label-with-icon {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.voice-inline-mic-icon {
+	width: 15px;
+	height: 15px;
+	color: var(--text-dim);
+	flex: none;
+}
+
 .voice-mic:hover {
 	border-color: var(--accent);
+	color: var(--accent);
 }
 
 .voice-mic.is-dragging {
@@ -552,19 +560,35 @@
 	bottom: auto;
 	left: auto;
 	flex: none;
-	width: 24px;
-	height: 24px;
-	margin: 0 0 0 9px;
+	width: 26px;
+	height: 26px;
+	margin: 0 0 0 8px;
 	align-self: center;
-	font-size: 13px;
+	color: var(--text-dim);
 	border-color: transparent;
 	background: transparent;
 	box-shadow: none;
 	cursor: pointer;
+	transition:
+		color 120ms ease,
+		background-color 120ms ease,
+		border-color 120ms ease;
+}
+
+.voice-mic.is-inline .voice-mic-icon {
+	width: 17px;
+	height: 17px;
+}
+
+.voice-mic.is-inline .voice-mic-stop {
+	width: 15px;
+	height: 15px;
 }
 
 .voice-mic.is-inline:hover {
-	border-color: var(--border);
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 /**
@@ -636,11 +660,15 @@
 
 /* 手机壳下输入框里那颗：比桌面再小一圈，位置仍贴左下 */
 .is-mobile-shell .voice-mic.is-inline {
-	width: 22px;
-	height: 22px;
-	margin-left: 8px;
+	width: 24px;
+	height: 24px;
+	margin-left: 7px;
 	align-self: center;
-	font-size: 12px;
+}
+
+.is-mobile-shell .voice-mic.is-inline .voice-mic-icon {
+	width: 16px;
+	height: 16px;
 }
 
 /* 倒计时里（0.6s）：从圆点变成一顆小胶囊「⏳ 撤销」。

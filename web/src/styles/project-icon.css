@@ -208,10 +208,11 @@
 .is-resizing .side-resizer::after {
 	/* 1px：跟顶栏那段分割线一样粗（用户 2026-11-24：「这根蓝线太粗了，跟上面一样细」）。
 	 * 前几轮已经从 4px 降到 2px，这次降到 1px —— 它压在侧栏原有边框上，
-	 * 再宽就不是「那条线变蓝」，而是「边上多了一道蓝条」。 */
+	 * 再宽就不是「那条线变蓝」，而是「边上多了一道蓝条」。
+	 * 颜色用 --accent-dim（柔和浅蓝/暗版主色），避免纯 --accent 悬停时过深刺眼。 */
 	width: 1px;
 	margin-left: -1px;
-	background: var(--accent);
+	background: var(--accent-dim);
 	box-shadow: none;
 }
 
@@ -448,10 +449,10 @@
 	box-shadow: 2px 0 10px rgb(0 0 0 / 9%);
 }
 
-/* 手机端：收起与展开同样统一为贴边磨砂 D 形耳柄（44px 高方便拇指点按，18px 窄不挡字）
- *   - 展开态（`.side-collapse`）：紧贴抽屉右边缘外侧（`left: var(--drawer-w)`，无悬空缝隙）；
- *   - 收起态（`.side-expand`）：紧贴屏幕左边缘（`left: 0`）。
- * 均使用 `position: fixed` + `--vvtop / --vvh` 垂直居中，滚消息或滑抽屉都不跑位。 */
+/* 手机端：收起与展开统一为贴边磨砂 D 形耳柄（44px 高方便拇指点按，18px 窄不挡字）
+ *   - 收起态（`.side-expand`）：紧贴屏幕左边缘（`left: 0`）；
+ *   - 全屏展开态（`.side-collapse`）：紧贴屏幕右内缘（`right: 0`）。
+ * 均使用 `position: fixed` + `--vvtop / --vvh` 垂直居中，滚消息或滑列表都不跑位。 */
 .is-mobile-shell .side-collapse,
 .is-mobile-shell .side-expand {
 	position: fixed;
@@ -474,7 +475,16 @@
 
 .is-mobile-shell .side-collapse {
 	z-index: 41;
-	left: var(--drawer-w, clamp(260px, 76vw, 340px));
+	/* 抽屉自 2026-12-05 起只占 3/4（`--drawer-w`，见 responsive.css），耳柄跟着贴到**抽屉右边缘**，
+	 * 不再钉在屏幕右内缘（那是全屏抽屉时代的画法）：形状沿用基类那只「向右凸」的 D 形
+	 * —— 现在它挂在抽屉外侧、冲着一旁露出来的对话，凸向对话这一侧才收得回来。 */
+	left: var(--drawer-w);
+	right: auto;
+	padding: 0 2px 0 0;
+	border-radius: 0 11px 11px 0;
+	border-right: 1px solid color-mix(in srgb, var(--border-strong, var(--border)) 65%, transparent);
+	border-left: none;
+	box-shadow: 2px 0 10px rgb(0 0 0 / 10%);
 }
 
 .is-mobile-shell .side-expand {
@@ -489,8 +499,6 @@
 	stroke-width: 2;
 }
 
-.is-mobile-shell .side-collapse:hover,
-.is-mobile-shell .side-collapse:focus-visible,
 .is-mobile-shell .side-expand:hover,
 .is-mobile-shell .side-expand:focus-visible {
 	width: 18px;
@@ -500,9 +508,31 @@
 	border-color: color-mix(in srgb, var(--border-strong, var(--border)) 85%, transparent);
 }
 
-.is-mobile-shell .side-collapse:active,
+.is-mobile-shell .side-collapse:hover,
+.is-mobile-shell .side-collapse:focus-visible {
+	width: 18px;
+	/* 仍然贴着抽屉右边缘（不能写回 `right: 0`：抽屉只有 3/4 宽，那样耳柄会飘到屏幕边上） */
+	left: var(--drawer-w);
+	right: auto;
+	opacity: 1;
+	background: var(--bg-elev);
+	border-color: color-mix(in srgb, var(--border-strong, var(--border)) 85%, transparent);
+}
+
 .is-mobile-shell .side-expand:active {
 	width: 22px;
+	opacity: 1;
+	background: var(--bg-elev);
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	box-shadow: 2px 0 12px rgb(0 0 0 / 16%);
+}
+
+.is-mobile-shell .side-collapse:active {
+	width: 22px;
+	/* 按下时跟 hover 一样贴抽屉右边缘（抽屉 3/4 宽，`right: 0` 会跑到屏幕边上去） */
+	left: var(--drawer-w);
+	right: auto;
 	opacity: 1;
 	background: var(--bg-elev);
 	color: var(--accent);

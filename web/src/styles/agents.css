@@ -1,12 +1,14 @@
-/* 「子代理」面板：左边模板、右边运行。
- * 与技能 / MCP 面板同一套留白与字号（14px 小标题、13px 正文、11.5px 说明）。 */
+/* 「子代理」面板：左边模板、右边详情，与模型 / 技能 / MCP 共享同一套圆角分栏外框。 */
 .agents-panel {
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	gap: 10px;
 	min-height: 0;
-	height: 100%;
-	padding: 2px 16px 10px 2px;
+	flex: 1 1 auto;
+	width: 100%;
+	max-width: 1360px;
+	margin: 0 auto;
+	padding: 0;
 }
 
 .agents-head {
@@ -14,8 +16,7 @@
 	align-items: center;
 	gap: 12px;
 	flex-wrap: wrap;
-	padding-bottom: 8px;
-	border-bottom: 1px solid var(--border);
+	flex: none;
 }
 
 .agents-head-title {
@@ -77,12 +78,15 @@
 	line-height: 1.5;
 }
 
-/* 两栏：左列宽度由 CSS 变量给（可拖），中间一条 8px 的分隔线 */
+/* 两栏：与模型 / 技能 / MCP 统一的圆角分栏外框，左列浅底、中间 7px 可拖分隔线 */
 .agents-body {
 	display: grid;
-	grid-template-columns: var(--agents-list-w, 232px) 8px minmax(0, 1fr);
+	grid-template-columns: var(--agents-list-w, 232px) 7px minmax(0, 1fr);
 	min-height: 0;
-	flex: 1;
+	flex: 1 1 auto;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--bg);
 	overflow: hidden;
 }
 
@@ -91,6 +95,7 @@
 	position: relative;
 	cursor: col-resize;
 	touch-action: none;
+	background: var(--bg-soft);
 }
 
 .agents-split::before {
@@ -107,6 +112,7 @@
 
 .agents-split:hover::before,
 .agents-split:active::before {
+	width: 2px;
 	background: var(--accent);
 }
 
@@ -118,9 +124,14 @@
 	overflow-y: auto;
 }
 
-/* 右列左侧的分隔线由 .agents-split 画，这里只留内边距 */
+.agents-col-profiles {
+	padding: 10px 8px 8px;
+	background: var(--bg-soft);
+}
+
+/* 右列：详情编辑区留足内边距 */
 .agents-col-runs {
-	padding-left: 6px;
+	padding: 14px 16px;
 }
 
 .agents-col-head {
@@ -529,9 +540,8 @@
 	}
 
 	.agents-col-runs {
-		padding-left: 0;
+		padding: 12px;
 		border-top: 1px solid var(--border);
-		padding-top: 10px;
 		overflow: visible;
 	}
 }
@@ -611,10 +621,10 @@
 	/* 卡片本身不能滚动/裁剪：朝上的小尾巴在 top:-5px，`overflow: auto` 会把它切掉。
 	   滚动交给内层 .agents-pop-scroll —— 顺带头部标题与底部按钮固定住，只滚中间那串 Agent。 */
 	overflow: visible;
-	background: var(--bg-panel, var(--bg-elev));
+	background: var(--popover-bg, var(--bg-elev));
 	border: 1px solid var(--border);
-	border-radius: 10px;
-	box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
+	border-radius: 12px;
+	box-shadow: var(--popover-shadow);
 }
 
 /* 朝上的小尾巴：与模型菜单 / 会话信息浮层同一套做法（旋转 45° 的方块 + 两条描边），
@@ -808,19 +818,17 @@
 .agents-strip {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
-	padding: 6px 8px;
+	gap: 7px;
+	padding: 8px 10px;
 	border: 1px solid var(--border);
-	border-radius: 10px;
-	background: var(--bg-soft);
-	/* 位置变了：以前挂在输入区上方（对话之外），左右要留 14px 给滚动条；
-	   现在嵌在消息流里（过程之后、正文之前），外层消息体已经有内边距 ——
-	   这里只补上下间距，左右归零，否则会和正文错开一大块。 */
+	border-radius: 11px;
+	background: color-mix(in srgb, var(--bg-elev) 75%, var(--bg));
 	margin: 8px 0 10px;
 }
 
 .agents-strip-live {
-	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+	border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+	box-shadow: 0 2px 8px -3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 /* 没宿主的「正在跑」卡片条：顶在对话最上面（刚刷新进来时宿主消息可能还没进本页）。
@@ -852,7 +860,7 @@
 }
 
 .agents-strip-toggle:hover {
-	background: var(--bg-hover);
+	background: var(--bg-elev-2);
 }
 
 .agents-strip-count {
@@ -894,8 +902,10 @@
 }
 
 .agents-strip-card {
-	flex: 0 0 288px;
-	max-width: 320px;
+	flex: 0 0 292px;
+	max-width: 326px;
+	border-radius: 9px;
+	box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
 }
 
 /* 卡片里的结果面板比面板里矮一点：这里下面是输入框，不能被撑走 */

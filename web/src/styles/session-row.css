@@ -4,16 +4,12 @@
 	display: flex;
 	align-items: center;
 	min-width: 0;
-	/* 「这一行被填起来时的颜色」——**悬停底和行尾底板共用这一个变量**：
-	 * 以前底板写死 `--bg-elev-2`，于是点中一行（蓝底蓝条）后鼠标留在行上时，
-	 * 右边 64px 被盖成灰的，整行看上去就是「没选中 / 还是 hover」。
-	 * 变量挂在外层，`.pi-row-wrap-active` 改一处，行内两层颜色就一起变。 */
-	--pi-row-fill: var(--bg-elev-2);
+	--pi-row-fill: color-mix(in srgb, var(--bg-elev-2) 72%, var(--bg));
 }
 
-/* 当前会话（点中的那一行）：填充色换成清晰的淡蓝（与 `.pi-row-active` 共用，只有当前会话高亮） */
+/* 当前会话（点中的那一行）：柔和清透的主色淡底 */
 .pi-row-wrap-active {
-	--pi-row-fill: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+	--pi-row-fill: color-mix(in srgb, var(--accent) 10.5%, var(--bg));
 }
 
 /* 拖到某条会话上（项目内互换位置的投放目标）：一条细实线标出「插到这里」 */
@@ -185,25 +181,23 @@
 .pi-row.pi-row-active:hover,
 .pi-row-wrap:focus-within > .pi-row.pi-row-active {
 	background: var(--pi-row-fill);
-	border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+	border-color: color-mix(in srgb, var(--accent) 22%, transparent);
 	color: var(--text);
 }
 
 .pi-row.pi-row-active .pi-row-title {
-	font-weight: 600;
+	color: var(--text);
+	font-weight: 560;
 }
 
-/* 左侧那道竖条：用伪元素而不是 `border-left` —— 边框会被行自己的圆角拉成直角，
- * 而截图里那一条是**圆角盒子里面**独立的一小截。`left: 1px` 让开那 1px 描边，
- * 上下各让 2px，看着是嵌在里面而不是顶穿上下边。 */
 .pi-row-active::before {
 	content: "";
 	position: absolute;
-	left: 1px;
-	top: 2px;
-	bottom: 2px;
+	left: 2px;
+	top: 5px;
+	bottom: 5px;
 	width: 3px;
-	border-radius: 2px;
+	border-radius: 999px;
 	background: var(--accent);
 	pointer-events: none;
 }
@@ -242,15 +236,15 @@
 
 /* 会话右键菜单：只管外观；定位走 .proj-menu-floating（portal 到 body + fixed） */
 .pi-menu {
-	width: 210px;
+	width: 214px;
 	display: flex;
 	flex-direction: column;
-	gap: 1px;
-	padding: 4px;
-	border: 1px solid var(--border-strong, var(--border));
-	border-radius: 8px;
-	background: var(--bg-elev-2);
-	box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+	gap: 2px;
+	padding: 5px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--popover-bg, var(--bg-elev));
+	box-shadow: var(--popover-shadow);
 }
 
 /* ---- 已归档会话（折叠区，可恢复）---- */

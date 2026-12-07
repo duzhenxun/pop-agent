@@ -20,15 +20,25 @@ import { useT } from "../use-language.ts";
  * 「临时会话」（在右侧另开一条、不落盘）**不在这颗里**：它是另一个动作
  * （不换主对话），所以在**顶栏**右边那排入口里单独一颗，钉在「技能」左边，见 `TempChatButton.tsx`。
  */
-export function NewChatButton({ variant = "appbar" }: { variant?: "appbar" | "sidebar" | "icon" }) {
+export function NewChatButton({
+	variant = "appbar",
+	onAfterClick,
+}: {
+	variant?: "appbar" | "sidebar" | "icon";
+	onAfterClick?: () => void;
+}) {
 	const t = useT();
+	const handleClick = () => {
+		startNewSession();
+		onAfterClick?.();
+	};
 	if (variant === "icon") {
 		// 侧栏收起时顶栏那颗：只要一个小方块图标（用户 2026-11-23「只加一个新会话的小图就可以了」）
 		return (
 			<button
 				type="button"
 				className="newchat-icon-btn"
-				onClick={() => startNewSession()}
+				onClick={handleClick}
 				title={t("新建会话", "New session")}
 				aria-label={t("新建会话", "New session")}
 			>
@@ -40,7 +50,7 @@ export function NewChatButton({ variant = "appbar" }: { variant?: "appbar" | "si
 		<button
 			type="button"
 			className={`newchat-pill newchat-pill-${variant}`}
-			onClick={() => startNewSession()}
+			onClick={handleClick}
 			title={t("新建会话", "New session")}
 		>
 			<span className="newchat-pill-icon" aria-hidden="true">

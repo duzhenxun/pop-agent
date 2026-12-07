@@ -243,59 +243,62 @@ export function PluginsPanel() {
 	};
 
 	return (
-		<div className="plugins">
-			<div className="plugins-bar">
-				<span className="side-panel-count">
-					{packages.length} {t("个插件包", "plugin packages")} · {extensions.length}{" "}
-					{t("个本机扩展", "local extensions")}
-					{view.totals ? ` · ${t("已加载", "loaded")}: ${describeCounts(view.totals)}` : ""}
-				</span>
-				<span className="topbar-spacer" />
-				<button type="button" className="btn btn-tiny" disabled={busy !== null} onClick={() => void load()}>
-					{t("刷新", "Refresh")}
-				</button>
-			</div>
+		<div className="settings-stack plugins">
+			<section className="settings-panel">
+				<div className="settings-head plugins-bar">
+					<span>{t("安装插件", "Install plugin")}</span>
+					<span className="settings-sub">
+						{packages.length} {t("个插件包", "plugin packages")} · {extensions.length}{" "}
+						{t("个本机扩展", "local extensions")}
+						{view.totals ? ` · ${t("已加载", "loaded")}: ${describeCounts(view.totals)}` : ""}
+					</span>
+					<span className="topbar-spacer" />
+					<button type="button" className="btn btn-tiny" disabled={busy !== null} onClick={() => void load()}>
+						{t("刷新", "Refresh")}
+					</button>
+				</div>
 
-			<div className="plugins-install">
-				<input
-					className="plugins-install-input mono"
-					value={source}
-					placeholder={t(
-						"npm:@scope/pi-plugin 或 git:https://github.com/user/repo 或 /本地目录",
-						"npm:@scope/pi-plugin or git:https://github.com/user/repo or /local/folder",
-					)}
-					onChange={(event) => setSource(event.target.value)}
-					onKeyDown={(event) => {
-						if (event.key === "Enter" && source.trim() !== "") void run("install");
-					}}
-				/>
-				<select
-					className="plugins-install-scope"
-					value={installScope}
-					onChange={(event) => setInstallScope(event.target.value === "project" ? "project" : "global")}
-					title={t("装到哪一份配置", "Which config it installs into")}
-				>
-					<option value="global">{t("全局", "Global")}</option>
-					<option value="project" disabled={view.projectLoaded === false}>
-						{t("项目", "Project")}
-					</option>
-				</select>
-				<button
-					type="button"
-					className="btn btn-tiny"
-					disabled={busy !== null || source.trim() === ""}
-					onClick={() => void run("install")}
-				>
-					{busy === "install:new" ? t("安装中…", "Installing…") : t("安装", "Install")}
-				</button>
-			</div>
+				<div className="plugins-install">
+					<input
+						className="settings-input plugins-install-input mono"
+						value={source}
+						placeholder={t(
+							"npm:@scope/pi-plugin 或 git:https://github.com/user/repo 或 /本地目录",
+							"npm:@scope/pi-plugin or git:https://github.com/user/repo or /local/folder",
+						)}
+						onChange={(event) => setSource(event.target.value)}
+						onKeyDown={(event) => {
+							if (event.key === "Enter" && source.trim() !== "") void run("install");
+						}}
+					/>
+					<select
+						className="settings-input plugins-install-scope"
+						value={installScope}
+						onChange={(event) => setInstallScope(event.target.value === "project" ? "project" : "global")}
+						title={t("装到哪一份配置", "Which config it installs into")}
+					>
+						<option value="global">{t("全局", "Global")}</option>
+						<option value="project" disabled={view.projectLoaded === false}>
+							{t("项目", "Project")}
+						</option>
+					</select>
+					<button
+						type="button"
+						className="btn btn-tiny btn-primary"
+						disabled={busy !== null || source.trim() === ""}
+						onClick={() => void run("install")}
+					>
+						{busy === "install:new" ? t("安装中…", "Installing…") : t("安装", "Install")}
+					</button>
+				</div>
 
-			{error ? <div className="side-panel-hint side-error">{error}</div> : null}
-			{notice ? <div className="side-panel-hint">{notice}</div> : null}
+				{error ? <div className="side-panel-hint side-error">{error}</div> : null}
+				{notice ? <div className="side-panel-hint">{notice}</div> : null}
+			</section>
 
-			<div className="plugins-body">
-				{groups.length === 0 && extensions.length === 0 ? (
-					<div className="side-panel-hint">
+			{groups.length === 0 && extensions.length === 0 ? (
+				<section className="settings-panel">
+					<div className="settings-hint">
 						{t(
 							"还没有插件。上面粘贴 npm / git / 本地目录装一个；也可以直接跑",
 							"No plugins yet. Paste an npm / git / local folder above to install one — or just run",
@@ -303,71 +306,75 @@ export function PluginsPanel() {
 						<code>{t("pi install npm:包名")}</code>
 						{t("。", ".")}
 					</div>
-				) : null}
-				{groups.map((group) => (
-					<div className="plugins-group" key={group.scope}>
-						<div className="plugins-group-head">
-							<span>{group.label}</span>
-							<span className="side-panel-count">
-								{group.items.length} {t("个包", "packages")} ·{" "}
-								{group.scope === "global"
-									? "~/.pi/agent/settings.json"
-									: t("<项目>/.pi/settings.json", "<project>/.pi/settings.json")}
-							</span>
-						</div>
-						<div className="plugin-list">{group.items.map(packageRow)}</div>
-					</div>
-				))}
+				</section>
+			) : null}
 
-				<div className="plugins-group">
-					<div className="plugins-group-head">
-						<span>{t("本机扩展", "Local extensions")}</span>
-						<span className="side-panel-count">
-							{t("不属于任何包的单文件扩展", "Single-file extensions that belong to no package")}
+			{groups.map((group) => (
+				<section className="settings-panel plugins-group" key={group.scope}>
+					<div className="settings-head plugins-group-head">
+						<span>{group.label}</span>
+						<span className="settings-sub">
+							{group.items.length} {t("个包", "packages")} ·{" "}
+							{group.scope === "global"
+								? "~/.pi/agent/settings.json"
+								: t("<项目>/.pi/settings.json", "<project>/.pi/settings.json")}
 						</span>
 					</div>
-					{extensions.length === 0 ? (
-						<div className="side-panel-hint">
-							{t("没有本机扩展。写一个 .ts 扔进", "No local extensions. Drop a .ts file into")}{" "}
-							<code>~/.pi/agent/extensions/</code> {t("就会出现在这里。", "and it will show up here.")}
-						</div>
-					) : (
-						<div className="plugin-list">
-							{extensions.map((item) => (
-								<div className={`plugin-row${item.enabled ? "" : " plugin-row-off"}`} key={item.path}>
-									<div className="plugin-main">
-										<span className="plugin-name">
-											{item.name}
-											<span className="plugin-badge">
-												{item.scope === "project" ? t("项目", "Project") : t("全局", "Global")}
-											</span>
-										</span>
-										<span className="plugin-source mono" title={item.path}>
-											{item.path}
-										</span>
-									</div>
-									<span className="plugin-meta">{item.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}</span>
-								</div>
-							))}
-						</div>
-					)}
-				</div>
+					<div className="plugin-list">{group.items.map(packageRow)}</div>
+				</section>
+			))}
 
-				{diagnostics.length > 0 ? (
-					<div className="plugins-diagnostics">
-						{diagnostics.map((item, index) => (
-							<div
-								className={`side-panel-hint${item.type === "error" ? " side-error" : ""}`}
-								key={`${item.source ?? ""}-${index}`}
-							>
-								{item.source ? <code>{item.source}</code> : null} {item.message}
+			<section className="settings-panel plugins-group">
+				<div className="settings-head plugins-group-head">
+					<span>{t("本机扩展", "Local extensions")}</span>
+					<span className="settings-sub">
+						{t("不属于任何包的单文件扩展", "Single-file extensions that belong to no package")}
+					</span>
+				</div>
+				{extensions.length === 0 ? (
+					<div className="settings-hint">
+						{t("没有本机扩展。写一个 .ts 扔进", "No local extensions. Drop a .ts file into")}{" "}
+						<code>~/.pi/agent/extensions/</code> {t("就会出现在这里。", "and it will show up here.")}
+					</div>
+				) : (
+					<div className="plugin-list">
+						{extensions.map((item) => (
+							<div className={`plugin-row${item.enabled ? "" : " plugin-row-off"}`} key={item.path}>
+								<div className="plugin-main">
+									<span className="plugin-name">
+										{item.name}
+										<span className="plugin-badge">
+											{item.scope === "project" ? t("项目", "Project") : t("全局", "Global")}
+										</span>
+									</span>
+									<span className="plugin-source mono" title={item.path}>
+										{item.path}
+									</span>
+								</div>
+								<span className="plugin-meta">{item.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}</span>
 							</div>
 						))}
 					</div>
-				) : null}
-			</div>
+				)}
+			</section>
 
-			<div className="side-panel-hint">
+			{diagnostics.length > 0 ? (
+				<section className="settings-panel plugins-diagnostics">
+					<div className="settings-head">
+						<span>{t("诊断信息", "Diagnostics")}</span>
+					</div>
+					{diagnostics.map((item, index) => (
+						<div
+							className={`side-panel-hint${item.type === "error" ? " side-error" : ""}`}
+							key={`${item.source ?? ""}-${index}`}
+						>
+							{item.source ? <code>{item.source}</code> : null} {item.message}
+						</div>
+					))}
+				</section>
+			) : null}
+
+			<div className="settings-hint">
 				{t(
 					"资源构成与状态来自 pi 自己解析的结果，所以这里显示的就是会话真正加载的东西。启停只改「加载不加载」，不删文件；装 / 卸 / 更新会动 pi 的安装目录。以上都",
 					"Resources and their status come from pi's own resolution, so this is exactly what the session loads. Enabling or disabling only toggles loading (no files are deleted); install / remove / update touch pi's install directory. All of it is",

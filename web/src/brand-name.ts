@@ -72,17 +72,27 @@ export function setBrandMode(mode: BrandMode): void {
 /**
  * 「没自定义名字时」的默认名：跟随当前引擎（App 在引擎变化时调 `setDefaultBrandName`）。
  *
- * 为什么不直接写 `BRAND_NAME`：引擎（pi / codex / opencode / dsh / claude）是可切的，
+ * 为什么不直接写 `BRAND_NAME`：引擎（pi / codex / opencode / dsh / claude / agy）是可切的，
  * 用户要知道「现在跟我说话的是谁」—— 用 pi 时顶栏就是 PiAgent。
  * 存起来的自定义名字仍然优先，引擎变化抢不走它。
  */
 let defaultBrandName: string = BRAND_NAME;
+/** 引擎模式下顶栏与标签页跟随使用的默认 logo（App 在引擎变化时调 `setDefaultBrandLogo`） */
+let defaultBrandLogo = "";
 
 /** 引擎变了（或首次拿到快照）：换默认名；与当前值相同时什么都不做（不白叫醒订阅者） */
 export function setDefaultBrandName(name: string | null | undefined): void {
 	const next = sanitizeBrandName(name) || BRAND_NAME;
 	if (next === defaultBrandName) return;
 	defaultBrandName = next;
+	notifyBrandName();
+}
+
+/** 引擎变了（或首次拿到快照）：换默认 logo（空串 = 回落产品默认 favicon） */
+export function setDefaultBrandLogo(src: string | null | undefined): void {
+	const next = (src ?? "").trim();
+	if (next === defaultBrandLogo) return;
+	defaultBrandLogo = next;
 	notifyBrandName();
 }
 
@@ -162,9 +172,15 @@ function notifyBrandName(): void {
 	window.dispatchEvent(new CustomEvent<{ key: string }>(BRAND_NAME_EVENT, { detail: { key: BRAND_NAME_KEY } }));
 }
 
-/** 自定义 logo（没换过 = 空串，调用方回落到产品自带的那个） */
-export function currentBrandLogo(): string {
+/** 用户自己上传存下来的自定义 logo（没换过 = 空串；切到引擎模式时不清空，切回产品名即恢复） */
+export function storedBrandLogo(): string {
 	return readStored(BRAND_LOGO_KEY) ?? "";
+}
+
+/** 界面上该显示的 logo：引擎模式优先用当前引擎图标，产品模式用自定义或回落默认产品 logo */
+export function currentBrandLogo(): string {
+	if (currentBrandMode() === "engine" && defaultBrandLogo) return defaultBrandLogo;
+	return storedBrandLogo();
 }
 
 /** 换 logo（传空串 = 恢复产品自带那个）；存进去的必须是已经缩好的 data URL（见 brand-logo.ts） */

@@ -109,11 +109,9 @@ export function createTurnSender(deps: TurnSenderDeps) {
 		 */
 		const own = clientId ? deps.clientView.activeFor(clientId, state.activeId) : state.activeId;
 		const existing = targetConversationId ?? own ?? null;
-		// 附件提示挂在「这条消息要去的会话」上（新建会话时还不知道 id，就不归到任何会话）
+		// 仅保留附件失效告警；图片附加不再弹常规 info 提示横幅
 		for (const name of resolved.missing)
 			deps.notice(`附件已失效（可能过期被清理）：${name}`, "warn", undefined, existing ?? undefined);
-		if (resolved.images.length > 0)
-			deps.notice(`已附加 ${resolved.images.length} 张图片（视觉注入）`, "info", undefined, existing ?? undefined);
 		if (existing !== null && deps.turns.has(existing)) {
 			const handled = await deps.busy(mode, text, resolved.promptText, resolved.images, existing, attachments);
 			if (handled) return handled;

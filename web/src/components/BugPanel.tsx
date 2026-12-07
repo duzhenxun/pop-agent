@@ -75,59 +75,66 @@ export function BugPanel() {
 	};
 
 	return (
-		<div className="bug-panel">
-			<h2>{t("提 Bug", "Report a bug")}</h2>
-			<p className="settings-hint">
-				{t(
-					"会打开 GitHub 的新建 issue 页面，标题和正文已经填好（版本 / 引擎 / 模型等现场信息自动带上）。issue 是公开的，不想公开的内容可以在提交前删掉。",
-					"Opens the GitHub new-issue form with the title and body prefilled (version, engine, model and other context are attached automatically). Issues are public — delete anything you would rather not share before submitting.",
-				)}
-			</p>
-
-			<label className="bug-field">
-				<span className="settings-field">{t("一句话：什么坏了", "In one line: what broke")}</span>
-				<input
-					className="bug-input"
-					value={summary}
-					onChange={(event) => setSummary(event.target.value)}
-					placeholder={t("比如：点发送后消息被顶栏挡住了", "e.g. my sent message is hidden behind the top bar")}
-				/>
-			</label>
-
-			<label className="bug-field">
-				<span className="settings-field">{t("多写两句（可空）", "More detail (optional)")}</span>
-				<textarea
-					className="bug-textarea"
-					value={detail}
-					onChange={(event) => setDetail(event.target.value)}
-					rows={5}
-					placeholder={t(
-						"期望看到什么、实际看到什么、怎么复现（先点了哪里、再点了哪里）",
-						"What you expected, what actually happened, and the steps to reproduce",
+		<div className="settings-stack bug-panel">
+			<section className="settings-panel">
+				<div className="settings-head">
+					<span>{t("反馈问题", "Report an issue")}</span>
+					<span className="settings-sub">{t("自动附带版本、引擎与模型现场信息", "Auto-attaches version, engine & model context")}</span>
+				</div>
+				<p className="settings-hint">
+					{t(
+						"会打开 GitHub 的新建 issue 页面，标题和正文已经填好（版本 / 引擎 / 模型等现场信息自动带上）。issue 是公开的，不想公开的内容可以在提交前删掉。",
+						"Opens the GitHub new-issue form with the title and body prefilled (version, engine, model and other context are attached automatically). Issues are public — delete anything you would rather not share before submitting.",
 					)}
-				/>
-			</label>
+				</p>
 
-			<div className="bug-actions">
-				<button type="button" className="btn btn-tiny" onClick={submit} disabled={!ready}>
-					{t("在 GitHub 新建 issue", "Open a GitHub issue")}
-				</button>
-				<button type="button" className="btn btn-tiny" onClick={() => void copy()}>
-					{t("复制报告", "Copy report")}
-				</button>
-				<span className="settings-hint">
-					{t("仓库：", "Repo: ")}
-					<a href={REPO_URL} target="_blank" rel="noopener noreferrer">
-						{REPO_URL.replace(/^https:\/\//, "")}
-					</a>
-				</span>
-			</div>
+				<label className="bug-field">
+					<span className="settings-field">{t("一句话：什么坏了", "In one line: what broke")}</span>
+					<input
+						className="settings-input bug-input"
+						value={summary}
+						onChange={(event) => setSummary(event.target.value)}
+						placeholder={t("比如：点发送后消息被顶栏挡住了", "e.g. my sent message is hidden behind the top bar")}
+					/>
+				</label>
+
+				<label className="bug-field">
+					<span className="settings-field">{t("多写两句（可空）", "More detail (optional)")}</span>
+					<textarea
+						className="settings-input bug-textarea"
+						value={detail}
+						onChange={(event) => setDetail(event.target.value)}
+						rows={5}
+						placeholder={t(
+							"期望看到什么、实际看到什么、怎么复现（先点了哪里、再点了哪里）",
+							"What you expected, what actually happened, and the steps to reproduce",
+						)}
+					/>
+				</label>
+
+				<div className="bug-actions">
+					<button type="button" className="btn btn-tiny btn-primary" onClick={submit} disabled={!ready}>
+						{t("在 GitHub 新建 issue", "Open a GitHub issue")}
+					</button>
+					<button type="button" className="btn btn-tiny" onClick={() => void copy()}>
+						{t("复制报告", "Copy report")}
+					</button>
+					<span className="settings-hint">
+						{t("仓库：", "Repo: ")}
+						<a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+							{REPO_URL.replace(/^https:\/\//, "")}
+						</a>
+					</span>
+				</div>
+			</section>
 
 			{/* 现场预览：让用户先看清「到底会带出去什么」，比任何说明都可信 */}
-			<details className="bug-preview">
-				<summary>{t("提交时会带上这些信息", "What gets attached")}</summary>
-				<pre>{bugReportText({ ...report, summary: summary || "（未填写标题）", detail })}</pre>
-			</details>
+			<section className="settings-panel">
+				<details className="bug-preview">
+					<summary>{t("提交时会带上这些信息", "What gets attached")}</summary>
+					<pre>{bugReportText({ ...report, summary: summary || "（未填写标题）", detail })}</pre>
+				</details>
+			</section>
 		</div>
 	);
 }

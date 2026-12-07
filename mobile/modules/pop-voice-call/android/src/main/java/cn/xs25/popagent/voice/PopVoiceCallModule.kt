@@ -1,9 +1,14 @@
 package cn.xs25.popagent.voice
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.MediaPlayer
+import androidx.core.content.ContextCompat
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,10 +37,67 @@ class PopVoiceCallModule : Module() {
   private var sessionTitle: String = "PopAgent 语音通话"
   private var sessionArtist: String = "PopAgent"
   private var sessionArtworkUri: String? = null
+  private var sessionBaseUrl: String = ""
+  private var sessionToken: String = ""
+  // 用户请求的 ASR 策略："auto"（优先系统，失败自动降级电脑端） | "server"（强制电脑端） | "system"（强制系统）
+  @Volatile private var requestedAsrMode: String = "auto"
+  // 当前实际生效的 ASR 引擎："system" | "server"
+  @Volatile private var activeAsrEngine: String = "system"
+  @Volatile private var sessionRunning: Boolean = false
+  @Volatile private var isListeningActive: Boolean = false
   private var activeSpeakPromise: Promise? = null
   private var activeBlockingLatch: CountDownLatch? = null
   private val activeBlockingCancelled = AtomicBoolean(false)
   private var utteranceStartMs: Long = 0
+
+  private val serverAsr: AndroidServerAsrRecorder = AndroidServerAsrRecorder(object : ServerAsrCallbacks {
+    override fun onLevel(db: Double, speaking: Boolean) {
+      sendEvent("onLevel", mapOf("db" to db, "speaking" to speaking))
+    }
+
+    override fun onSpeechStarted() {
+      sendEvent("onPartialTranscript", mapOf("text" to "正在收音…"))
+    }
+
+    override fun onTranscribing() {
+      sendEvent("onPhaseChange", mapOf("phase" to "transcribing"))
+      sendEvent("onPartialTranscript", mapOf("text" to "电脑端识别中…"))
+    }
+
+    override fun onResult(text: String, durationMs: Long) {
+      isListeningActive = false
+      val handledByNative = nativeLoop.isActive
+      if (handledByNative) {
+        nativeLoop.handleUtteranceFinal(text)
+      }
+      sendEvent(
+        "onUtteranceFinal",
+        mapOf("text" to text, "durationMs" to durationMs.toDouble(), "handledByNative" to handledByNative)
+      )
+    }
+
+    override fun onEmpty() {
+      if (!sessionRunning || !isListeningActive) return
+      sendEvent("onPartialTranscript", mapOf("text" to ""))
+      sendEvent("onPhaseChange", mapOf("phase" to "listening"))
+      scheduleServerAsrRestart()
+    }
+
+    override fun onError(code: String, message: String) {
+      if (!sessionRunning) return
+      isListeningActive = false
+      sendEvent("onPhaseChange", mapOf("phase" to "idle"))
+      sendEvent("onSessionError", mapOf("code" to code, "message" to message))
+    }
+  })
+
+  private fun scheduleServerAsrRestart() {
+    mainHandler.postDelayed({
+      if (sessionRunning && isListeningActive && activeAsrEngine == "server") {
+        serverAsr.start(sessionBaseUrl, sessionToken)
+      }
+    }, 150)
+  }
 
   private val nativeLoop = PopVoiceCallNativeLoop(object : AndroidNativeLoopCallbacks {
     override fun onPhaseChange(phase: String) {
@@ -126,12 +188,21 @@ class PopVoiceCallModule : Module() {
       "onPhaseChange",
       "onSubtitle",
       "onNativeApproval",
-      "onSessionError"
+      "onSessionError",
+      "onAsrModeChange"
     )
 
     AsyncFunction("startSession") { config: Map<String, Any?>?, promise: Promise ->
       val context = appContext.reactContext ?: run {
         promise.reject("NO_CONTEXT", "React context unavailable", null)
+        return@AsyncFunction
+      }
+      val hasMic = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!hasMic) {
+        promise.reject("PERMISSION_DENIED", "未授予麦克风权限，请在系统设置中开启后重试", null)
         return@AsyncFunction
       }
       localeTag = (config?.get("locale") as? String)?.takeIf { it.isNotBlank() } ?: "zh-CN"
@@ -140,10 +211,13 @@ class PopVoiceCallModule : Module() {
       sessionArtist = (config?.get("artist") as? String)?.takeIf { it.isNotBlank() } ?: "PopAgent"
       sessionArtworkUri = (config?.get("artworkUri") as? String)?.takeIf { it.isNotBlank() }
 
+      val dictationOnly = (config?.get("dictationOnly") as? Boolean) ?: false
       val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-      audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-      @Suppress("DEPRECATION")
-      audioManager.isSpeakerphoneOn = true
+      if (!dictationOnly) {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = (config?.get("speakerEnabled") as? Boolean) ?: true
+      }
 
       // 注册锁屏通知栏按钮回调（「打断说话」/「挂断」）
       PopVoiceCallService.onNotificationAction = { action ->
@@ -164,8 +238,30 @@ class PopVoiceCallModule : Module() {
 
       val baseUrl = (config?.get("baseUrl") as? String)?.trim().orEmpty()
       val token = (config?.get("token") as? String)?.trim().orEmpty()
+      sessionBaseUrl = baseUrl.trimEnd('/')
+      sessionToken = token
+      sessionRunning = true
+      isListeningActive = false
+
+      val speechThresh = (config?.get("speechThresholdDb") as? Number)?.toDouble() ?: -24.0
+      val silenceMs = (config?.get("silenceMs") as? Number)?.toLong() ?: 1600L
+      serverAsr.updateVad(speechThresh, silenceMs)
+
+      val reqMode = normalizeAsrMode(config?.get("asrMode") as? String)
+      requestedAsrMode = reqMode
+      val systemAvailable = SpeechRecognizer.isRecognitionAvailable(context)
+      val canUseServer = sessionBaseUrl.isNotEmpty() && sessionToken.isNotEmpty()
+      val (resolvedActive, fellBack, fallbackDetail) = when {
+        reqMode == "server" && canUseServer -> Triple("server", false, "")
+        reqMode == "system" -> Triple("system", false, "")
+        !systemAvailable && canUseServer -> Triple("server", true, "当前手机无可用系统语音服务，已自动切换电脑端识别")
+        else -> Triple("system", false, "")
+      }
+      activeAsrEngine = resolvedActive
+      emitAsrModeChange(fallback = fellBack, detail = fallbackDetail)
+
       var nativeLoopActive = false
-      if (baseUrl.isNotEmpty() && token.isNotEmpty()) {
+      if (!dictationOnly && baseUrl.isNotEmpty() && token.isNotEmpty()) {
         val clientId = (config?.get("clientId") as? String)?.takeIf { it.isNotBlank() }
           ?: "android-voice-${UUID.randomUUID().toString().take(8)}"
         nativeLoop.start(
@@ -173,6 +269,7 @@ class PopVoiceCallModule : Module() {
             baseUrl = baseUrl.trimEnd('/'),
             token = token,
             clientId = clientId,
+            engine = config?.get("engine") as? String,
             conversationId = config?.get("conversationId") as? String,
             autoLoop = (config?.get("autoLoop") as? Boolean) ?: true,
             ttsProvider = config?.get("ttsProvider") as? String,
@@ -186,21 +283,25 @@ class PopVoiceCallModule : Module() {
       promise.resolve(
         mapOf(
           "ok" to true,
-          "onDeviceSupported" to SpeechRecognizer.isRecognitionAvailable(context),
-          "nativeLoopActive" to nativeLoopActive
+          "onDeviceSupported" to systemAvailable,
+          "nativeLoopActive" to nativeLoopActive,
+          "activeAsr" to activeAsrEngine
         )
       )
     }
 
     AsyncFunction("stopSession") {
-      val context = appContext.reactContext ?: return@AsyncFunction
-      stopSessionInternal(context)
+      appContext.reactContext?.let { stopSessionInternal(it) }
     }
 
     Function("updateNativeLoop") { patch: Map<String, Any?>? ->
       nativeLoop.updateConfig(
+        engine = patch?.get("engine") as? String,
         conversationId = patch?.get("conversationId") as? String,
-        autoLoop = patch?.get("autoLoop") as? Boolean
+        autoLoop = patch?.get("autoLoop") as? Boolean,
+        ttsProvider = patch?.get("ttsProvider") as? String,
+        ttsVoice = patch?.get("ttsVoice") as? String,
+        ttsRate = (patch?.get("ttsRate") as? Number)?.toDouble()
       )
     }
 
@@ -210,8 +311,32 @@ class PopVoiceCallModule : Module() {
     }
 
     AsyncFunction("stopListening") {
-      mainHandler.post {
-        speechRecognizer?.stopListening()
+      if (activeAsrEngine == "server") {
+        serverAsr.flushNow()
+      } else {
+        mainHandler.post {
+          speechRecognizer?.stopListening()
+        }
+      }
+    }
+
+    Function("setAsrMode") { mode: String ->
+      val nextMode = normalizeAsrMode(mode)
+      requestedAsrMode = nextMode
+      val context = appContext.reactContext
+      val systemAvailable = context != null && SpeechRecognizer.isRecognitionAvailable(context)
+      val canUseServer = sessionBaseUrl.isNotEmpty() && sessionToken.isNotEmpty()
+      val (resolvedActive, fellBack, detail) = when {
+        nextMode == "server" && canUseServer -> Triple("server", false, "")
+        nextMode == "system" -> Triple("system", false, "")
+        !systemAvailable && canUseServer -> Triple("server", true, "当前手机无可用系统语音服务，已自动切换电脑端识别")
+        else -> Triple("system", false, "")
+      }
+      val engineChanged = resolvedActive != activeAsrEngine
+      activeAsrEngine = resolvedActive
+      emitAsrModeChange(fallback = fellBack, detail = detail)
+      if (engineChanged && sessionRunning && isListeningActive) {
+        startListeningInternal()
       }
     }
 
@@ -236,21 +361,37 @@ class PopVoiceCallModule : Module() {
     }
 
     Function("setSpeakerEnabled") { enabled: Boolean ->
-      val context = appContext.reactContext ?: return@Function
-      val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@Function
-      @Suppress("DEPRECATION")
-      audioManager.isSpeakerphoneOn = enabled
+      appContext.reactContext?.let { context ->
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        @Suppress("DEPRECATION")
+        if (audioManager != null) audioManager.isSpeakerphoneOn = enabled
+      }
+    }
+
+    Function("setSensitivity") { speechThresholdDb: Double, _: Double ->
+      serverAsr.updateVad(speechThresholdDb, 1600L)
+    }
+
+    Function("copyText") { text: String ->
+      appContext.reactContext?.let { context ->
+        mainHandler.post {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@post
+          cm.setPrimaryClip(ClipData.newPlainText("PopAgent", text))
+        }
+      }
     }
 
     Function("setArtwork") { uri: String? ->
       sessionArtworkUri = uri?.takeIf { it.isNotBlank() }
-      val context = appContext.reactContext ?: return@Function
-      PopVoiceCallService.start(context, sessionTitle, sessionArtist, sessionAppName, sessionArtworkUri)
+      appContext.reactContext?.let { context ->
+        PopVoiceCallService.start(context, sessionTitle, sessionArtist, sessionAppName, sessionArtworkUri)
+      }
     }
 
     Function("updateNowPlaying") { title: String, subtitle: String?, _isPlaying: Boolean? ->
-      val context = appContext.reactContext ?: return@Function
-      PopVoiceCallService.start(context, title, subtitle ?: sessionArtist, sessionAppName, sessionArtworkUri)
+      appContext.reactContext?.let { context ->
+        PopVoiceCallService.start(context, title, subtitle ?: sessionArtist, sessionAppName, sessionArtworkUri)
+      }
     }
 
     OnDestroy {
@@ -260,10 +401,31 @@ class PopVoiceCallModule : Module() {
     }
   }
 
+  private fun normalizeAsrMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    "server" -> "server"
+    "system" -> "system"
+    else -> "auto"
+  }
+
+  private fun emitAsrModeChange(fallback: Boolean, detail: String) {
+    sendEvent(
+      "onAsrModeChange",
+      mapOf(
+        "mode" to requestedAsrMode,
+        "active" to activeAsrEngine,
+        "fallback" to fallback,
+        "detail" to detail
+      )
+    )
+  }
+
   private fun stopSessionInternal(context: Context) {
+    sessionRunning = false
+    isListeningActive = false
     PopVoiceCallService.onNotificationAction = null
     nativeLoop.stop()
     stopSpeakingInternal(cancelled = true)
+    serverAsr.cancel()
     mainHandler.post {
       speechRecognizer?.cancel()
       speechRecognizer?.destroy()
@@ -277,8 +439,36 @@ class PopVoiceCallModule : Module() {
   private fun startListeningInternal() {
     val context = appContext.reactContext ?: return
     stopSpeakingInternal(cancelled = true)
+    serverAsr.cancel()
+    isListeningActive = true
+
+    if (activeAsrEngine == "server") {
+      mainHandler.post {
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+      }
+      sendEvent("onPhaseChange", mapOf("phase" to "listening"))
+      PopVoiceCallService.start(context, "正在聆听（电脑端识别）…", sessionArtist, sessionAppName, sessionArtworkUri)
+      serverAsr.start(sessionBaseUrl, sessionToken)
+      return
+    }
+
     mainHandler.post {
       speechRecognizer?.destroy()
+      speechRecognizer = null
+      if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (requestedAsrMode == "auto" && sessionBaseUrl.isNotEmpty() && sessionToken.isNotEmpty()) {
+          activeAsrEngine = "server"
+          emitAsrModeChange(fallback = true, detail = "系统语音服务不可用，已自动切换电脑端识别")
+          startListeningInternal()
+        } else {
+          isListeningActive = false
+          sendEvent("onSessionError", mapOf("code" to "speech.unavailable", "message" to "手机系统未提供语音识别服务，可点击下方切换「电脑端识别」"))
+        }
+        return@post
+      }
+
       val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
       speechRecognizer = recognizer
       utteranceStartMs = System.currentTimeMillis()
@@ -291,11 +481,40 @@ class PopVoiceCallModule : Module() {
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onError(error: Int) {
-          sendEvent("onSessionError", mapOf("code" to "speech.$error", "message" to "语音识别中断（$error）"))
+          if (!sessionRunning || activeAsrEngine != "system") return
+          // ERROR_SPEECH_TIMEOUT(6) / ERROR_NO_MATCH(7)：未听清或静音超时，静默续听不打断通话
+          if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
+            if (isListeningActive) {
+              mainHandler.postDelayed({
+                if (sessionRunning && isListeningActive && activeAsrEngine == "system") {
+                  startListeningInternal()
+                }
+              }, 180)
+            }
+            return
+          }
+          // 自动模式下遇到网络/服务端/客户端/语言不可用等硬错误，无缝降级到电脑端 ASR
+          val canFallback = requestedAsrMode == "auto" && sessionBaseUrl.isNotEmpty() && sessionToken.isNotEmpty()
+          if (canFallback) {
+            activeAsrEngine = "server"
+            emitAsrModeChange(
+              fallback = true,
+              detail = "系统语音识别异常（$error），已自动切换电脑端识别"
+            )
+            startListeningInternal()
+            return
+          }
+          isListeningActive = false
+          sendEvent(
+            "onSessionError",
+            mapOf("code" to "speech.$error", "message" to "系统语音识别中断（$error），可切换下方「电脑端识别」")
+          )
         }
         override fun onResults(results: Bundle?) {
+          if (!sessionRunning || activeAsrEngine != "system") return
           val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim() ?: ""
           if (text.isNotEmpty()) {
+            isListeningActive = false
             val dur = (System.currentTimeMillis() - utteranceStartMs).coerceAtLeast(0)
             val handledByNative = nativeLoop.isActive
             if (handledByNative) {
@@ -305,9 +524,16 @@ class PopVoiceCallModule : Module() {
               "onUtteranceFinal",
               mapOf("text" to text, "durationMs" to dur.toDouble(), "handledByNative" to handledByNative)
             )
+          } else if (isListeningActive) {
+            mainHandler.postDelayed({
+              if (sessionRunning && isListeningActive && activeAsrEngine == "system") {
+                startListeningInternal()
+              }
+            }, 180)
           }
         }
         override fun onPartialResults(partialResults: Bundle?) {
+          if (!sessionRunning || activeAsrEngine != "system") return
           val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim() ?: ""
           if (text.isNotEmpty()) {
             sendEvent("onPartialTranscript", mapOf("text" to text))
@@ -320,8 +546,19 @@ class PopVoiceCallModule : Module() {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       }
-      recognizer.startListening(intent)
-      PopVoiceCallService.start(context, "正在聆听…", sessionArtist)
+      try {
+        recognizer.startListening(intent)
+        PopVoiceCallService.start(context, "正在聆听…", sessionArtist, sessionAppName, sessionArtworkUri)
+      } catch (e: Exception) {
+        if (requestedAsrMode == "auto" && sessionBaseUrl.isNotEmpty() && sessionToken.isNotEmpty()) {
+          activeAsrEngine = "server"
+          emitAsrModeChange(fallback = true, detail = "系统语音识别启动失败，已自动切换电脑端识别")
+          startListeningInternal()
+        } else {
+          isListeningActive = false
+          sendEvent("onSessionError", mapOf("code" to "speech.start", "message" to "系统语音启动失败：${e.message ?: "未知错误"}"))
+        }
+      }
     }
   }
 
@@ -332,6 +569,8 @@ class PopVoiceCallModule : Module() {
     promise: Promise?,
     onDone: ((Boolean) -> Unit)?
   ) {
+    isListeningActive = false
+    serverAsr.cancel()
     stopSpeakingInternal(cancelled = true)
     try {
       val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -372,6 +611,8 @@ class PopVoiceCallModule : Module() {
     promise: Promise?,
     onDone: ((Boolean) -> Unit)?
   ) {
+    isListeningActive = false
+    serverAsr.cancel()
     stopSpeakingInternal(cancelled = true)
     val utteranceId = "pop-tts-${System.currentTimeMillis()}"
     activeSpeakPromise = promise

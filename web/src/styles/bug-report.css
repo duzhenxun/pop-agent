@@ -1,22 +1,7 @@
-/* 「提 Bug」面板（`components/BugPanel.tsx`）。
- *
- * 三条约束，和别的面板保持一致：
- *   1. 字号 13px（面板里所有正文都是这个档，见 skills.css / cron.css）；
- *   2. 左右只留一点内边距，不自己再套一层卡片框（面板本身就是那张卡片）；
- *   3. `container-type: inline-size`：窄到手机宽度时输入框要能自己缩，而不是撑出横向滚动。 */
+/* 「提 Bug」面板（`components/BugPanel.tsx`）：外层复用 .settings-stack + .settings-panel */
 .bug-panel {
 	container-type: inline-size;
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	min-width: 0;
-	padding: 2px 8px 12px 2px;
 	font-size: 13px;
-}
-
-.bug-panel h2 {
-	margin: 0;
-	font-size: 15px;
 }
 
 .bug-panel p {
@@ -36,12 +21,7 @@
 	width: 100%;
 	min-width: 0;
 	box-sizing: border-box;
-	background: var(--bg);
-	color: var(--text);
-	border: 1px solid var(--border-strong);
-	border-radius: 8px;
-	padding: 7px 9px;
-	font: inherit;
+	padding: 7px 10px;
 	font-size: 13px;
 	line-height: 1.5;
 }
@@ -51,12 +31,6 @@
 	/* 复现步骤常常要贴一段日志：等宽更好对齐，也不会被自动断词弄得七零八落 */
 	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 	font-size: 12.5px;
-}
-
-.bug-input:focus,
-.bug-textarea:focus {
-	outline: none;
-	border-color: var(--accent-dim);
 }
 
 .bug-actions {

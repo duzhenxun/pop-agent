@@ -19,6 +19,35 @@ import { toggleVoiceInput, useVoiceInputStatus, useVoiceSilenceRatio } from "../
 
 const POS_KEY = "pop-agent.voice.badge.pos";
 
+/** 精致线性电容麦图标（替代系统 emoji 🎤，自适应浅深色与主题色） */
+export function MicGlyph({ className = "voice-mic-icon" }: { className?: string }) {
+	return (
+		<svg
+			className={className}
+			viewBox="0 0 20 20"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth={1.65}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<rect x="7" y="2.4" width="6" height="9.2" rx="3" fill="currentColor" fillOpacity={0.14} />
+			<path d="M4.2 9.8a5.8 5.8 0 0 0 11.6 0" />
+			<path d="M10 15.6v2.2M7.2 17.8h5.6" />
+		</svg>
+	);
+}
+
+/** 聆听/发送中的圆角停止方块（替代字符 ■，居中不偏移） */
+function StopGlyph() {
+	return (
+		<svg className="voice-mic-icon voice-mic-stop" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+			<rect x="5.5" y="5.5" width="9" height="9" rx="2.4" />
+		</svg>
+	);
+}
+
 export function VoiceInputBadge({ inline = false }: { inline?: boolean } = {}) {
 	const t = useT();
 	const status = useVoiceInputStatus();
@@ -88,7 +117,7 @@ export function VoiceInputBadge({ inline = false }: { inline?: boolean } = {}) {
 					aria-hidden="true"
 				/>
 			) : null}
-			<span aria-hidden="true">{listening || sending ? "■" : "🎤"}</span>
+			{listening || sending ? <StopGlyph /> : <MicGlyph />}
 		</button>
 	);
 }

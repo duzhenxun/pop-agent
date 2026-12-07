@@ -327,6 +327,30 @@ export class PopAgentClient {
 		});
 	}
 
+	refreshActions(conversationId?: string, count?: number) {
+		return this.rpc("refresh_actions", {
+			...(conversationId ? { conversationId } : {}),
+			...(typeof count === "number" ? { count } : {}),
+		});
+	}
+
+	async fetchGitBranch(root?: string): Promise<{ isRepo: boolean; branch: string | null }> {
+		try {
+			const qs = root ? `?root=${encodeURIComponent(root)}` : "";
+			const response = await fetch(`${this.host.baseUrl}/api/files/branch${qs}`, {
+				headers: { Authorization: `Bearer ${this.host.token}` },
+			});
+			if (!response.ok) return { isRepo: false, branch: null };
+			const json = (await response.json()) as { isRepo?: boolean; branch?: string | null };
+			return {
+				isRepo: Boolean(json.isRepo),
+				branch: typeof json.branch === "string" && json.branch.trim() ? json.branch.trim() : null,
+			};
+		} catch {
+			return { isRepo: false, branch: null };
+		}
+	}
+
 	/** 上传 WAV/PCM 录音字节到服务端 `/api/asr/transcribe` 拿识别文字 */
 	async transcribeAudio(
 		audioBytes: Uint8Array,

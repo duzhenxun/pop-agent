@@ -72,20 +72,17 @@ export function AgentsPanel() {
 		<div className="agents-panel" style={{ "--agents-list-w": `${listWidth}px` } as React.CSSProperties}>
 			{/* 头部永远在：总开关 + 「默认开几个」这两格，就算现在跑不了也要能看见、能改 */}
 			<header className="agents-head">
-				<div className="agents-head-title">
-					<strong>{t("子代理", "Subagents")}</strong>
-					<span className="agents-hint">
-						{whitelist === false
-							? t(
-									"职责分工（委派说明）· 运行记录看对话下方",
-									"Roles as delegation briefs · run history sits below the conversation",
-								)
-							: t(
-									"职责分工与工具白名单 · 运行记录看对话下方",
-									"Roles and tool allowlists · run history sits below the conversation",
-								)}
-					</span>
-				</div>
+				<span className="agents-hint">
+					{whitelist === false
+						? t(
+								"职责分工（委派说明）· 运行记录看对话下方",
+								"Roles as delegation briefs · run history sits below the conversation",
+							)
+						: t(
+								"职责分工与工具白名单 · 运行记录看对话下方",
+								"Roles and tool allowlists · run history sits below the conversation",
+							)}
+				</span>
 				<div className="agents-head-actions">
 					<label className="agents-toggle" title={t("关掉之后 Agent 工具不再暴露给模型（已有的模板保留）")}>
 						<input
@@ -143,7 +140,7 @@ export function AgentsPanel() {
 						<span>{t(`模板（${profiles.length}）`, `Templates (${profiles.length})`)}</span>
 						<button
 							type="button"
-							className="btn btn-tiny"
+							className="btn btn-tiny btn-primary"
 							onClick={() =>
 								setEditing({
 									id: "",

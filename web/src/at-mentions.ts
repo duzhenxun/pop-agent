@@ -143,8 +143,35 @@ export function mentionPathFor(path: string, root: string | null): string {
 	return value;
 }
 
-/** 搜索命中的文件（相对路径）/ 挑过的文件（可能是绝对路径）—— 面板里的一行 */
+/** 可被 `@` 提及的引擎（交叉验证目标，包含当前正在用的引擎以支持独立无上下文自检） */
+export type MentionEngine = {
+	name: string;
+	label: string;
+	badge: string;
+	description?: string;
+	isCurrent?: boolean;
+};
+
+/** 写进草稿与面板右侧胶囊的 `@引擎` token：直接使用完整引擎名（去空格），不再用简写 */
+export function engineMentionToken(engine: Pick<MentionEngine, "name" | "label" | "badge">): string {
+	const compactLabel = engine.label.replace(/\s+/g, "").trim();
+	if (compactLabel !== "") return compactLabel;
+	const badge = engine.badge.trim();
+	return badge !== "" && !/\s/.test(badge) ? badge : engine.name;
+}
+
+/** 搜索命中的文件（相对路径）/ 挑过的文件（可能是绝对路径）/ 其它引擎 —— 面板里的一行 */
 export type MentionRow =
+	| {
+			kind: "engine";
+			name: string;
+			label: string;
+			badge: string;
+			token: string;
+			description?: string;
+			isCurrent?: boolean;
+			group: "engine";
+	  }
 	| { kind: "browse"; target: "file" | "dir"; group: "browse" }
 	| { kind: "file"; name: string; path: string; isDir: boolean; group: "recent" | "result" };
 
@@ -154,28 +181,135 @@ export type MentionRecent = { path: string; isDir: boolean };
 /** 面板最多列多少条：再多也翻不动，滚轮比键盘还慢 */
 export const MENTION_MAX_ROWS = 40;
 
+function matchEngine(engine: MentionEngine, needle: string): boolean {
+	if (needle === "") return true;
+	const lower = needle.toLowerCase();
+	const compactLabel = engine.label.replace(/\s+/g, "").toLowerCase();
+	return (
+		engine.name.toLowerCase().includes(lower) ||
+		engine.badge.toLowerCase().includes(lower) ||
+		engine.label.toLowerCase().includes(lower) ||
+		compactLabel.includes(lower)
+	);
+}
+
+function toEngineRow(engine: MentionEngine): Extract<MentionRow, { kind: "engine" }> {
+	return {
+		kind: "engine",
+		name: engine.name,
+		label: engine.label,
+		badge: engine.badge,
+		token: engineMentionToken(engine),
+		...(engine.description ? { description: engine.description } : {}),
+		...(engine.isCurrent ? { isCurrent: true } : {}),
+		group: "engine",
+	};
+}
+
 /**
  * 面板要显示的行（顺序 = ↑↓ 顺序）。
  *
  * 关键是一个「空关键字」的分岔（用户 2026-10-29 定的）：
- *   - 只打了 `@`：最上面先给「文件和文件夹」——那是唯一能从电脑里现挑一个进来（拿到真路径）的入口，
- *     下面跟「最近用过」；
- *   - 打了 `@js`：只列搜索命中的文件，不再让「挑选入口」占住第一条（那时用户要的是那个文件）。
+ *   - 只打了 `@`：若存在其它已开启引擎，最上面先给「交叉验证 · 其他引擎」，再给「文件和文件夹」与「最近用过」；
+ *   - 打了 `@cod` / `@js`：优先列名称匹配的引擎，下面跟搜索命中的文件。
  */
 export function buildMentionRows(options: {
 	term: string;
 	results: readonly MentionRecent[];
 	recent: readonly MentionRecent[];
+	engines?: readonly MentionEngine[];
 }): MentionRow[] {
 	const rows: MentionRow[] = [];
-	if (options.term.trim() === "") {
+	const trimmed = options.term.trim();
+	const engines = options.engines ?? [];
+
+	if (trimmed === "") {
+		for (const engine of engines) {
+			rows.push(toEngineRow(engine));
+		}
 		rows.push({ kind: "browse", target: "file", group: "browse" });
 		rows.push({ kind: "browse", target: "dir", group: "browse" });
-		for (const item of options.recent.slice(0, MENTION_MAX_ROWS - rows.length))
+		for (const item of options.recent.slice(0, Math.max(0, MENTION_MAX_ROWS - rows.length)))
 			rows.push({ kind: "file", name: basename(item.path), path: item.path, isDir: item.isDir, group: "recent" });
 		return rows;
 	}
-	for (const item of options.results.slice(0, MENTION_MAX_ROWS))
+
+	for (const engine of engines) {
+		if (matchEngine(engine, trimmed)) rows.push(toEngineRow(engine));
+	}
+	for (const item of options.results.slice(0, Math.max(0, MENTION_MAX_ROWS - rows.length)))
 		rows.push({ kind: "file", name: basename(item.path), path: item.path, isDir: item.isDir, group: "result" });
 	return rows;
+}
+
+/**
+ * 从发送文本中提取所有命中的 `@其他引擎` 提及（支持一句话同时 `@Codex @Claude ...`）。
+ *
+ * 纪律：
+ *   - 与 `parseMentionInput` 共用 `ALLOWED_BEFORE` 边界规则，因此 `foo@claude.com` 不会误触发；
+ *   - 按精确别名匹配（`name` / `badge` / 去空白的 `label`，大小写不敏感），去重并保留书写顺序；
+ *   - 只剥离命中的 `@引擎` token，保留 `@文件路径` 与用户的验证要求文本。
+ */
+export function extractEngineMentions(
+	text: string,
+	engines: readonly MentionEngine[],
+): { engines: string[]; instruction: string } {
+	if (engines.length === 0 || !text.includes("@")) {
+		return { engines: [], instruction: text.trim() };
+	}
+	const aliasMap = new Map<string, string>();
+	for (const engine of engines) {
+		const aliases = [
+			engine.name.toLowerCase(),
+			engine.badge.trim().toLowerCase(),
+			engine.label.replace(/\s+/g, "").toLowerCase(),
+		];
+		for (const alias of aliases) {
+			if (alias !== "" && !aliasMap.has(alias)) aliasMap.set(alias, engine.name);
+		}
+	}
+
+	const matched: string[] = [];
+	const seen = new Set<string>();
+	const ranges: Array<{ start: number; end: number }> = [];
+	const tokenRe = /@([A-Za-z0-9_-]+)/g;
+
+	for (const hit of text.matchAll(tokenRe)) {
+		const at = hit.index ?? -1;
+		if (at < 0) continue;
+		const before = at === 0 ? "" : (text[at - 1] ?? "");
+		if (!ALLOWED_BEFORE.has(before)) continue;
+		const token = hit[1] ?? "";
+		const end = at + 1 + token.length;
+		// 紧跟着 `/`、`\` 或 `.` 说明这是文件路径/域名（如 `@codex/foo.ts`、`@claude.md`），不是引擎提及
+		const after = text[end] ?? "";
+		if (after === "/" || after === "\\" || after === ".") continue;
+		const engineName = aliasMap.get(token.toLowerCase());
+		if (!engineName) continue;
+		if (!seen.has(engineName)) {
+			seen.add(engineName);
+			matched.push(engineName);
+		}
+		ranges.push({ start: at, end });
+	}
+
+	if (matched.length === 0) {
+		return { engines: [], instruction: text.trim() };
+	}
+
+	let rebuilt = "";
+	let cursor = 0;
+	for (const range of ranges) {
+		rebuilt += text.slice(cursor, range.start);
+		cursor = range.end;
+		// 顺手吃掉紧跟着的一个空格，避免拼出双空格
+		if (text[cursor] === " " || text[cursor] === "\t") cursor += 1;
+	}
+	rebuilt += text.slice(cursor);
+
+	const instruction = rebuilt
+		.replace(/[ \t]{2,}/g, " ")
+		.replace(/^[，,、\s]+/, "")
+		.trim();
+	return { engines: matched, instruction };
 }

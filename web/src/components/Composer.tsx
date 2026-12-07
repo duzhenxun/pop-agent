@@ -17,7 +17,8 @@ import { currentMobileShell } from "../mobile-shell-dom.ts";
 import { ModelChips } from "./ModelChips.tsx";
 import { ProjectBranchChips } from "./ProjectBranchChips.tsx";
 import { ThinkButton } from "./ThinkButton.tsx";
-import { TemplateEditor, TemplateGallery } from "./TemplateModals.tsx";
+import { PanelIcon } from "./PanelIcon.tsx";
+import { requestOpenPanel } from "../open-panel.ts";
 import { setDraft as setStoreDraft, useAppState } from "../store.ts";
 import { textOfMessage } from "../message-text.ts";
 import {
@@ -29,8 +30,8 @@ import {
 } from "../ui-prefs.ts";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { usePrefFlags } from "../use-pref-flags.ts";
-import type { AttachmentRef, PromptTemplate, SendMode } from "../types.ts";
-import { interrupt, sendMessage, createSessionAndSend } from "../ws.ts";
+import type { AttachmentRef, SendMode } from "../types.ts";
+import { interrupt, sendMessage, createSessionAndSend, verifyWithEngines } from "../ws.ts";
 import type { ChatSurface } from "../chat-surface.ts";
 import { localizePhrase } from "../templates-lib.ts";
 import { useLanguage, useT } from "../use-language.ts";
@@ -51,9 +52,11 @@ import { MentionPalette } from "./MentionPalette.tsx";
 import {
 	applyMention,
 	buildMentionRows,
+	extractEngineMentions,
 	insertReference,
 	mentionPathFor,
 	parseMentionInput,
+	type MentionEngine,
 	type MentionRow,
 } from "../at-mentions.ts";
 import { useFileMention } from "../use-file-mention.ts";
@@ -512,10 +515,37 @@ export function Composer({
 	const mentionInput = parseMentionInput(draft, caret);
 	const mention = mentionInput && mentionInput.start !== mentionOff ? mentionInput : null;
 	const mentionSearch = useFileMention(mentionRoot, mention ? mention.term : null);
+	/**
+	 * `@` 候选里的引擎清单：与顶栏 `EnginePicker` 共用同一份 `enabledEngines` 白名单，
+	 * 包含当前正在用的引擎（允许用全新无上下文会话对自己做独立复核）；
+	 * 只在已有主会话里提供（临时聊天 / 新会话没有上一轮问答）。
+	 */
+	const mentionEngines = useMemo<MentionEngine[]>(() => {
+		if (surface || newSession) return [];
+		const all = snapshot?.engines ?? [];
+		const activeName = snapshot?.engine ?? "";
+		const allowlist = snapshot?.settings.enabledEngines ?? [];
+		const visible =
+			allowlist.length > 0
+				? all.filter((engine) => allowlist.includes(engine.name) || engine.name === activeName)
+				: all;
+		return visible.map((engine) => ({
+			name: engine.name,
+			label: engine.label,
+			badge: engine.badge,
+			...(engine.description ? { description: engine.description } : {}),
+			...(engine.name === activeName ? { isCurrent: true } : {}),
+		}));
+	}, [surface, newSession, snapshot?.engines, snapshot?.engine, snapshot?.settings.enabledEngines]);
 	const mentionRows =
 		mention === null
 			? []
-			: buildMentionRows({ term: mention.term, results: mentionSearch.results, recent: mentionSearch.recent });
+			: buildMentionRows({
+					term: mention.term,
+					results: mentionSearch.results,
+					recent: mentionSearch.recent,
+					engines: mentionEngines,
+				});
 	/** 高亮那条（结果变少时夹一下，别让 ↑↓ 停在已经不存在的那一行） */
 	const mentionIndex = Math.min(mentionActive, Math.max(0, mentionRows.length - 1));
 	useEffect(() => setMentionActive(0), [mention?.term, mention?.start]);
@@ -658,9 +688,32 @@ export function Composer({
 		}
 	};
 
-	/** 选中面板里的一行：挑选入口走原生对话框，文件行直接填进草稿 */
+	/** 选中「@ 引擎」：把光标处的 `@关键字` 换成 `@引擎短名 `（不写入最近文件清单） */
+	const applyEngineMention = (token: string) => {
+		const trimmed = token.trim();
+		if (trimmed === "") return;
+		const element = inputRef.current;
+		const text = element?.value ?? draftRef.current;
+		const live = element?.selectionStart ?? caretRef.current;
+		const at = Math.min(Math.max(live, 0), text.length);
+		const current = parseMentionInput(text, at);
+		const next = current ? applyMention(text, current, trimmed) : insertReference(text, at, trimmed);
+		setDraft(next.text);
+		caretRef.current = next.caret;
+		setCaret(next.caret);
+		setMentionOff(null);
+		requestAnimationFrame(() => {
+			const liveElement = inputRef.current;
+			if (!liveElement) return;
+			liveElement.focus();
+			liveElement.setSelectionRange(next.caret, next.caret);
+		});
+	};
+
+	/** 选中面板里的一行：引擎插 `@引擎`，挑选入口走原生对话框，文件行插 `@路径` */
 	const pickMentionRow = (row: MentionRow) => {
-		if (row.kind === "browse") void browsePath(row.target);
+		if (row.kind === "engine") applyEngineMention(row.token);
+		else if (row.kind === "browse") void browsePath(row.target);
 		else applyReference(row.path, row.isDir);
 	};
 
@@ -737,11 +790,6 @@ export function Composer({
 	 * 以前没有这个开关时这里是硬编码常显；现在短语的主入口在「提示词」弹窗里，外面只是快捷键式的便利。
 	 */
 	const quickPhrases = showBlocks.quick && !tempChat ? allPhrases : [];
-	const templates = snapshot?.settings.templates ?? [];
-	// 模板库 / 模板编辑两个弹窗（P5）
-	const [galleryOpen, setGalleryOpen] = useState(false);
-	// 快捷指令的单独编辑弹窗（入口在快捷胶囊后面那颗粒子上）
-	const [editing, setEditing] = useState<{ template: PromptTemplate | null } | null>(null);
 
 	const addFiles = async (files: File[]) => {
 		if (files.length === 0) return;
@@ -978,9 +1026,41 @@ export function Composer({
 			});
 			return;
 		}
-		if (running && mode === "now") return;
 		// 标注接在草稿后面（没草稿就单独发一批）：形状跟「放进输入框」一致，模型分得清哪句是引用
 		const body = value === "" ? notes : notes === "" ? value : `${value}\n\n${notes}`;
+		// `@引擎` 交叉验证：支持一句话同时 `@Codex @Claude` 或 `@自己`，以子 Agent 卡片并行只读验证并透传附件，完成后汇总回流当前引擎
+		if (!surface && !newSession && mentionEngines.length > 0) {
+			const cross = extractEngineMentions(body, mentionEngines);
+			if (cross.engines.length > 0) {
+				const sentValue = value;
+				const sentPending = pending;
+				const hadNotes = notes !== "";
+				void verifyWithEngines({
+					engines: cross.engines,
+					instruction: cross.instruction,
+					rawText: body,
+					...(conversationId ? { conversationId } : {}),
+					...(sentPending.length > 0 ? { attachments: sentPending } : {}),
+				}).then((outcome) => {
+					if (!outcome.ok) {
+						showToast({
+							text: outcome.message ?? t("启动交叉验证失败", "Failed to start cross-engine verification"),
+						});
+						return;
+					}
+					if (draftRef.current.trim() === sentValue) {
+						setDraft("");
+						setHistoryAt(null);
+						draftBeforeHistory.current = "";
+					}
+					setPending((current) => (current === sentPending ? [] : current));
+					setUploadError(null);
+					if (hadNotes) onAnnotationsSent?.();
+				});
+				return;
+			}
+		}
+		if (running && mode === "now") return;
 		// 图片引用写进正文（刷新后仍显示）；附件本体走 references
 		const text = body + imagesMarkdown(pending);
 		voiceLog("submit:send", { mode, running, len: text.length, attachments: pending.length });
@@ -1037,7 +1117,16 @@ export function Composer({
 			{dropActive ? (
 				<div className="composer-drop-hint">{t("松开就把文件加进来", "Drop to attach the file")}</div>
 			) : null}
-			<div className="composer-topbar">
+			<div
+				className="composer-topbar"
+				onWheel={(event) => {
+					const el = event.currentTarget;
+					if (el.scrollWidth <= el.clientWidth) return;
+					if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+					el.scrollLeft += event.deltaY;
+					event.preventDefault();
+				}}
+			>
 				{/* 输入框上方一行：模型 / 强度 · 模板 · 想想 + 快捷短语（审批在底部状态栏） */}
 				<div className="composer-tools">
 					{/*
@@ -1088,10 +1177,13 @@ export function Composer({
 							<button
 								type="button"
 								className="tool-chip composer-template-btn"
-								onClick={() => setGalleryOpen(true)}
+								onClick={() => requestOpenPanel("prompts")}
 								title={t("提示词模板库（含快捷指令）", "Prompt templates (with quick commands)")}
 							>
-								✏️ {t("提示词", "Prompts")}
+								<span className="composer-template-icon" aria-hidden="true">
+									<PanelIcon name="prompts" />
+								</span>
+								<span>{t("提示词", "Prompts")}</span>
 							</button>
 						</>
 					) : null}
@@ -1203,6 +1295,7 @@ export function Composer({
 						loading={mentionSearch.loading}
 						error={mention.term.trim() === "" ? null : mentionSearch.error}
 						onPick={(row) => applyReference(row.path, row.isDir)}
+						onPickEngine={(row) => applyEngineMention(row.token)}
 						onHover={setMentionActive}
 						onBrowse={(target) => void browsePath(target)}
 						/* 相对路径按 `mentionRoot` 那个根算（搜出来的就是相对它的）；
@@ -1235,7 +1328,7 @@ export function Composer({
 										: t(`${sendKeyLabel}发送 ${pendingNotes} 条注释`, `${sendKeyLabel} to send ${pendingNotes} note(s)`)
 									: mobileShell
 										? t("消息…", "Message…")
-										: t("消息…输入 / 使用命令，输入 @ 查找文件", "Message… type / for commands, @ to find a file")
+										: t("输入 / 使用命令，输入 @ 查找文件", "Type / for commands, @ to find a file")
 						}
 						onChange={(event) => {
 							const value = event.target.value;
@@ -1416,37 +1509,6 @@ export function Composer({
 					)}
 				</div>
 			</div>
-
-			{galleryOpen && !editing ? (
-				<TemplateGallery
-					templates={templates}
-					phrases={phraseEntries}
-					running={running}
-					onQuickPhrase={(phrase, mode) => {
-						if (mode === "fill") {
-							setDraft(phrase);
-							inputRef.current?.focus();
-							return;
-						}
-						if (running) return;
-						const now = Date.now();
-						if (now - lastQuickSend.current < QUICK_SEND_GUARD_MS) return; // 连点第二下：忽略
-						lastQuickSend.current = now;
-						deliver(phrase);
-					}}
-					onEdit={(template) => setEditing({ template })}
-					onCreate={() => setEditing({ template: null })}
-					onClose={() => setGalleryOpen(false)}
-				/>
-			) : null}
-			{editing ? (
-				<TemplateEditor
-					template={editing.template}
-					library={templates}
-					conversationId={conversationId}
-					onClose={() => setEditing(null)}
-				/>
-			) : null}
 		</div>
 	);
 }

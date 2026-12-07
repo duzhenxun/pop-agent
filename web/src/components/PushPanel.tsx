@@ -338,13 +338,16 @@ export function PushPanel() {
 					: t("未授权", "Not granted");
 
 	return (
-		<div className="push-panel">
+		<div className="settings-stack push-panel">
 			{/* ---- 服务端 VAPID：公钥 / 来源 / 联系方式 ----
 			     **服务端**的配置（不是本机偏好）：subject 存 `<dataDir>/push-config.json`，没配时用的是会被
 			     Apple 拒的兜底值，所以它得能在这里改、能看见合不合法。
 			     与「本机推送」同级并排在它前面：改的是这台服务器，不是这台浏览器。 */}
-			<section className="push-env">
-				<div className="push-env-title">{t("服务端密钥", "Server key")}</div>
+			<section className="settings-panel push-env">
+				<div className="settings-head">
+					<span>{t("服务端密钥", "Server key")}</span>
+					<span className="settings-sub">{t("VAPID 公钥与联系方式", "VAPID public key and contact")}</span>
+				</div>
 				<div className="push-config-row">
 					<span className="push-config-label">{t("公钥", "Public key")}</span>
 					<span className="push-env-chip" title={config?.publicKey ?? ""}>
@@ -376,7 +379,7 @@ export function PushPanel() {
 				<div className="push-config-row">
 					<span className="push-config-label">{t("联系方式", "Contact")}</span>
 					<input
-						className="push-config-input"
+						className="settings-input push-config-input"
 						type="text"
 						inputMode="email"
 						value={subjectDraft}
@@ -390,7 +393,7 @@ export function PushPanel() {
 					/>
 					<button
 						type="button"
-						className="btn btn-tiny"
+						className="btn btn-tiny btn-primary"
 						disabled={configBusy || config === null || subjectDraft === editableSubject(config.subject)}
 						onClick={() => void saveContact()}
 					>
@@ -403,8 +406,11 @@ export function PushPanel() {
 			</section>
 
 			{/* ---- 本机注册（注册 / 取消订阅都在这里）---- */}
-			<section className="push-env">
-				<div className="push-env-title">{t("本机推送", "Push on this device")}</div>
+			<section className="settings-panel push-env">
+				<div className="settings-head">
+					<span>{t("本机推送", "Push on this device")}</span>
+					<span className="settings-sub">{t("当前浏览器订阅状态", "Current browser subscription")}</span>
+				</div>
 				<div className="push-env-chips">
 					<span className="push-env-chip">
 						{t("浏览器支持", "Browser support")}
@@ -432,7 +438,7 @@ export function PushPanel() {
 				<div className="push-env-actions">
 					<button
 						type="button"
-						className="btn btn-tiny btn-primary-tiny"
+						className="btn btn-tiny btn-primary"
 						disabled={pushBusy}
 						onClick={() => void register()}
 					>
@@ -450,7 +456,7 @@ export function PushPanel() {
 						{t("取消订阅", "Unsubscribe")}
 					</button>
 				</div>
-				<div className="side-panel-hint">
+				<div className="settings-hint">
 					{t(
 						"推送需要 https 或 localhost（手机上请用域名）；注册后「目标设备」里会出现这台设备。",
 						"Push needs https or localhost (use a domain name on phones); once registered, this device appears under Targets.",
@@ -458,10 +464,10 @@ export function PushPanel() {
 				</div>
 			</section>
 
-			<section className="push-devices">
-				<div className="push-head">
-					<strong>{t("推送消息", "Push a message")}</strong>
-					<span className="side-panel-count">
+			<section className="settings-panel push-devices">
+				<div className="settings-head push-head">
+					<span>{t("推送消息", "Push a message")}</span>
+					<span className="settings-sub">
 						{t("目标设备", "Targets")} {devices.length} {t("台", "devices")}
 					</span>
 					<span className="topbar-spacer" />
@@ -476,7 +482,7 @@ export function PushPanel() {
 						{t("全不选", "Select none")}
 					</button>
 					<button type="button" className="btn btn-tiny" onClick={() => void load()}>
-						⟳ {t("刷新", "Refresh")}
+						{t("刷新", "Refresh")}
 					</button>
 					<button
 						type="button"
@@ -499,7 +505,7 @@ export function PushPanel() {
 				</div>
 
 				{devices.length === 0 ? (
-					<div className="side-panel-hint">
+					<div className="settings-hint">
 						{t(
 							"还没有订阅设备。点上面的「注册推送」把当前这台浏览器订进来（需要 https 或 localhost）。",
 							"No subscribed devices yet — use “Register for push” above to subscribe this browser (needs https or localhost).",
@@ -507,7 +513,7 @@ export function PushPanel() {
 					</div>
 				) : null}
 
-				<div className="side-panel-hint">
+				<div className="settings-hint">
 					{t(
 						"只有勾选「默认推送」的设备会收到回合结束这类自动通知；注册了没勾的不推（测试推送 / 仅推它仍可手动发）。",
 						"Only devices with “Default push” checked receive automatic notifications such as finished turns; registered devices without it stay silent (test pushes and “Push to this one” still work).",
@@ -555,7 +561,7 @@ export function PushPanel() {
 							</label>
 							<button
 								type="button"
-								className="msg-action"
+								className="btn btn-tiny"
 								onClick={() => {
 									const name = window.prompt(t("设备别名", "Device alias"), device.name);
 									if (name === null || name.trim() === "") return;
@@ -568,7 +574,7 @@ export function PushPanel() {
 							</button>
 							<button
 								type="button"
-								className="msg-action"
+								className="btn btn-tiny"
 								disabled={busy}
 								onClick={() =>
 									void act("/api/push/test", { body: JSON.stringify({ endpoints: [device.endpoint] }) }).then(() =>
@@ -580,7 +586,7 @@ export function PushPanel() {
 							</button>
 							<button
 								type="button"
-								className="msg-action"
+								className="btn btn-tiny btn-danger"
 								onClick={() => void act("/api/push/delete", { body: JSON.stringify({ endpoint: device.endpoint }) })}
 							>
 								{t("删除", "Delete")}

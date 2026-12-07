@@ -345,27 +345,15 @@ export function parseReadyLine(line: string): ReadyInfo | null {
 }
 
 /**
- * 起「一个 node 进程」时该用哪个可执行文件、带什么 env。
- *
- * 两种运行形态都要覆盖：
- *   - server 跑在 **Electron main 里**：`process.execPath` 是 Electron 本体，`process.versions.electron`
- *     有值 → 必须补 `ELECTRON_RUN_AS_NODE=1`，否则 `electron cli.js mcp login` 会被 Electron
- *     当成它自己的命令行参数解析（报一个跟业务毫无关系的错）；
- *   - server 是 **Electron 用 ELECTRON_RUN_AS_NODE 起的子进程**：此时它就是 node，
- *     `versions.electron` 不存在，但环境里那份标记会被子进程自然继承 —— 这条不用额外做事，
- *     但这里仍然把它显式写出来，免得将来有人清环境时漏掉。
+ * 起「一个 node 子进程」时该用哪个可执行文件与环境（统一收口，便于单测注入）。
  */
 export function nodeExec(
 	options: {
 		execPath?: string;
-		versions?: Record<string, string | undefined>;
 		env?: EnvLike;
 	} = {},
-): { file: string; env: EnvLike; electronNode: boolean } {
+): { file: string; env: EnvLike } {
 	const file = options.execPath ?? process.execPath;
-	const versions = options.versions ?? process.versions;
 	const env: EnvLike = { ...(options.env ?? process.env) };
-	const electronNode = (versions.electron ?? "") !== "" || env.ELECTRON_RUN_AS_NODE === "1";
-	if (electronNode) env.ELECTRON_RUN_AS_NODE = "1";
-	return { file, env, electronNode };
+	return { file, env };
 }

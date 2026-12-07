@@ -200,20 +200,7 @@ export function ComputerPanel() {
 	const permissionsOk = status?.permissions?.accessibility === true && status?.permissions?.screenRecording === true;
 
 	return (
-		<div className="computer-panel">
-			<header className="computer-head">
-				<h2>{t("电脑控制", "Computer control")}</h2>
-				<button type="button" className="computer-btn" onClick={() => void run(load)} disabled={busy}>
-					{t("刷新", "Refresh")}
-				</button>
-			</header>
-			<p className="computer-hint">
-				{t(
-					"让 agent 在你的电脑上操作真实应用：读取界面、点击、输入、按快捷键。需要一个单独安装的 macOS 小工具 Agent Computer.app 在跑（还要授权辅助功能与屏幕录制）。",
-					"Lets the agent operate real apps on your computer: read the UI, click, type, press keys. Needs the separately installed macOS helper Agent Computer.app (plus Accessibility and Screen Recording grants).",
-				)}
-			</p>
-
+		<div className="settings-stack computer-panel">
 			{error ? (
 				<div className="computer-error" role="alert">
 					{error}
@@ -221,10 +208,6 @@ export function ComputerPanel() {
 			) : null}
 
 			{status && status.comingSoon ? (
-				/*
-				 * Windows：**不是不支持，是还没做**（2026-11-24 用户：先不做 Windows 的电脑控制）。
-				 * 用一条中性的「敬请期待」说明，别让用户看到"这台机器不支持"这种像是自己装错东西的措辞。
-				 */
 				<div className="computer-notice" role="status">
 					{t(
 						"Windows 版的电脑控制敬请期待：macOS 上已经可用，Windows 还在做。",
@@ -232,8 +215,6 @@ export function ComputerPanel() {
 					)}
 				</div>
 			) : status && !status.supported && status.platform !== "darwin" ? (
-				/* 只有**真·非 macOS**才说「不支持」。macOS 上没装 helper 是另一回事：下面那段安装指引会
-				 * 说清要装什么，别用这句吓人（2026-11-24 用户截图报过）。 */
 				<div className="computer-error" role="alert">
 					{t(
 						"这台机器上电脑控制不可用：目前只支持 macOS。",
@@ -242,7 +223,21 @@ export function ComputerPanel() {
 				</div>
 			) : null}
 
-			<section className="computer-section" aria-label={t("总开关", "Master switch")}>
+			<section className="settings-panel" aria-label={t("总开关", "Master switch")}>
+				<div className="settings-head">
+					<span>{t("启用与技能", "Enable & skill")}</span>
+					<span className="settings-sub">{t("macOS 桌面自动化总开关", "macOS desktop automation switch")}</span>
+					<span className="topbar-spacer" />
+					<button type="button" className="btn btn-tiny" onClick={() => void run(load)} disabled={busy}>
+						{t("刷新", "Refresh")}
+					</button>
+				</div>
+				<div className="settings-hint">
+					{t(
+						"让 agent 在你的电脑上操作真实应用：读取界面、点击、输入、按快捷键。需要单独安装的 macOS 小工具 Agent Computer.app 在跑（还要授权辅助功能与屏幕录制）。",
+						"Lets the agent operate real apps on your computer: read the UI, click, type, press keys. Needs the separately installed macOS helper Agent Computer.app (plus Accessibility and Screen Recording grants).",
+					)}
+				</div>
 				<label className="computer-row">
 					<span className="computer-row-label">
 						<strong>{t("启用电脑控制", "Enable computer control")}</strong>
@@ -260,10 +255,6 @@ export function ComputerPanel() {
 						onChange={() => void toggleSkill()}
 					/>
 				</label>
-				{/*
-				 * 「重新生成」：文件里写的是绝对路径（node + cli.js），换过 node 版本 / 挪过安装位置就过期。
-				 * 不让用户自己去编辑 markdown —— 点两下重写（命令不方便直接展示，见 tooltip）。
-				 */}
 				<div className="computer-skill-regen">
 					<span className="computer-hint">
 						{t(
@@ -283,7 +274,7 @@ export function ComputerPanel() {
 					) : null}
 					<button
 						type="button"
-						className={`computer-btn${regen.armed ? " computer-btn-armed" : ""}`}
+						className={`btn btn-tiny${regen.armed ? " btn-danger" : ""}`}
 						onClick={() => regen.run(() => void regenerateSkill())}
 						disabled={busy || !status?.supported}
 						title={t(
@@ -296,49 +287,48 @@ export function ComputerPanel() {
 				</div>
 			</section>
 
-			{/*
-			 * 没装 helper：给一套「自己装 Agent Computer.app」的指引。
-			 *
-			 * 2026-11-24 用户否掉了「内嵌 helper」那条路：
-			 * 「使用自己的 app 这种方案不好，我还是用原来那种安装 agent-computer.app 的方式」。
-			 * 所以这里恢复成 下载 + 右键打开 + 授权限 三步，装好后点「装好了，重新检测」。
-			 */}
 			{status?.install ? (
-				<section className="computer-section" aria-label={t("安装 Agent Computer", "Install Agent Computer")}>
-					<h3>{t("还差一个本机小工具", "One local app left")}</h3>
-					<p className="computer-hint">
+				<section className="settings-panel" aria-label={t("安装 Agent Computer", "Install Agent Computer")}>
+					<div className="settings-head">
+						<span>{t("安装本机小工具", "Install local helper")}</span>
+						<span className="settings-sub">{t("Agent Computer.app", "Agent Computer.app")}</span>
+					</div>
+					<div className="settings-hint">
 						{t(
-							"操作桌面应用需要一个独立的 macOS 小工具。它不在 npm 包里（要单独分发），装好之后回到这一页就能看到「运行中」。",
-							"This needs a small macOS helper. It ships separately from the npm package; once installed, come back and this page shows Running.",
+							"操作桌面应用需要一个独立的 macOS 小工具。它不在 npm 包里（要单独分发），装好之后回到这一页就能看到「已连接」。",
+							"This needs a small macOS helper. It ships separately from the npm package; once installed, come back and this page shows Connected.",
 						)}
-					</p>
+					</div>
 					<ol className="computer-install-steps">
 						{status.install.steps.map((step) => (
 							<li key={step}>{step}</li>
 						))}
 					</ol>
 					<div className="computer-install-actions">
-						<button type="button" className="computer-btn" disabled={busy} onClick={() => void run(installHelper)}>
+						<button type="button" className="btn btn-tiny btn-primary" disabled={busy} onClick={() => void run(installHelper)}>
 							{busy ? t("正在安装…", "Installing…") : t("一键安装", "Install for me")}
 						</button>
-						<a className="computer-btn" href={status.install.downloadUrl} target="_blank" rel="noreferrer">
+						<a className="btn btn-tiny" href={status.install.downloadUrl} target="_blank" rel="noreferrer">
 							{t("手动下载", "Download manually")}
 						</a>
-						<button type="button" className="computer-btn" onClick={() => void run(load)}>
+						<button type="button" className="btn btn-tiny" onClick={() => void run(load)}>
 							{t("装好了，重新检测", "Installed — check again")}
 						</button>
 					</div>
-					<p className="computer-hint">
+					<div className="settings-hint">
 						{t(
 							"已经装到别的位置？启动工作台时设置 AGENT_COMPUTER_APP=/路径/Agent Computer.app 即可。",
 							"Installed somewhere else? Start the workbench with AGENT_COMPUTER_APP=/path/to/Agent Computer.app",
 						)}
-					</p>
+					</div>
 				</section>
 			) : null}
 
-			<section className="computer-section" aria-label={t("Agent Computer 状态", "Agent Computer status")}>
-				<h3>{t("Agent Computer 状态", "Agent Computer status")}</h3>
+			<section className="settings-panel" aria-label={t("Agent Computer 状态", "Agent Computer status")}>
+				<div className="settings-head">
+					<span>{t("Agent Computer 状态", "Agent Computer status")}</span>
+					<span className="settings-sub">{t("运行状态与系统权限", "Runtime & macOS permissions")}</span>
+				</div>
 				<ul className="computer-status">
 					<li>
 						<span>{t("安装", "Installed")}</span>
@@ -382,25 +372,19 @@ export function ComputerPanel() {
 						</span>
 					</li>
 				</ul>
-				{/*
-				 * 权限没给全时：别只写一句"去系统设置里开"就完事（用户 2026-11-24：
-				 * 「怎么样引导用户打开呢？或者有个按钮点一下可以自动打开」）。
-				 * 这里直接给两颗按钮深链到对应的设置页 —— 由服务端 `open` 打开，见 `/api/computer/open-privacy`。
-				 */}
 				{status && status.running && !permissionsOk ? (
 					<>
-						<p className="computer-hint">
+						<div className="settings-hint">
 							{t(
 								"还缺权限。点下面的按钮会直接跳到系统设置里对应的那一页；勾上之后回到这里点「刷新」。",
 								"Some permissions are missing. The buttons below open the right pane in System Settings; tick the app, then hit Refresh here.",
 							)}
-						</p>
+						</div>
 						<div className="computer-install-actions">
 							{!status.permissions?.accessibility ? (
 								<button
 									type="button"
-									className="computer-btn"
-									// 先申请（系统弹框 + 把 PopAgent 登记进列表），再打开设置页
+									className="btn btn-tiny"
 									onClick={() =>
 										void run(async () => {
 											await requestComputerAccess();
@@ -415,7 +399,7 @@ export function ComputerPanel() {
 							{!status.permissions?.screenRecording ? (
 								<button
 									type="button"
-									className="computer-btn"
+									className="btn btn-tiny"
 									onClick={() =>
 										void run(async () => {
 											await requestComputerAccess();
@@ -427,148 +411,151 @@ export function ComputerPanel() {
 									{t("打开屏幕录制设置", "Open Screen Recording settings")}
 								</button>
 							) : null}
-							<button type="button" className="computer-btn" onClick={() => void run(load)}>
+							<button type="button" className="btn btn-tiny" onClick={() => void run(load)}>
 								{t("刷新", "Refresh")}
 							</button>
 						</div>
-						{/*
-						 * 屏幕录制这条 macOS 有个额外动作：**授权后系统要求重启那个"负责进程"**才生效。
-						 * helper 每次请求都是新进程，所以只要刷新就会重读；但负责进程（PopAgent / node）
-						 * 没重启的话系统可能仍旧返回 false —— 这句是给那种情况兜底的，别让人以为是 bug。
-						 */}
-						<p className="computer-hint">
+						<div className="settings-hint">
 							{t(
 								"屏幕录制勾上后如果仍显示未授予，把 PopAgent 完全退出再打开（macOS 要重启负责录屏的那个进程才认）。",
 								"If Screen Recording still shows as not granted, quit PopAgent completely and reopen it (macOS re-reads that grant on process start).",
 							)}
-						</p>
+						</div>
 					</>
 				) : null}
 			</section>
 
 			{settings ? (
-				<section className="computer-section" aria-label={t("设置", "Settings")}>
-					<h3>{t("设置", "Settings")}</h3>
-
-					{/* 三个「屏幕上显示什么」的开关集中在一组，方便一眼看全 */}
-					<div className="computer-block">
-						<span className="computer-row-label">
-							<strong>{t("屏幕上显示什么", "What shows on screen")}</strong>
-						</span>
-						<p className="computer-hint">
+				<>
+					<section className="settings-panel" aria-label={t("屏幕上显示什么", "What shows on screen")}>
+						<div className="settings-head">
+							<span>{t("屏幕上显示什么", "On-screen indicators")}</span>
+							<span className="settings-sub">{t("AI 操作时的视觉反馈", "Visual cues while AI operates")}</span>
+						</div>
+						<div className="settings-hint">
 							{t(
 								"AI 操作时可以显示三种提示，都可以单独关掉：右下角的小浮窗、屏幕边缘的水印、跟随光标的蓝色指针。",
 								"Three optional indicators while the AI works: the preview window, an edge watermark, and a pointer ring following the cursor.",
 							)}
-						</p>
-					</div>
+						</div>
 
-					<label className="computer-row">
-						<span className="computer-row-label">{t("实时预览浮窗（能看到它在操作什么）", "Live preview window")}</span>
-						<input
-							type="checkbox"
-							checked={settings.previewEnabled}
-							disabled={busy}
-							onChange={() => void patch({ previewEnabled: !settings.previewEnabled })}
-						/>
-					</label>
+						<label className="computer-row">
+							<span className="computer-row-label">{t("实时预览浮窗（能看到它在操作什么）", "Live preview window")}</span>
+							<input
+								type="checkbox"
+								checked={settings.previewEnabled}
+								disabled={busy}
+								onChange={() => void patch({ previewEnabled: !settings.previewEnabled })}
+							/>
+						</label>
 
-					<label className="computer-row">
-						<span className="computer-row-label">
-							{t("AI 操作水印（屏幕边缘 + 顶部提示）", "AI activity watermark")}
-						</span>
-						<input
-							type="checkbox"
-							checked={settings.watermarkEnabled}
-							disabled={busy}
-							onChange={() => void patch({ watermarkEnabled: !settings.watermarkEnabled })}
-						/>
-					</label>
-
-					<label className="computer-row">
-						<span className="computer-row-label">{t("agent 的指针动画（跟随光标的蓝圈）", "Agent pointer ring")}</span>
-						<input
-							type="checkbox"
-							checked={settings.pointerEnabled}
-							disabled={busy}
-							onChange={() => void patch({ pointerEnabled: !settings.pointerEnabled })}
-						/>
-					</label>
-
-					<label className="computer-row">
-						<span className="computer-row-label">
-							{t("需要前台的步骤可以短暂借用前台", "Briefly borrow the foreground when needed")}
-						</span>
-						<input
-							type="checkbox"
-							checked={settings.borrowFront}
-							disabled={busy}
-							onChange={() => void patch({ borrowFront: !settings.borrowFront })}
-						/>
-					</label>
-
-					<label className="computer-row">
-						<span className="computer-row-label">
-							<strong>{t("允许在你空闲时激活目标应用", "Allow activating the target app while you are idle")}</strong>
-							<span className="computer-hint">
-								{t(
-									"默认关。开启后 agent 可能把窗口切到最前面。",
-									"Off by default. When on, the agent may bring the window to the front.",
-								)}
+						<label className="computer-row">
+							<span className="computer-row-label">
+								{t("AI 操作水印（屏幕边缘 + 顶部提示）", "AI activity watermark")}
 							</span>
-						</span>
-						<input
-							type="checkbox"
-							checked={settings.activateTarget}
-							disabled={busy}
-							onChange={() => void patch({ activateTarget: !settings.activateTarget })}
-						/>
-					</label>
+							<input
+								type="checkbox"
+								checked={settings.watermarkEnabled}
+								disabled={busy}
+								onChange={() => void patch({ watermarkEnabled: !settings.watermarkEnabled })}
+							/>
+						</label>
 
-					<label className="computer-row">
-						<span className="computer-row-label">{t("指针速度", "Pointer speed")}</span>
-						<input
-							type="number"
-							className="computer-num"
-							min={POINTER_SPEED_RANGE.min}
-							max={POINTER_SPEED_RANGE.max}
-							step={0.25}
-							value={speedDraft}
-							disabled={busy}
-							onChange={(e) => setSpeedDraft(e.target.value)}
-							onBlur={commitSpeed}
-							onKeyDown={(e) => e.key === "Enter" && commitSpeed()}
-						/>
-					</label>
+						<label className="computer-row">
+							<span className="computer-row-label">{t("agent 的指针动画（跟随光标的蓝圈）", "Agent pointer ring")}</span>
+							<input
+								type="checkbox"
+								checked={settings.pointerEnabled}
+								disabled={busy}
+								onChange={() => void patch({ pointerEnabled: !settings.pointerEnabled })}
+							/>
+						</label>
+					</section>
 
-					<label className="computer-row">
-						<span className="computer-row-label">{t("逐键输入间隔（毫秒）", "Delay between typed keys (ms)")}</span>
-						<input
-							type="number"
-							className="computer-num"
-							min={KEY_DELAY_RANGE.min}
-							max={KEY_DELAY_RANGE.max}
-							step={1}
-							value={delayDraft}
-							disabled={busy}
-							onChange={(e) => setDelayDraft(e.target.value)}
-							onBlur={commitDelay}
-							onKeyDown={(e) => e.key === "Enter" && commitDelay()}
-						/>
-					</label>
+					<section className="settings-panel" aria-label={t("交互与速度", "Behavior & speed")}>
+						<div className="settings-head">
+							<span>{t("交互与速度", "Behavior & speed")}</span>
+							<span className="settings-sub">{t("前台借用、窗口激活与操作节奏", "Foreground focus & pacing")}</span>
+						</div>
 
-					<div className="computer-block">
-						<span className="computer-row-label">
-							<strong>
-								{t("解除保护的应用（bundle id，一行一个）", "Unprotected apps (bundle id, one per line)")}
-							</strong>
-						</span>
-						<p className="computer-hint">
+						<label className="computer-row">
+							<span className="computer-row-label">
+								{t("需要前台的步骤可以短暂借用前台", "Briefly borrow the foreground when needed")}
+							</span>
+							<input
+								type="checkbox"
+								checked={settings.borrowFront}
+								disabled={busy}
+								onChange={() => void patch({ borrowFront: !settings.borrowFront })}
+							/>
+						</label>
+
+						<label className="computer-row">
+							<span className="computer-row-label">
+								<strong>{t("允许在你空闲时激活目标应用", "Allow activating the target app while you are idle")}</strong>
+								<span className="computer-hint">
+									{t(
+										"默认关。开启后 agent 可能把窗口切到最前面。",
+										"Off by default. When on, the agent may bring the window to the front.",
+									)}
+								</span>
+							</span>
+							<input
+								type="checkbox"
+								checked={settings.activateTarget}
+								disabled={busy}
+								onChange={() => void patch({ activateTarget: !settings.activateTarget })}
+							/>
+						</label>
+
+						<label className="computer-row">
+							<span className="computer-row-label">{t("指针速度", "Pointer speed")}</span>
+							<input
+								type="number"
+								className="settings-input computer-num"
+								min={POINTER_SPEED_RANGE.min}
+								max={POINTER_SPEED_RANGE.max}
+								step={0.25}
+								value={speedDraft}
+								disabled={busy}
+								onChange={(e) => setSpeedDraft(e.target.value)}
+								onBlur={commitSpeed}
+								onKeyDown={(e) => e.key === "Enter" && commitSpeed()}
+							/>
+						</label>
+
+						<label className="computer-row">
+							<span className="computer-row-label">{t("逐键输入间隔（毫秒）", "Delay between typed keys (ms)")}</span>
+							<input
+								type="number"
+								className="settings-input computer-num"
+								min={KEY_DELAY_RANGE.min}
+								max={KEY_DELAY_RANGE.max}
+								step={1}
+								value={delayDraft}
+								disabled={busy}
+								onChange={(e) => setDelayDraft(e.target.value)}
+								onBlur={commitDelay}
+								onKeyDown={(e) => e.key === "Enter" && commitDelay()}
+							/>
+						</label>
+					</section>
+
+					<section className="settings-panel" aria-label={t("解除保护的应用", "Unprotected apps")}>
+						<div className="settings-head">
+							<span>{t("解除保护的应用", "Unprotected apps")}</span>
+							<span className="settings-sub">{t("bundle id，一行一个", "Bundle IDs, one per line")}</span>
+							<span className="topbar-spacer" />
+							<button type="button" className="btn btn-tiny btn-primary" disabled={busy} onClick={commitApps}>
+								{t("保存名单", "Save list")}
+							</button>
+						</div>
+						<div className="settings-hint">
 							{t(
 								"默认保护系统认证、系统设置等。这里加入的应用会被允许操作。密码管理器始终需要你在 helper 里确认，不受此处影响。",
 								"System authentication and System Settings stay protected by default. Apps listed here become allowed. Password managers still need your confirmation in the helper.",
 							)}
-						</p>
+						</div>
 						<div className="computer-app-search">
 							<input
 								type="text"
@@ -611,7 +598,6 @@ export function ComputerPanel() {
 												role="option"
 												aria-selected={index === appActive}
 												onMouseDown={(e) => {
-													// mousedown：赶在输入框 blur 关掉菜单之前
 													e.preventDefault();
 													addApp(option.bundleId);
 												}}
@@ -625,20 +611,15 @@ export function ComputerPanel() {
 							) : null}
 						</div>
 						<textarea
-							className="computer-apps"
+							className="settings-input computer-apps"
 							rows={4}
 							value={appsDraft}
 							disabled={busy}
 							placeholder="com.apple.Notes"
 							onChange={(e) => setAppsDraft(e.target.value)}
 						/>
-						<div>
-							<button type="button" className="computer-btn" disabled={busy} onClick={commitApps}>
-								{t("保存名单", "Save list")}
-							</button>
-						</div>
-					</div>
-				</section>
+					</section>
+				</>
 			) : null}
 		</div>
 	);

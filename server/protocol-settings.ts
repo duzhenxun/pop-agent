@@ -48,6 +48,14 @@ export type PromptTemplate = {
 	nameEn?: string;
 	descriptionEn?: string;
 	textEn?: string;
+	/**
+	 * 要不要出现在**新会话空白页**（默认 true；只有明确关掉才存 `false`）。
+	 *
+	 * 2026-12-05 用户：「上面的模板，加一个在新会话中默认显示哪些」—— 模板库会越攒越多，
+	 * 十几张卡铺满新会话页就没地方看别的了。取消勾选 = 只在「提示词」弹窗里还在，
+	 * 新会话页不画它：不是删除，随时能勾回来。
+	 */
+	showInNewChat?: boolean;
 };
 
 /**

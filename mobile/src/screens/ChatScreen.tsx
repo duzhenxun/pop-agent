@@ -9,6 +9,7 @@ import {
 	Image,
 	KeyboardAvoidingView,
 	Modal,
+	PermissionsAndroid,
 	Platform,
 	Pressable,
 	ScrollView,
@@ -20,7 +21,7 @@ import {
 import { PopVoiceCall } from "../../modules/pop-voice-call";
 import type { ConnectionState, PopAgentClient } from "../api/client";
 import { MarkdownText } from "../components/MarkdownText";
-import { DEFAULT_PROCESS_PREFS, loadProcessPrefs, loadTtsPrefs, type ProcessPrefs } from "../storage/hosts";
+import { DEFAULT_PROCESS_PREFS, loadAndroidAsrMode, loadProcessPrefs, loadTtsPrefs, type ProcessPrefs } from "../storage/hosts";
 import { LIGHT_THEME, type AppTheme } from "../theme";
 import { SequentialAudioPlayer } from "../voice/audio-session";
 import type {
@@ -37,7 +38,6 @@ import type {
 	ToolBlock,
 	UiMessage,
 } from "../types";
-import { CanvasModal } from "./CanvasModal";
 import { SessionsModal } from "./SessionsModal";
 import { VoiceCallModal } from "./VoiceCallModal";
 
@@ -54,9 +54,7 @@ type TurnSegment =
 
 type StagedAttachment = AttachmentRef & { localUri?: string };
 
-type UserContentPart =
-	| { kind: "text"; text: string }
-	| { kind: "image"; alt: string; url: string };
+type UserContentPart = { kind: "text"; text: string } | { kind: "image"; alt: string; url: string };
 
 /** 与 Web 版 `web/src/attachments.ts` 对齐：把图片附件写入消息正文 Markdown 引用，确保电脑端和手机端刷新后都可见 */
 function buildImagesMarkdown(attachments: AttachmentRef[]): string {
@@ -273,15 +271,7 @@ function formatModelDisplay(modelId?: string | null, models?: ModelOption[]): st
 	return slash >= 0 && slash < raw.length - 1 ? raw.slice(slash + 1) : raw;
 }
 
-function ThinkingRow({
-	block,
-	defaultOpen,
-	theme,
-}: {
-	block: ThinkingBlock;
-	defaultOpen: boolean;
-	theme: AppTheme;
-}) {
+function ThinkingRow({ block, defaultOpen, theme }: { block: ThinkingBlock; defaultOpen: boolean; theme: AppTheme }) {
 	const [open, setOpen] = useState(defaultOpen);
 	const preview = block.text.replace(/\s+/g, " ").trim();
 
@@ -305,15 +295,7 @@ function ThinkingRow({
 	);
 }
 
-function ToolRow({
-	block,
-	defaultOpen,
-	theme,
-}: {
-	block: ToolBlock;
-	defaultOpen: boolean;
-	theme: AppTheme;
-}) {
+function ToolRow({ block, defaultOpen, theme }: { block: ToolBlock; defaultOpen: boolean; theme: AppTheme }) {
 	const [open, setOpen] = useState(defaultOpen);
 	const statusSymbol =
 		block.status === "running" ? "…" : block.status === "ok" ? "✓" : block.status === "failed" ? "✕" : "■";
@@ -341,12 +323,7 @@ function ToolRow({
 				) : null}
 			</Pressable>
 			{open && block.outputExcerpt ? (
-				<View
-					style={[
-						styles.toolOutputWrap,
-						{ backgroundColor: theme.codeBg, borderColor: theme.codeBorder },
-					]}
-				>
+				<View style={[styles.toolOutputWrap, { backgroundColor: theme.codeBg, borderColor: theme.codeBorder }]}>
 					<Text style={[styles.toolOutput, { color: theme.textDim }]} selectable>
 						{block.outputExcerpt}
 					</Text>
@@ -412,10 +389,7 @@ function AssistantMessageView({
 		return copy;
 	}, [item.blocks, live, streamingExtra]);
 
-	const { segments, thinkingCount, toolCount } = useMemo(
-		() => buildTurnSegments(effectiveBlocks),
-		[effectiveBlocks],
-	);
+	const { segments, thinkingCount, toolCount } = useMemo(() => buildTurnSegments(effectiveBlocks), [effectiveBlocks]);
 	const layout = useMemo(() => computeFoldLayout(segments), [segments]);
 	const view = resolveProcessView({ running, prefs: processPrefs, manual: manualOpen });
 	const showAll = view === "all";
@@ -459,9 +433,7 @@ function AssistantMessageView({
 						</Text>
 					</View>
 				) : null}
-				{item.stopped ? (
-					<Text style={[styles.msgStoppedTag, { color: theme.textFaint }]}>已停止</Text>
-				) : null}
+				{item.stopped ? <Text style={[styles.msgStoppedTag, { color: theme.textFaint }]}>已停止</Text> : null}
 			</View>
 
 			{segments.map((seg, idx) => {
@@ -485,11 +457,7 @@ function AssistantMessageView({
 								{visibleGroups.map((group) => (
 									<View key={group.key} style={styles.processGroup}>
 										{group.thinking ? (
-											<ThinkingRow
-												block={group.thinking}
-												defaultOpen={processPrefs.thinkingOpen}
-												theme={theme}
-											/>
+											<ThinkingRow block={group.thinking} defaultOpen={processPrefs.thinkingOpen} theme={theme} />
 										) : null}
 										{group.tools.map((tool, tIdx) => (
 											<ToolRow
@@ -556,18 +524,13 @@ function AssistantMessageView({
 			) : null}
 
 			{/* 1:1 复刻 Web 版 `.msg-foot`：用量 (in/out/cache/$) · 朗读/停止 · 复制 · 完整日期时间 */}
-			<View style={styles.msgFoot}>
+			<View style={[styles.msgFoot, { borderTopColor: theme.border }]}>
 				{usageParts.length > 0 ? (
-					<Text style={[styles.msgUsageText, { color: theme.textFaint }]}>
-						{usageParts.join(" · ")}
-					</Text>
+					<Text style={[styles.msgUsageText, { color: theme.textFaint }]}>{usageParts.join(" · ")}</Text>
 				) : null}
 
 				{!running && fullReplyText ? (
-					<Pressable
-						style={styles.footActionBtn}
-						onPress={() => onToggleRead(item.id, fullReplyText)}
-					>
+					<Pressable style={styles.footActionBtn} onPress={() => onToggleRead(item.id, fullReplyText)}>
 						<Text
 							style={[
 								styles.footActionText,
@@ -581,30 +544,21 @@ function AssistantMessageView({
 				) : null}
 
 				{!running && fullReplyText ? (
-					<Pressable
-						style={styles.footActionBtn}
-						onPress={() => onCopy(item.id, fullReplyText)}
-					>
-						<Text
-							style={[
-								styles.footActionText,
-								{ color: copied ? theme.green : theme.textFaint },
-							]}
-						>
+					<Pressable style={styles.footActionBtn} onPress={() => onCopy(item.id, fullReplyText)}>
+						<Text style={[styles.footActionText, { color: copied ? theme.green : theme.textFaint }]}>
 							{copied ? "已复制" : "复制"}
 						</Text>
 					</Pressable>
 				) : null}
 
-				{stamp ? (
-					<Text style={[styles.footStampRight, { color: theme.textFaint }]}>{stamp}</Text>
-				) : null}
+				{stamp ? <Text style={[styles.footStampRight, { color: theme.textFaint }]}>{stamp}</Text> : null}
 			</View>
 		</View>
 	);
 }
 
-function ModelPickerModal({
+/** 模型选择弹层：对话页顶栏和「设置」tab 共用（2026-12-05 导出给 SettingsScreen） */
+export function ModelPickerModal({
 	visible,
 	models,
 	currentModelId,
@@ -641,10 +595,7 @@ function ModelPickerModal({
 								return (
 									<Pressable
 										key={item.id}
-										style={[
-											styles.pickerRow,
-											active && { backgroundColor: theme.accentSoft },
-										]}
+										style={[styles.pickerRow, active && { backgroundColor: theme.accentSoft }]}
 										onPress={() => {
 											onSelect(item.id);
 											onClose();
@@ -679,7 +630,8 @@ function ModelPickerModal({
 	);
 }
 
-function ThinkingPickerModal({
+/** 思考强度选择弹层：对话页顶栏和「设置」tab 共用 */
+export function ThinkingPickerModal({
 	visible,
 	levels,
 	currentLevel,
@@ -748,6 +700,65 @@ function ThinkingPickerModal({
 	);
 }
 
+/** 对齐 Web 版 `VoiceInputBadge` 的精致线性电容麦矢量图标（纯 RN 几何绘制，零字符集依赖） */
+function MicGlyph({ color }: { color: string }) {
+	return (
+		<View style={micStyles.wrap}>
+			{/* 麦头圆角胶囊 */}
+			<View style={[micStyles.capsule, { borderColor: color, backgroundColor: `${color}22` }]} />
+			{/* U 型托架弧 */}
+			<View style={[micStyles.arc, { borderColor: color }]} />
+			{/* 底部竖杆与横底座 */}
+			<View style={[micStyles.stem, { backgroundColor: color }]} />
+			<View style={[micStyles.base, { backgroundColor: color }]} />
+		</View>
+	);
+}
+
+/** 对齐 Web 版 `StopGlyph`：听写中红色圆角停止方块 */
+function StopGlyph({ color }: { color: string }) {
+	return <View style={[micStyles.stopSquare, { backgroundColor: color }]} />;
+}
+
+const micStyles = StyleSheet.create({
+	wrap: {
+		width: 18,
+		height: 18,
+		alignItems: "center",
+		justifyContent: "flex-start",
+	},
+	capsule: {
+		width: 6.5,
+		height: 9.5,
+		borderRadius: 3.25,
+		borderWidth: 1.6,
+		marginTop: 1,
+	},
+	arc: {
+		width: 11.5,
+		height: 6,
+		borderBottomLeftRadius: 6,
+		borderBottomRightRadius: 6,
+		borderWidth: 1.6,
+		borderTopWidth: 0,
+		marginTop: -4.2,
+	},
+	stem: {
+		width: 1.6,
+		height: 2.3,
+	},
+	base: {
+		width: 6.5,
+		height: 1.6,
+		borderRadius: 0.8,
+	},
+	stopSquare: {
+		width: 9,
+		height: 9,
+		borderRadius: 2.2,
+	},
+});
+
 export function ChatScreen({
 	host,
 	client,
@@ -757,7 +768,6 @@ export function ChatScreen({
 	streamingExtra,
 	theme = LIGHT_THEME,
 	onOpenHosts,
-	onSwitchToFullWeb,
 	onToggleTheme,
 }: {
 	host: PairedHost;
@@ -768,7 +778,6 @@ export function ChatScreen({
 	streamingExtra: string;
 	theme?: AppTheme;
 	onOpenHosts: () => void;
-	onSwitchToFullWeb?: () => void;
 	onToggleTheme?: () => void;
 }) {
 	const [draft, setDraft] = useState("");
@@ -778,18 +787,25 @@ export function ChatScreen({
 	const [uploading, setUploading] = useState(false);
 	const [sending, setSending] = useState(false);
 	const [sessionsOpen, setSessionsOpen] = useState(false);
-	const [canvasOpen, setCanvasOpen] = useState(false);
 	const [voiceOpen, setVoiceOpen] = useState(false);
-	const [modelPickerOpen, setModelPickerOpen] = useState(false);
-	const [thinkingPickerOpen, setThinkingPickerOpen] = useState(false);
+	const [promptsOpen, setPromptsOpen] = useState(false);
+	const [gitBranch, setGitBranch] = useState<string | null>(null);
+	const [thinkBusy, setThinkBusy] = useState(false);
+	const thinkGuardRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [processPrefs, setProcessPrefs] = useState<ProcessPrefs>(DEFAULT_PROCESS_PREFS);
 	const [copiedId, setCopiedId] = useState<string | null>(null);
 	const [readingMsgId, setReadingMsgId] = useState<string | null>(null);
+	const [dictating, setDictating] = useState(false);
 	const listRef = useRef<FlatList<UiMessage> | null>(null);
 	const lastApprovalIdRef = useRef<string | null>(null);
 	const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const readAbortRef = useRef<AbortController | null>(null);
 	const fallbackAudioRef = useRef(new SequentialAudioPlayer());
+	const draftRef = useRef(draft);
+	draftRef.current = draft;
+	const dictatingRef = useRef(false);
+	const dictationPrefixRef = useRef("");
+	const dictationSubsRef = useRef<Array<{ remove(): void } | null>>([]);
 
 	useEffect(() => {
 		void loadProcessPrefs().then(setProcessPrefs);
@@ -880,21 +896,52 @@ export function ChatScreen({
 	const isBusy =
 		(running?.status === "streaming" || running?.status === "awaiting_approval") &&
 		(!running?.conversationId || running.conversationId === activeConversationId);
-	const isActiveRunning =
-		isBusy || Boolean(activeConversationId && runningConvIds.has(activeConversationId));
+	const isActiveRunning = isBusy || Boolean(activeConversationId && runningConvIds.has(activeConversationId));
 	const hasOtherRunning =
 		runningConvIds.size > (activeConversationId && runningConvIds.has(activeConversationId) ? 1 : 0);
 	const messages = snapshot?.active.messages ?? [];
 	const liveMessageId = isBusy ? lastOpenAssistantId(messages) : null;
 	const pendingLiveText = liveMessageId === null ? (running?.streamingText ?? "") + streamingExtra : "";
 	const reversedMessages = useMemo(() => [...messages].reverse(), [messages]);
-	const canvasNodeCount = snapshot?.canvas?.nodes.length ?? 0;
 	const models = snapshot?.models ?? [];
-	const currentModelLabel = formatModelDisplay(snapshot?.model, models) || "默认模型";
-	const thinkingLevels = snapshot?.thinkingLevels ?? [];
-	const thinkingLevel = snapshot?.thinkingLevel ?? null;
-	const approvalMode = snapshot?.approvalMode ?? "ask";
+	const fallbackModelId = models[0]?.id ?? null;
+	const currentModelLabel =
+		formatModelDisplay(snapshot?.model, models) ||
+		formatModelDisplay(fallbackModelId, models) ||
+		"选择模型";
+	const activeConvMeta = snapshot?.conversations.find((c) => c.id === activeConversationId);
+	const matchedProjectByConv = snapshot?.piProjects?.find((p) =>
+		p.sessions.some((s) => s.id === activeConversationId),
+	);
+	const activeWorkspace =
+		snapshot?.active.workspace ||
+		activeConvMeta?.workspace ||
+		matchedProjectByConv?.cwd ||
+		snapshot?.workspace ||
+		"";
+	const matchedProject =
+		matchedProjectByConv ||
+		snapshot?.piProjects?.find((p) => p.cwd === activeWorkspace);
+	const currentProjectName =
+		matchedProject?.name ||
+		activeWorkspace.replace(/\/+$/, "").split("/").filter(Boolean).pop() ||
+		"默认项目";
 	const actions: ActionItem[] = snapshot?.actions ?? [];
+
+	useEffect(() => {
+		let alive = true;
+		if (connection !== "connected" || !activeWorkspace) {
+			setGitBranch(null);
+			return;
+		}
+		void client.fetchGitBranch(activeWorkspace).then((res) => {
+			if (!alive) return;
+			setGitBranch(res.isRepo ? res.branch : null);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [client, connection, activeWorkspace, activeConversationId]);
 
 	const activeEngineLabel = useMemo(() => {
 		const id = snapshot?.engine ?? "pi";
@@ -991,7 +1038,122 @@ export function ChatScreen({
 		return res;
 	};
 
+	const stopInlineDictation = () => {
+		if (!dictatingRef.current) return;
+		dictatingRef.current = false;
+		setDictating(false);
+		for (const sub of dictationSubsRef.current) sub?.remove();
+		dictationSubsRef.current = [];
+		void PopVoiceCall.stopSession();
+	};
+
+	useEffect(() => {
+		return () => {
+			if (dictatingRef.current) {
+				dictatingRef.current = false;
+				for (const sub of dictationSubsRef.current) sub?.remove();
+				dictationSubsRef.current = [];
+				void PopVoiceCall.stopSession();
+			}
+		};
+	}, []);
+
+	// 切换会话时停止当前输入框听写，防止串会话
+	useEffect(() => {
+		stopInlineDictation();
+	}, [activeConversationId]);
+
+	const toggleInlineDictation = async () => {
+		if (dictatingRef.current) {
+			void Haptics.selectionAsync();
+			stopInlineDictation();
+			return;
+		}
+		if (!PopVoiceCall.isAvailable) {
+			Alert.alert("语音听写不可用", "当前环境未包含原生语音识别模块");
+			return;
+		}
+		if (Platform.OS === "android") {
+			const granted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+			if (!granted) {
+				const status = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
+					title: "需要麦克风权限",
+					message: "语音输入需要访问麦克风将你说的话实时转成文字。",
+					buttonPositive: "允许",
+					buttonNegative: "取消",
+				});
+				if (status !== PermissionsAndroid.RESULTS.GRANTED) {
+					Alert.alert("未授予麦克风权限", "请在系统设置中开启麦克风权限后重试");
+					return;
+				}
+			}
+		}
+
+		void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+		const existing = draftRef.current;
+		dictationPrefixRef.current = existing && !/[\s\n]$/.test(existing) ? `${existing} ` : existing;
+		dictatingRef.current = true;
+		setDictating(true);
+
+		const subs = [
+			PopVoiceCall.addListener("onPartialTranscript", (e) => {
+				if (!dictatingRef.current) return;
+				const nextText = typeof e.text === "string" ? e.text : "";
+				// 跳过 Android 电脑端 ASR 的状态占位字
+				if (!nextText || nextText === "正在收音…" || nextText === "电脑端识别中…") return;
+				setDraft(`${dictationPrefixRef.current}${nextText}`);
+			}),
+			PopVoiceCall.addListener("onUtteranceFinal", (e) => {
+				if (!dictatingRef.current) return;
+				const finalText = typeof e.text === "string" ? e.text.trim() : "";
+				if (finalText) {
+					const committed = `${dictationPrefixRef.current}${finalText}`;
+					dictationPrefixRef.current = `${committed} `;
+					setDraft(committed);
+				}
+				// 定稿一句后自动续听下一句，直到用户再次点击停止或发送
+				if (dictatingRef.current) {
+					setTimeout(() => {
+						if (dictatingRef.current) void PopVoiceCall.startListening();
+					}, 120);
+				}
+			}),
+			PopVoiceCall.addListener("onSessionError", (e) => {
+				if (!dictatingRef.current) return;
+				stopInlineDictation();
+				if (e.message) Alert.alert("语音输入中断", e.message);
+			}),
+		];
+		dictationSubsRef.current = subs;
+
+		try {
+			const asrMode = Platform.OS === "android" ? await loadAndroidAsrMode() : "auto";
+			const res = await PopVoiceCall.startSession({
+				locale: "zh-CN",
+				silenceMs: 1800,
+				speechThresholdDb: -24,
+				bargeInThresholdDb: -21,
+				preferOnDevice: true,
+				dictationOnly: true,
+				baseUrl: host.baseUrl,
+				token: host.token,
+				...(Platform.OS === "android" ? { asrMode } : {}),
+			});
+			if (!dictatingRef.current) return;
+			if (!res.ok) {
+				stopInlineDictation();
+				Alert.alert("语音输入启动失败", "请稍后再试");
+				return;
+			}
+			await PopVoiceCall.startListening();
+		} catch (err) {
+			stopInlineDictation();
+			Alert.alert("语音输入启动失败", err instanceof Error ? err.message : "未知错误");
+		}
+	};
+
 	const handleSend = async () => {
+		stopInlineDictation();
 		const text = draft.trim();
 		if ((!text && attachments.length === 0) || sending) return;
 		const pendingAttachments = attachments;
@@ -1004,27 +1166,34 @@ export function ChatScreen({
 		}
 	};
 
-	const handleCycleThinking = () => {
-		if (thinkingLevels.length === 0) return;
-		const idx = thinkingLevel ? thinkingLevels.indexOf(thinkingLevel) : -1;
-		const next = thinkingLevels[(idx + 1) % thinkingLevels.length];
-		void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-		void client.setThinkingLevel(next);
-	};
-
-	const handleToggleApprovalMode = () => {
-		const next = approvalMode === "allow" ? "ask" : "allow";
-		void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-		void client.setApprovalMode(next, activeConversationId ?? undefined);
-	};
-
 	const handleApprove = async (requestId: string, decision: ApprovalDecision) => {
 		void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 		await client.approve(requestId, decision);
 	};
 
+	const handleTriggerThink = () => {
+		if (thinkBusy || isBusy || !activeConversationId) return;
+		void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+		setThinkBusy(true);
+		const timeoutSec = snapshot?.settings?.thinkTimeoutSec ?? 20;
+		const count = Math.min(3, snapshot?.settings?.thinkCount ?? 3);
+		if (thinkGuardRef.current) clearTimeout(thinkGuardRef.current);
+		thinkGuardRef.current = setTimeout(() => setThinkBusy(false), (timeoutSec + 5) * 1000);
+		void client.refreshActions(activeConversationId, count).finally(() => {
+			if (thinkGuardRef.current) {
+				clearTimeout(thinkGuardRef.current);
+				thinkGuardRef.current = null;
+			}
+			setThinkBusy(false);
+		});
+	};
+
 	const dotColor =
-		connection === "connected" ? theme.green : connection === "offline" || connection === "revoked" ? theme.red : theme.amber;
+		connection === "connected"
+			? theme.green
+			: connection === "offline" || connection === "revoked"
+				? theme.red
+				: theme.amber;
 	const hasSendContent = Boolean(draft.trim() || attachments.length > 0);
 
 	return (
@@ -1035,24 +1204,10 @@ export function ChatScreen({
 		>
 			{/* 顶栏：会话标题（绝不重复显示电脑名）+ 电脑/引擎副标 + 精简快捷按钮 */}
 			<View style={[styles.topBar, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
-				<Pressable
-					style={[styles.iconBtn, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-					onPress={() => setSessionsOpen(true)}
-				>
-					<Text style={[styles.iconBtnText, { color: theme.text }]}>☰</Text>
-					{hasOtherRunning ? (
-						<View style={[styles.menuRunBadge, { backgroundColor: theme.accent, borderColor: theme.bg }]} />
-					) : null}
-				</Pressable>
-
 				<Pressable style={styles.titleWrap} onPress={onOpenHosts}>
 					<View style={styles.titleRow}>
 						{isActiveRunning ? (
-							<ActivityIndicator
-								size="small"
-								color={theme.accent}
-								style={styles.titleSpinner}
-							/>
+							<ActivityIndicator size="small" color={theme.accent} style={styles.titleSpinner} />
 						) : null}
 						<Text style={[styles.sessionTitle, { color: theme.text }]} numberOfLines={1}>
 							{activeConvTitle}
@@ -1061,39 +1216,11 @@ export function ChatScreen({
 					<View style={styles.statusRow}>
 						<View style={[styles.dot, { backgroundColor: dotColor }]} />
 						<Text style={[styles.statusSub, { color: theme.textFaint }]} numberOfLines={1}>
-							{connection === "connected"
-								? `${host.name} · ${activeEngineLabel}`
-								: connectionDetail || connection}
+							{connection === "connected" ? `${host.name} · ${activeEngineLabel}` : connectionDetail || connection}
 						</Text>
 					</View>
 				</Pressable>
 
-				{onToggleTheme ? (
-					<Pressable
-						style={[styles.pillBtn, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-						onPress={onToggleTheme}
-					>
-						<Text style={[styles.pillBtnText, { color: theme.textDim }]}>
-							{theme.mode === "light" ? "深色" : "浅色"}
-						</Text>
-					</Pressable>
-				) : null}
-				{onSwitchToFullWeb ? (
-					<Pressable
-						style={[styles.pillBtn, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-						onPress={onSwitchToFullWeb}
-					>
-						<Text style={[styles.pillBtnText, { color: theme.textDim }]}>完整</Text>
-					</Pressable>
-				) : null}
-				<Pressable
-					style={[styles.pillBtn, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-					onPress={() => setCanvasOpen(true)}
-				>
-					<Text style={[styles.pillBtnText, { color: theme.textDim }]}>
-						画布{canvasNodeCount > 0 ? ` ${canvasNodeCount}` : ""}
-					</Text>
-				</Pressable>
 				<Pressable style={[styles.voiceBtn, { backgroundColor: theme.accent }]} onPress={() => setVoiceOpen(true)}>
 					<Text style={[styles.voiceBtnText, { color: theme.onAccent }]}>语音</Text>
 				</Pressable>
@@ -1101,12 +1228,7 @@ export function ChatScreen({
 
 			{/* 审批强提醒卡片 */}
 			{approval ? (
-				<View
-					style={[
-						styles.approvalBanner,
-						{ backgroundColor: theme.amberBg, borderBottomColor: theme.amberBorder },
-					]}
-				>
+				<View style={[styles.approvalBanner, { backgroundColor: theme.amberBg, borderBottomColor: theme.amberBorder }]}>
 					<Text style={[styles.approvalTitle, { color: theme.amber }]}>! 需要审批 · {approval.toolName}</Text>
 					<Text style={[styles.approvalArgs, { color: theme.text }]} numberOfLines={3}>
 						{approval.argsSummary}
@@ -1186,10 +1308,7 @@ export function ChatScreen({
 													return (
 														<Pressable
 															key={`${item.id}-${idx}-i-${pIdx}`}
-															style={[
-																styles.userImgWrap,
-																{ borderColor: theme.border, backgroundColor: theme.bgElev },
-															]}
+															style={[styles.userImgWrap, { borderColor: theme.border, backgroundColor: theme.bgElev }]}
 															onPress={() => setPreviewImageUrl(resolvedUrl)}
 														>
 															<Image
@@ -1245,9 +1364,7 @@ export function ChatScreen({
 										</>
 									) : null}
 									{item.ts ? (
-										<Text style={[styles.userFootStamp, { color: theme.textFaint }]}>
-											{formatClockTime(item.ts)}
-										</Text>
+										<Text style={[styles.userFootStamp, { color: theme.textFaint }]}>{formatClockTime(item.ts)}</Text>
 									) : null}
 								</View>
 							</View>
@@ -1301,10 +1418,7 @@ export function ChatScreen({
 								{actions.slice(0, 5).map((act) => (
 									<Pressable
 										key={act.id}
-										style={[
-											styles.actionChip,
-											{ backgroundColor: theme.bgElev, borderColor: theme.border },
-										]}
+										style={[styles.actionChip, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
 										onPress={() => {
 											void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 											void sendTextNow(act.prompt);
@@ -1321,16 +1435,16 @@ export function ChatScreen({
 				/>
 			)}
 
-			{/* 底部 Web 同款输入区：上方轻巧工具条（模型 / 思考 / 审批 / 图片）+ 下方一体化圆角输入框 */}
+			{/* 底部 Web 同款输入区：上方轻巧工具条（项目/分支 + 想想 + 提示词）+ 下方一体化圆角输入框 */}
 			<View style={[styles.composerDock, { backgroundColor: theme.bg }]}>
-				{/* 输入框上方工具栏（`.composer-topbar`）：当前模型、思考强度、审批模式、图片附件 */}
+				{/* 输入框上方工具栏 */}
 				<ScrollView
 					horizontal
 					showsHorizontalScrollIndicator={false}
 					contentContainerStyle={styles.composerTopbar}
 					keyboardShouldPersistTaps="handled"
 				>
-					<Pressable
+					<View
 						style={[
 							styles.toolChip,
 							{
@@ -1338,65 +1452,63 @@ export function ChatScreen({
 								borderColor: theme.border,
 							},
 						]}
-						onPress={() => {
-							if (models.length > 0) setModelPickerOpen(true);
-						}}
 					>
 						<View style={[styles.modelDot, { backgroundColor: theme.accent }]} />
 						<Text style={[styles.toolChipText, { color: theme.text }]} numberOfLines={1}>
-							{currentModelLabel}
+							{gitBranch ? `${currentProjectName} · ${gitBranch}` : currentProjectName}
 						</Text>
-						{models.length > 1 ? (
-							<Text style={[styles.toolChipCaret, { color: theme.textFaint }]}>▾</Text>
-						) : null}
-					</Pressable>
-
-					{thinkingLevels.length > 0 ? (
-						<Pressable
-							style={[styles.toolChip, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-							onPress={() => {
-								void Haptics.selectionAsync();
-								setThinkingPickerOpen(true);
-							}}
-						>
-							<Text style={[styles.toolChipText, { color: theme.textDim }]}>
-								思考 · {formatThinkingLevel(thinkingLevel)}
-							</Text>
-							<Text style={[styles.toolChipCaret, { color: theme.textFaint }]}>▾</Text>
-						</Pressable>
-					) : null}
+					</View>
 
 					<Pressable
 						style={[
 							styles.toolChip,
 							{
-								backgroundColor: approvalMode === "allow" ? theme.bgElev : theme.amberBg,
-								borderColor: approvalMode === "allow" ? theme.border : theme.amberBorder,
+								backgroundColor: theme.bgElev,
+								borderColor: theme.border,
+								opacity: thinkBusy || isBusy || !activeConversationId ? 0.5 : 1,
 							},
 						]}
-						onPress={handleToggleApprovalMode}
+						onPress={handleTriggerThink}
+						disabled={thinkBusy || isBusy || !activeConversationId}
 					>
-						<Text
-							style={[
-								styles.toolChipText,
-								{ color: approvalMode === "allow" ? theme.green : theme.amber },
-							]}
-						>
-							{approvalMode === "allow" ? "自动放行" : "执行询问"}
+						<Text style={[styles.toolChipText, { color: theme.textDim }]}>
+							{thinkBusy ? "想想…" : "想想"}
 						</Text>
 					</Pressable>
 
 					<Pressable
 						style={[styles.toolChip, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
-						onPress={openPhotoPicker}
-						disabled={uploading}
+						onPress={() => {
+							void Haptics.selectionAsync();
+							setPromptsOpen(true);
+						}}
 					>
-						{uploading ? (
-							<ActivityIndicator color={theme.accent} size="small" style={{ transform: [{ scale: 0.7 }] }} />
-						) : (
-							<Text style={[styles.toolChipText, { color: theme.textDim }]}>+ 图片</Text>
-						)}
+						<Text style={[styles.toolChipText, { color: theme.textDim }]}>提示词</Text>
 					</Pressable>
+
+					{(snapshot?.settings?.quickPhrases ?? []).map((phrase, idx) => {
+						const phraseText = typeof phrase === "string" ? phrase : (phrase?.text ?? "");
+						if (!phraseText.trim()) return null;
+						return (
+							<Pressable
+								key={`${phraseText}-${idx}`}
+								style={[styles.toolChip, { backgroundColor: theme.bgElev, borderColor: theme.border }]}
+								onPress={() => {
+									void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+									void sendTextNow(phraseText);
+								}}
+								onLongPress={() => {
+									void Haptics.selectionAsync();
+									setDraft((prev) => (prev ? `${prev} ${phraseText}` : phraseText));
+								}}
+								disabled={isBusy}
+							>
+								<Text style={[styles.toolChipText, { color: theme.textDim }]} numberOfLines={1}>
+									{phraseText}
+								</Text>
+							</Pressable>
+						);
+					})}
 				</ScrollView>
 
 				{/* 一体化 Web `.composer` 圆角框 */}
@@ -1410,20 +1522,14 @@ export function ChatScreen({
 					]}
 				>
 					{attachments.length > 0 ? (
-						<ScrollView
-							horizontal
-							showsHorizontalScrollIndicator={false}
-							contentContainerStyle={styles.attachBar}
-						>
+						<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachBar}>
 							{attachments.map((att) => (
 								<Pressable
 									key={att.id}
 									style={[styles.attachChip, { backgroundColor: theme.bg, borderColor: theme.border }]}
 									onPress={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
 								>
-									{att.localUri ? (
-										<Image source={{ uri: att.localUri }} style={styles.attachThumb} />
-									) : null}
+									{att.localUri ? <Image source={{ uri: att.localUri }} style={styles.attachThumb} /> : null}
 									<Text style={[styles.attachChipText, { color: theme.textDim }]} numberOfLines={1}>
 										{att.name} ×
 									</Text>
@@ -1433,8 +1539,19 @@ export function ChatScreen({
 					) : null}
 
 					<View style={styles.composerRow}>
-						<Pressable style={styles.inlineMicBtn} onPress={() => setVoiceOpen(true)}>
-							<Text style={[styles.inlineMicIcon, { color: theme.textFaint }]}>🎙</Text>
+						<Pressable
+							style={[
+								styles.inlineMicBtn,
+								dictating && {
+									backgroundColor: theme.redBg,
+									borderColor: theme.red,
+									borderWidth: 1,
+									borderRadius: 16,
+								},
+							]}
+							onPress={() => void toggleInlineDictation()}
+						>
+							{dictating ? <StopGlyph color={theme.red} /> : <MicGlyph color={theme.textFaint} />}
 						</Pressable>
 
 						<TextInput
@@ -1468,10 +1585,7 @@ export function ChatScreen({
 								disabled={!hasSendContent || sending}
 							>
 								<Text
-									style={[
-										styles.sendBtnText,
-										{ color: hasSendContent && !sending ? theme.onAccent : theme.textFaint },
-									]}
+									style={[styles.sendBtnText, { color: hasSendContent && !sending ? theme.onAccent : theme.textFaint }]}
 								>
 									{isBusy ? "插话" : "发送"}
 								</Text>
@@ -1505,30 +1619,6 @@ export function ChatScreen({
 				</Pressable>
 			</Modal>
 
-			<ModelPickerModal
-				visible={modelPickerOpen}
-				models={models}
-				currentModelId={snapshot?.model}
-				theme={theme}
-				onSelect={(modelId) => {
-					void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-					void client.setModel(modelId, activeConversationId ?? undefined);
-				}}
-				onClose={() => setModelPickerOpen(false)}
-			/>
-
-			<ThinkingPickerModal
-				visible={thinkingPickerOpen}
-				levels={thinkingLevels}
-				currentLevel={thinkingLevel}
-				theme={theme}
-				onSelect={(level) => {
-					void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-					void client.setThinkingLevel(level);
-				}}
-				onClose={() => setThinkingPickerOpen(false)}
-			/>
-
 			<SessionsModal
 				visible={sessionsOpen}
 				snapshot={snapshot}
@@ -1540,7 +1630,53 @@ export function ChatScreen({
 				onToggleTheme={onToggleTheme}
 			/>
 
-			<CanvasModal visible={canvasOpen} canvas={snapshot?.canvas} theme={theme} onClose={() => setCanvasOpen(false)} />
+			<Modal visible={promptsOpen} transparent animationType="fade" onRequestClose={() => setPromptsOpen(false)}>
+				<Pressable style={styles.pickerBackdrop} onPress={() => setPromptsOpen(false)}>
+					<Pressable
+						style={[styles.pickerSheet, { backgroundColor: theme.bg, borderColor: theme.border }]}
+						onPress={(e) => e.stopPropagation()}
+					>
+						<View style={[styles.pickerHead, { borderBottomColor: theme.border }]}>
+							<Text style={[styles.pickerTitle, { color: theme.text }]}>快捷提示词</Text>
+							<Pressable style={styles.pickerCloseBtn} onPress={() => setPromptsOpen(false)}>
+								<Text style={[styles.pickerCloseText, { color: theme.accent }]}>关闭</Text>
+							</Pressable>
+						</View>
+						<ScrollView style={styles.pickerList}>
+							{(snapshot?.settings?.templates ?? []).filter((tpl) => !tpl.hidden).length === 0 ? (
+								<Text style={[styles.pickerEmpty, { color: theme.textFaint }]}>
+									暂无提示词模板，可在电脑端「提示词」里添加。
+								</Text>
+							) : (
+								(snapshot?.settings?.templates ?? [])
+									.filter((tpl) => !tpl.hidden)
+									.map((tpl) => (
+										<Pressable
+											key={tpl.id}
+											style={[styles.pickerRow, { borderColor: theme.border }]}
+											onPress={() => {
+												setPromptsOpen(false);
+												void Haptics.selectionAsync();
+												setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${tpl.text}` : tpl.text));
+											}}
+										>
+											<View style={styles.pickerRowText}>
+												<Text style={[styles.pickerLabel, { color: theme.text }]} numberOfLines={1}>
+													{tpl.name}
+												</Text>
+												{tpl.description || tpl.text ? (
+													<Text style={[styles.pickerId, { color: theme.textFaint }]} numberOfLines={2}>
+														{tpl.description || tpl.text}
+													</Text>
+												) : null}
+											</View>
+										</Pressable>
+									))
+							)}
+						</ScrollView>
+					</Pressable>
+				</Pressable>
+			</Modal>
 
 			<VoiceCallModal
 				visible={voiceOpen}
@@ -1619,9 +1755,14 @@ const styles = StyleSheet.create({
 	btnDeny: { backgroundColor: "#dc2626" },
 	approvalBtnText: { color: "#ffffff", fontSize: 12.5, fontWeight: "700" },
 
+	/**
+	 * 对话流留白：与 web 手机壳一致 —— 左右 10（responsive.css:132-137）、
+	 * 顶部 24（chat.css:72-73 给首个气泡的呼吸）、条间距 14。
+	 * 以前左右是 14：手机上比网页版窄一截，同一段话换行位置都不一样。
+	 */
 	listContent: {
-		paddingHorizontal: 14,
-		paddingTop: 12,
+		paddingHorizontal: 10,
+		paddingTop: 24,
 		paddingBottom: 12,
 		gap: 14,
 	},
@@ -1666,25 +1807,27 @@ const styles = StyleSheet.create({
 		flexDirection: "row",
 		alignItems: "center",
 		flexWrap: "wrap",
-		gap: 10,
-		marginTop: 4,
+		gap: 6,
+		marginTop: 8,
+		paddingTop: 6,
+		borderTopWidth: StyleSheet.hairlineWidth,
 	},
 	msgUsageText: {
-		fontSize: 11,
+		fontSize: 10,
 		fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
 	},
 	footActionBtn: {
 		paddingVertical: 1,
 	},
 	footActionText: {
-		fontSize: 11.5,
+		fontSize: 10.5,
 		fontWeight: "500",
 	},
 	footActionActive: {
 		fontWeight: "700",
 	},
 	footStampRight: {
-		fontSize: 11,
+		fontSize: 10,
 		marginLeft: "auto",
 	},
 
@@ -1863,9 +2006,9 @@ const styles = StyleSheet.create({
 	},
 
 	composerBox: {
-		marginHorizontal: 12,
+		marginHorizontal: 10,
 		borderWidth: 1,
-		borderRadius: 10,
+		borderRadius: 12,
 		overflow: "hidden",
 	},
 	attachBar: {
@@ -1905,15 +2048,15 @@ const styles = StyleSheet.create({
 
 	composerRow: {
 		flexDirection: "row",
-		alignItems: "flex-end",
-		paddingHorizontal: 7,
+		alignItems: "center",
+		paddingHorizontal: 8,
 		paddingVertical: 6,
 		gap: 6,
 	},
 	inlineMicBtn: {
-		width: 30,
-		height: 32,
-		borderRadius: 8,
+		width: 34,
+		height: 34,
+		borderRadius: 17,
 		justifyContent: "center",
 		alignItems: "center",
 	},
@@ -1922,13 +2065,13 @@ const styles = StyleSheet.create({
 	},
 	composerInput: {
 		flex: 1,
-		minHeight: 32,
+		minHeight: 36,
 		maxHeight: 132,
 		paddingHorizontal: 4,
-		paddingTop: Platform.OS === "ios" ? 6 : 4,
-		paddingBottom: Platform.OS === "ios" ? 6 : 4,
-		fontSize: 15,
-		lineHeight: 21,
+		paddingTop: Platform.OS === "ios" ? 7 : 6,
+		paddingBottom: Platform.OS === "ios" ? 7 : 6,
+		fontSize: 16,
+		lineHeight: 22,
 	},
 	sendBtn: {
 		borderRadius: 8,

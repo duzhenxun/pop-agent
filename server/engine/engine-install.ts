@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { appendToPath, pathSeparator } from "../util/desktop.js";
 import { findExecutable, resolveCli } from "../util/spawn-cli.js";
-import { ENGINE_SPECS, type AnyEngineKey } from "./engine-specs.js";
+import { ENGINE_SPECS, type AnyEngineKey, type EngineInstallCommand } from "./engine-specs.js";
 
 /** 安装目标就是工作台自己的 npm prefix（与 install.sh 一致） */
 export function npmPrefix(dataDir: string): string {
@@ -85,11 +85,20 @@ export type EngineStatus = {
 	installed: boolean;
 	/** 用的是什么（可执行文件路径 / pi 的模块路径）；没装为 null */
 	path: string | null;
-	/** 界面上给不给「安装」按钮（dsh 没有公开 npm 包 → 不给，只给去向） */
+	/** 界面上给不给「安装」按钮（没有公开 npm 包的引擎不给，只给去向） */
 	installable: boolean;
+	/** 识别的可执行文件名 */
+	bins: string[];
+	/** 可手动指向可执行文件的环境变量名 */
+	binEnv: string;
+	/** 推荐的终端安装命令清单（可直接复制） */
+	commands: EngineInstallCommand[];
 	/** 用户不想点按钮时的自己动手版 */
 	guide: string[];
+	/** 官方文档或下载页链接 */
+	docsUrl?: string;
 	afterInstall?: string;
+	afterInstallEn?: string;
 };
 
 /**
@@ -116,8 +125,13 @@ export function engineStatus(
 		name: engine,
 		label: spec.label,
 		installable: spec.packages.length > 0,
+		bins: spec.bins,
+		binEnv: spec.binEnv,
+		commands: spec.commands,
 		guide: spec.guide,
+		...(spec.docsUrl ? { docsUrl: spec.docsUrl } : {}),
 		...(spec.afterInstall ? { afterInstall: spec.afterInstall } : {}),
+		...(spec.afterInstallEn ? { afterInstallEn: spec.afterInstallEn } : {}),
 	};
 
 	if (spec.inProcess) {

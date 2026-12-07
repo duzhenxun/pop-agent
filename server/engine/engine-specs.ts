@@ -33,6 +33,15 @@ export type EngineKey = "codex" | "agy" | "dsh" | "opencode" | "claude";
 /** 全部引擎：pi 是默认那个，也在同一个「缺了就装」的机制里（ADR-0052 §4） */
 export type AnyEngineKey = "pi" | EngineKey;
 
+export type EngineInstallCommand = {
+	/** 命令用途说明（如「npm 全局安装」「1. 安装本体」） */
+	label: string;
+	/** 英文用途说明 */
+	labelEn?: string;
+	/** 可直接复制到终端执行的命令 */
+	command: string;
+};
+
 export type EngineSpec = {
 	label: string;
 	/** 认哪些命令（第一个是首选；claude 的 ACP 适配器改过名，两个都得认） */
@@ -45,12 +54,21 @@ export type EngineSpec = {
 	 */
 	packages: string[];
 	/**
+	 * 可直接复制到终端执行的安装命令清单（前端未安装弹窗逐条展示 + 复制按钮）。
+	 * 没有单行 CLI 安装命令的引擎（如 Antigravity 桌面端）留空，改用 `guide` + `docsUrl`。
+	 */
+	commands: EngineInstallCommand[];
+	/**
 	 * 安装引导：**给用户看的**，不是我们要执行的动作（ADR-0052）。
 	 * 每条都是用户自己去终端里跑的命令 / 自己的安装渠道。
 	 */
 	guide: string[];
-	/** 光装它还不足以跑起来的部分（Claude 的适配器只是个壳，本体得另装并登录） */
+	/** 官方文档或下载页链接 */
+	docsUrl?: string;
+	/** 光装它还不足以跑起来的部分（如需要登录账号或安装本体） */
 	afterInstall?: string;
+	/** `afterInstall` 的英文版 */
+	afterInstallEn?: string;
 	/**
 	 * true = 这个引擎是**以模块**被工作台使用的（pi 走 SDK，进程内跑），不是靠 PATH 找命令。
 	 * 判「装没装」时不能查 PATH，要查模块能不能解析出来。
@@ -64,7 +82,14 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		bins: ["pi"],
 		binEnv: "POP_AGENT_PI_BIN",
 		packages: ["@earendil-works/pi-coding-agent"],
-		guide: ["npm i -g --prefix ~/.pop-agent @earendil-works/pi-coding-agent"],
+		commands: [
+			{
+				label: "安装到 ~/.pop-agent（推荐，无需 sudo）",
+				labelEn: "Install into ~/.pop-agent (recommended, no sudo)",
+				command: "npm install -g --prefix ~/.pop-agent @earendil-works/pi-coding-agent",
+			},
+		],
+		guide: ["npm install -g --prefix ~/.pop-agent @earendil-works/pi-coding-agent"],
 		inProcess: true,
 	},
 	codex: {
@@ -72,38 +97,103 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		bins: ["codex"],
 		binEnv: "POP_AGENT_CODEX_BIN",
 		packages: ["@openai/codex"],
-		guide: ["npm i -g @openai/codex（或按 Codex 官方文档用它的安装方式）"],
+		commands: [
+			{
+				label: "npm 全局安装",
+				labelEn: "Install via npm",
+				command: "npm install -g @openai/codex",
+			},
+			{
+				label: "Homebrew（macOS）",
+				labelEn: "Homebrew (macOS)",
+				command: "brew install --cask codex",
+			},
+		],
+		guide: ["npm install -g @openai/codex（macOS 也可用 brew install --cask codex）"],
+		docsUrl: "https://github.com/openai/codex",
+		afterInstall: "装好后在终端运行 codex 登录账号，或在环境变量里配置 OPENAI_API_KEY",
+		afterInstallEn: "After installing, run `codex` in your terminal to sign in, or set OPENAI_API_KEY.",
 	},
 	agy: {
 		label: "Antigravity",
 		bins: ["agy"],
 		binEnv: "POP_AGENT_AGY_BIN",
 		packages: [],
-		guide: ["安装 Google Antigravity 桌面端或 agy CLI（见 https://antigravity.google/docs/getting-started）"],
+		commands: [],
+		guide: [
+			"前往官网下载并安装 Google Antigravity 桌面端或 agy CLI（https://antigravity.google/docs/getting-started）",
+			"安装完成后确认终端能运行 agy --version，或设置 POP_AGENT_AGY_BIN 指向 agy 可执行文件",
+		],
+		docsUrl: "https://antigravity.google/docs/getting-started",
+		afterInstall: "安装后请先登录 Google Antigravity 账号，再切回此引擎",
+		afterInstallEn: "Sign in to Google Antigravity before switching to this engine.",
 	},
 	dsh: {
-		label: "DeepSeek Harness",
+		label: "DeepSeek",
 		bins: ["dsh"],
 		binEnv: "POP_AGENT_DSH_BIN",
-		// 没有公开的 npm 包：界面上不给「安装」按钮，只给去向
-		packages: [],
-		guide: ["按 DeepSeek Harness 自己的文档安装（它没有公开的 npm 包）"],
+		packages: ["@deepseek-ai/dsh"],
+		commands: [
+			{
+				label: "npm 全局安装",
+				labelEn: "Install via npm",
+				command: "npm install -g @deepseek-ai/dsh",
+			},
+			{
+				label: "安装到 ~/.pop-agent（不碰系统全局）",
+				labelEn: "Install into ~/.pop-agent (isolated prefix)",
+				command: "npm install -g --prefix ~/.pop-agent @deepseek-ai/dsh",
+			},
+		],
+		guide: ["npm install -g @deepseek-ai/dsh（需要 Node ≥ 22）"],
+		docsUrl: "https://github.com/deepseek-ai/deepseek-harness",
+		afterInstall: "装好后在终端运行 dsh web 登录 DeepSeek 账号，或在环境里配置 DEEPSEEK_API_KEY",
+		afterInstallEn: "After installing, run `dsh web` to sign in with your DeepSeek account, or set DEEPSEEK_API_KEY.",
 	},
 	opencode: {
 		label: "opencode",
 		bins: ["opencode"],
 		binEnv: "POP_AGENT_OPENCODE_BIN",
 		packages: ["opencode-ai"],
-		guide: ["npm i -g opencode-ai（或用它官方的安装脚本）"],
+		commands: [
+			{
+				label: "npm 全局安装",
+				labelEn: "Install via npm",
+				command: "npm install -g opencode-ai",
+			},
+			{
+				label: "官方安装脚本（macOS / Linux）",
+				labelEn: "Official installer (macOS / Linux)",
+				command: "curl -fsSL https://opencode.ai/install | bash",
+			},
+		],
+		guide: ["npm install -g opencode-ai（或 curl -fsSL https://opencode.ai/install | bash）"],
+		docsUrl: "https://opencode.ai/docs",
+		afterInstall: "装好后在终端运行 opencode 完成模型与供应商凭据配置",
+		afterInstallEn: "After installing, run `opencode` in your terminal to configure your provider credentials.",
 	},
 	claude: {
 		label: "Claude Code",
 		bins: ["claude-code-acp", "claude-agent-acp"],
 		binEnv: "POP_AGENT_CLAUDE_BIN",
 		packages: ["@agentclientprotocol/claude-agent-acp", "@zed-industries/claude-code-acp"],
+		commands: [
+			{
+				label: "1. 安装 Claude Code 本体",
+				labelEn: "1. Install Claude Code CLI",
+				command: "npm install -g @anthropic-ai/claude-code",
+			},
+			{
+				label: "2. 安装 ACP 适配器",
+				labelEn: "2. Install ACP adapter",
+				command: "npm install -g @agentclientprotocol/claude-agent-acp",
+			},
+		],
 		// 适配器改过名：新名在前、旧名在后，两个都写给人看
-		guide: ["npm i -g @agentclientprotocol/claude-agent-acp（旧名 @zed-industries/claude-code-acp）"],
+		guide: ["npm install -g @anthropic-ai/claude-code && npm install -g @agentclientprotocol/claude-agent-acp（旧名 @zed-industries/claude-code-acp）"],
+		docsUrl: "https://docs.anthropic.com/en/docs/claude-code",
 		afterInstall: "Claude Code 本体（`claude`）也要装好并登录一次，适配器只是它的 ACP 外壳",
+		afterInstallEn: "Install and sign in to Claude Code (`claude`) as well — the adapter is only its ACP wrapper.",
 	},
 };
 
@@ -124,11 +214,15 @@ export function isEngineKey(value: string): value is EngineKey {
 export function missingEngineMessage(engine: EngineKey): string {
 	const spec = ENGINE_SPECS[engine];
 	const bins = spec.bins.join(" / ");
-	const parts = [
-		`没有找到 ${bins}：这台机器上没有 ${spec.label}`,
-		`在引擎切换面板里点「安装」即可（装到 ~/.pop-agent，你自己的 npm 目录：不碰系统、不用 sudo）`,
-		`也可以你自己装：${spec.guide.join("；")}（装好后 PATH 里能找到 ${spec.bins[0]} 就行），或设 ${spec.binEnv} 指向它`,
-	];
+	const parts = [`没有找到 ${bins}：这台机器上没有 ${spec.label}`];
+	if (spec.packages.length > 0) {
+		parts.push(`在引擎切换面板里点「安装」即可（装到 ~/.pop-agent，你自己的 npm 目录：不碰系统、不用 sudo）`);
+	}
+	const manual =
+		spec.commands.length > 0
+			? spec.commands.map((item) => item.command).join(" 或 ")
+			: spec.guide.join("；");
+	parts.push(`也可以你自己装：${manual}（装好后 PATH 里能找到 ${spec.bins[0]} 就行），或设 ${spec.binEnv} 指向它`);
 	if (spec.afterInstall) parts.push(spec.afterInstall);
 	return parts.join("。");
 }

@@ -1,0 +1,1024 @@
+use serde::Deserialize;
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::image::Image;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
+use tauri::window::Color;
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const BRAND_NAME: &str = "PopAgent";
+const DEFAULT_DATA_DIR_NAME: &str = ".pop-agent";
+const READY_MARKER: &str = "__POP_AGENT_READY__";
+const READY_TIMEOUT_SECS: u64 = 60;
+const RELEASES_URL: &str = "https://github.com/duzhenxun/pop-agent/releases";
+
+/// Probe script matching electron/main.ts: verify Node >= 22.19, zstd support, and node-pty.
+const PROBE_SCRIPT: &str = r#"
+const out = { node: process.versions.node, zstd: false, pty: false, ptyError: null };
+try { out.zstd = typeof require("node:zlib").zstdDecompressSync === "function"; } catch {}
+try { require("node-pty"); out.pty = true; } catch (error) { out.ptyError = String(error && error.message); }
+process.stdout.write(JSON.stringify(out));
+"#;
+
+/// macOS overlay titlebar drag helper (WKWebView does not support `-webkit-app-region: drag`).
+#[cfg(target_os = "macos")]
+const DRAG_INIT_SCRIPT: &str = r#"
+(() => {
+  if (window.__popAgentTauriDragInit) return;
+  window.__popAgentTauriDragInit = true;
+  const DRAG_SELECTOR = ".appbar, .appbar-main, .appbar-side, .appbar-drag, .sidebar-drag, .sidebar-brand, .big-modal-topbar";
+  const NO_DRAG_SELECTOR = [
+    "button", "a", "input", "textarea", "select", "option", "label",
+    "[role='button']", "[contenteditable]", ".no-drag",
+    ".newchat-pill-icon", ".newchat-pill-label",
+    ".big-page-aside-back", ".big-modal-head", ".big-modal-topbar-close",
+    ".modal", ".modal-backdrop", ".proj-menu", ".pi-menu",
+    ".toast", ".image-viewer-backdrop", ".preview-panel", ".preview-rail"
+  ].join(",");
+
+  const isDragTarget = (target) => {
+    if (!(target instanceof Element)) return false;
+    if (target.closest(NO_DRAG_SELECTOR)) return false;
+    const region = target.closest(DRAG_SELECTOR);
+    if (!region) return false;
+    // Match app-bar.css rule: flipped split main bar is non-draggable
+    if (region.classList.contains("appbar-main") && target.closest(".app-split.app-flip")) return false;
+    return true;
+  };
+
+  window.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (!isDragTarget(e.target)) return;
+    const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+    if (typeof invoke !== "function") return;
+    if (e.detail === 2) {
+      invoke("plugin:window|toggle_maximize").catch(() => {});
+    } else {
+      invoke("plugin:window|start_dragging").catch(() => {});
+    }
+  });
+})();
+"#;
+
+#[derive(Debug, Clone, Deserialize)]
+struct ReadyInfo {
+    #[allow(dead_code)]
+    port: u16,
+    #[allow(dead_code)]
+    pid: u32,
+    url: String,
+    reused: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeInfo {
+    node: String,
+    zstd: bool,
+    pty: bool,
+    #[serde(rename = "ptyError")]
+    pty_error: Option<String>,
+}
+
+struct NodeCandidate {
+    label: String,
+    file: PathBuf,
+}
+
+struct DesktopState {
+    server_child: Mutex<Option<Child>>,
+    server_url: Mutex<Option<String>>,
+    last_window: Mutex<Option<String>>,
+    quitting: AtomicBool,
+    next_win_id: AtomicU64,
+}
+
+impl DesktopState {
+    fn new() -> Self {
+        Self {
+            server_child: Mutex::new(None),
+            server_url: Mutex::new(None),
+            last_window: Mutex::new(None),
+            quitting: AtomicBool::new(false),
+            next_win_id: AtomicU64::new(1),
+        }
+    }
+}
+
+/// Strip Windows UNC prefix `\\?\` so Node.js & child tools never choke on it.
+fn clean_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let text = path.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn home_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    PathBuf::from(".")
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(from_env) = std::env::var("POP_AGENT_DATA_DIR") {
+        let trimmed = from_env.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    home_dir().join(DEFAULT_DATA_DIR_NAME)
+}
+
+fn current_password() -> Option<String> {
+    let text = fs::read_to_string(data_dir().join("password")).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Resolve resources root:
+/// - Dev mode: check `POP_AGENT_DEV_ROOT`, cwd, or parents of cwd/exe for `dist/server/cli.js`
+/// - Bundled mode: `app.path().resource_dir()`
+fn resolve_resources_root(app: &AppHandle) -> PathBuf {
+    if let Ok(explicit) = std::env::var("POP_AGENT_DEV_ROOT") {
+        let p = PathBuf::from(explicit);
+        if p.join("dist").join("server").join("cli.js").exists() {
+            return clean_path(&p);
+        }
+    }
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let cleaned = clean_path(&res_dir);
+        if cleaned.join("dist").join("server").join("cli.js").exists() {
+            return cleaned;
+        }
+    }
+
+    // Fallback for `tauri dev` / `cargo run`: search upward from cwd and executable dir.
+    let mut seeds = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            seeds.push(parent.to_path_buf());
+        }
+    }
+    for seed in seeds {
+        let mut cur: Option<&Path> = Some(seed.as_path());
+        for _ in 0..6 {
+            if let Some(dir) = cur {
+                if dir.join("dist").join("server").join("cli.js").exists() {
+                    return clean_path(dir);
+                }
+                cur = dir.parent();
+            }
+        }
+    }
+
+    app.path()
+        .resource_dir()
+        .map(|p| clean_path(&p))
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn runtime_dir_node(dir: &Path) -> Option<NodeCandidate> {
+    let candidates = [
+        dir.join("bin").join("node"),
+        dir.join("node"),
+        dir.join("node.exe"),
+        dir.join("bin").join("node.exe"),
+    ];
+    for file in candidates {
+        if file.exists() {
+            return Some(NodeCandidate {
+                label: format!("内置运行时（{}）", dir.display()),
+                file,
+            });
+        }
+    }
+    None
+}
+
+fn node_candidates(resources_root: &Path) -> Vec<NodeCandidate> {
+    let mut list = Vec::new();
+
+    if let Ok(explicit) = std::env::var("POP_AGENT_NODE_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            list.push(NodeCandidate {
+                label: "POP_AGENT_NODE_BIN".to_string(),
+                file: PathBuf::from(trimmed),
+            });
+        }
+    }
+
+    if let Some(bundled) = runtime_dir_node(&resources_root.join("node-runtime")) {
+        list.push(bundled);
+    }
+
+    if let Some(installed) = runtime_dir_node(&data_dir().join("node")) {
+        list.push(installed);
+    }
+
+    let path_bin = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    list.push(NodeCandidate {
+        label: "PATH 里的 node".to_string(),
+        file: PathBuf::from(path_bin),
+    });
+
+    // macOS GUI apps launched from Finder have a minimal PATH; probe common install paths as fallback.
+    #[cfg(target_os = "macos")]
+    {
+        for extra in ["/opt/homebrew/bin/node", "/usr/local/bin/node"] {
+            let p = PathBuf::from(extra);
+            if p.exists() {
+                list.push(NodeCandidate {
+                    label: format!("系统路径（{}）", extra),
+                    file: p,
+                });
+            }
+        }
+    }
+
+    list
+}
+
+fn new_hidden_command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn probe_node(candidate: &NodeCandidate, resources_root: &Path) -> Result<String, String> {
+    let mut cmd = new_hidden_command(&candidate.file);
+    cmd.args(["-e", PROBE_SCRIPT])
+        .current_dir(resources_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let last = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        return Err(if last.is_empty() {
+            format!("退出码 {:?}", output.status.code())
+        } else {
+            last
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let info: ProbeInfo = serde_json::from_str(&stdout)
+        .map_err(|_| format!("自检输出看不懂：{}", &stdout.chars().take(120).collect::<String>()))?;
+
+    let mut parts = info.node.split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if major < 22 || (major == 22 && minor < 19) {
+        return Err(format!("node {} 太旧（要 ≥ 22.19）", info.node));
+    }
+    if !info.zstd {
+        return Err(format!("node {} 没有 zlib.zstdDecompressSync", info.node));
+    }
+    if !info.pty {
+        // Only require node-pty if it is installed in resources_root/node_modules
+        let pty_dir = resources_root.join("node_modules").join("node-pty");
+        if pty_dir.exists() {
+            return Err(format!(
+                "node {} 加载不了 node-pty：{}",
+                info.node,
+                info.pty_error.unwrap_or_default()
+            ));
+        }
+    }
+
+    Ok(format!("node {}", info.node))
+}
+
+fn select_node(resources_root: &Path) -> Result<PathBuf, String> {
+    let mut rejected = Vec::new();
+    for candidate in node_candidates(resources_root) {
+        match probe_node(&candidate, resources_root) {
+            Ok(_) => return Ok(candidate.file),
+            Err(reason) => rejected.push(format!("{} → {}", candidate.label, reason)),
+        }
+    }
+    Err(format!(
+        "找不到能用的 Node（工作台要 ≥ 22.19，且要能加载 node-pty）。试过：\n  {}\n\n请安装 Node 22+ 或使用内置运行时的完整安装包。",
+        rejected.join("\n  ")
+    ))
+}
+
+fn parse_ready_line(line: &str) -> Option<ReadyInfo> {
+    let text = line.trim();
+    let rest = text.strip_prefix(READY_MARKER)?.trim();
+    serde_json::from_str::<ReadyInfo>(rest).ok()
+}
+
+fn offline_page_data_url(reason: &str, target_url: &str) -> String {
+    let safe_reason = reason
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let target_json = serde_json::to_string(target_url).unwrap_or_else(|_| "\"\"".to_string());
+    let html = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{BRAND_NAME}</title>
+<style>
+  :root {{ color-scheme: dark }}
+  body {{ margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #141414; color: #e8e8e8; font: 14px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif }}
+  .box {{ max-width: 560px; padding: 0 28px }}
+  h1 {{ font-size: 17px; margin: 0 0 10px; font-weight: 600 }}
+  p {{ margin: 0 0 8px; color: #b9b9b9 }}
+  code {{ background: #ffffff14; padding: 1px 6px; border-radius: 5px; font-size: 12.5px }}
+  .reason {{ color: #ff9f7a; word-break: break-all }}
+  .tip {{ margin-top: 14px; font-size: 13px; color: #8d8d8d }}
+  .dot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #4f7cff;
+         margin-right: 6px; animation: blink 1.2s ease-in-out infinite }}
+  @keyframes blink {{ 50% {{ opacity: .2 }} }}
+</style>
+<div class="box">
+  <h1>工作台没连上后端服务</h1>
+  <p class="reason">{safe_reason}</p>
+  <p class="tip"><span class="dot"></span>正在自动重试，服务回来后会自动打开…</p>
+  <p class="tip">常见原因：终端里跑着的 <code>pop</code> 被关掉了；或者服务启动失败（查看 <code>~/.pop-agent/logs/pop-agent.log</code>）。</p>
+</div>
+<script>
+  const target = {target_json};
+  if (target) {{
+    setInterval(() => {{
+      fetch(target, {{ method: "GET", mode: "no-cors" }})
+        .then(() => {{ location.href = target; }})
+        .catch(() => {{}});
+    }}, 1500);
+  }}
+</script></html>"#
+    );
+    // Minimal percent-encoding for data URL
+    let mut encoded = String::with_capacity(html.len() * 2);
+    for b in html.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(*b as char);
+            }
+            _ => encoded.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    format!("data:text/html;charset=utf-8,{encoded}")
+}
+
+fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
+    let resources_root = resolve_resources_root(app);
+    let entry = resources_root.join("dist").join("server").join("cli.js");
+    if !entry.exists() {
+        return Err(format!(
+            "没找到服务入口：{}\n请先运行 `npm run build`。",
+            entry.display()
+        ));
+    }
+    let web_dist = resources_root.join("web").join("dist");
+    let runtime_dir = resources_root.join("node-runtime");
+    let node_bin = select_node(&resources_root)?;
+
+    let mut cmd = new_hidden_command(&node_bin);
+    cmd.arg(&entry)
+        .current_dir(&resources_root)
+        .env("POP_AGENT_APP", "1")
+        .env("POP_AGENT_VERSION", app.package_info().version.to_string())
+        .env("POP_AGENT_WEB_DIST", &web_dist)
+        .env("FORCE_COLOR", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if runtime_dir.exists() {
+        cmd.env("POP_AGENT_RUNTIME_DIR", &runtime_dir);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 Node 服务失败（{}）：{}", node_bin.display(), e))?;
+
+    let stdout = child.stdout.take().ok_or("无法接管服务端 stdout")?;
+    let stderr = child.stderr.take().ok_or("无法接管服务端 stderr")?;
+
+    let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(48)));
+    let (tx, rx) = mpsc::channel::<ReadyInfo>();
+
+    {
+        let tail = Arc::clone(&tail);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(ready) = parse_ready_line(&line) {
+                    let _ = tx.send(ready);
+                }
+                let trimmed = line.trim_end();
+                if !trimmed.is_empty() {
+                    if let Ok(mut buf) = tail.lock() {
+                        buf.push_back(trimmed.to_string());
+                        while buf.len() > 40 {
+                            buf.pop_front();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let tail = Arc::clone(&tail);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim_end();
+                if !trimmed.is_empty() {
+                    if let Ok(mut buf) = tail.lock() {
+                        buf.push_back(trimmed.to_string());
+                        while buf.len() > 40 {
+                            buf.pop_front();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
+    loop {
+        if let Ok(ready) = rx.recv_timeout(Duration::from_millis(120)) {
+            let state = app.state::<DesktopState>();
+            if ready.reused {
+                // Reused an existing instance; the spawned launcher exits on its own.
+                let _ = child.wait();
+            } else {
+                *state.server_child.lock().unwrap() = Some(child);
+                spawn_exit_watcher(app.clone());
+            }
+            return Ok(ready);
+        }
+
+        if let Ok(Some(status)) = child.try_wait() {
+            // Drain channel once more in case ready line arrived right before exit (reused case).
+            if let Ok(ready) = rx.try_recv() {
+                return Ok(ready);
+            }
+            let recent = tail
+                .lock()
+                .map(|b| b.iter().cloned().collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default();
+            return Err(format!(
+                "服务进程退出了（code={:?}），没给出可用地址。最后的输出：\n{}",
+                status.code(),
+                recent
+            ));
+        }
+
+        if Instant::now() >= deadline {
+            kill_child(&mut child);
+            let recent = tail
+                .lock()
+                .map(|b| b.iter().cloned().collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default();
+            return Err(format!(
+                "{READY_TIMEOUT_SECS} 秒内服务没起来。最后的输出：\n{recent}"
+            ));
+        }
+    }
+}
+
+fn spawn_exit_watcher(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(800));
+        let state = app.state::<DesktopState>();
+        if state.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let exited_code = {
+            let mut guard = state.server_child.lock().unwrap();
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        *guard = None;
+                        Some(status.code())
+                    }
+                    _ => None,
+                }
+            } else {
+                return;
+            }
+        };
+        if let Some(code) = exited_code {
+            let target = state.server_url.lock().unwrap().clone().unwrap_or_default();
+            let reason = format!(
+                "后端服务已退出（退出码 {}）",
+                code.map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string())
+            );
+            let data_url = offline_page_data_url(&reason, &target);
+            if let Ok(url) = Url::parse(&data_url) {
+                for (_, win) in app.webview_windows() {
+                    let _ = win.navigate(url.clone());
+                }
+            }
+            return;
+        }
+    });
+}
+
+fn kill_child(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(target_os = "windows")]
+    {
+        let mut tk = Command::new("taskkill");
+        tk.args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = tk.status();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Graceful SIGTERM first so server releases lock & child pty processes cleanly.
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn stop_server(app: &AppHandle) {
+    let state = app.state::<DesktopState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    let child_opt = state.server_child.lock().unwrap().take();
+    if let Some(mut child) = child_opt {
+        kill_child(&mut child);
+    }
+}
+
+fn is_local_url(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" | "about" | "data" | "blob" => true,
+        "http" | "https" => matches!(
+            url.host_str(),
+            Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("tauri.localhost")
+        ),
+        _ => false,
+    }
+}
+
+fn desktop_user_agent() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) PopAgentDesktop/tauri".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) PopAgentDesktop/tauri".to_string()
+    }
+}
+
+fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
+    let target = match url_str.and_then(|u| Url::parse(u).ok()) {
+        Some(url) => WebviewUrl::External(url),
+        None => WebviewUrl::App(PathBuf::from("index.html")),
+    };
+
+    let mut width = 1320.0_f64;
+    let mut height = 880.0_f64;
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let work = monitor.work_area();
+        let logical_w = (work.size.width as f64) / scale;
+        let logical_h = (work.size.height as f64) / scale;
+        width = width.min((logical_w * 0.9).round()).max(900.0);
+        height = height.min((logical_h * 0.9).round()).max(600.0);
+    }
+
+    let app_for_nav = app.clone();
+    let app_for_new = app.clone();
+
+    let mut builder = WebviewWindowBuilder::new(app, label, target)
+        .title(BRAND_NAME)
+        .inner_size(width, height)
+        .min_inner_size(900.0, 600.0)
+        .center()
+        .resizable(true)
+        .maximizable(true)
+        .background_color(Color(20, 20, 20, 255))
+        .user_agent(&desktop_user_agent())
+        .on_navigation(move |url| {
+            if is_local_url(url) {
+                true
+            } else {
+                let _ = app_for_nav.opener().open_url(url.as_str(), None::<&str>);
+                false
+            }
+        })
+        .on_new_window(move |url, _features| {
+            if url.scheme() == "http" || url.scheme() == "https" {
+                let _ = app_for_new.opener().open_url(url.as_str(), None::<&str>);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        });
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .initialization_script(DRAG_INIT_SCRIPT);
+    }
+
+    if let Ok(win) = builder.build() {
+        let state = app.state::<DesktopState>();
+        *state.last_window.lock().unwrap() = Some(label.to_string());
+
+        let app_clone = app.clone();
+        let label_owned = label.to_string();
+        win.on_window_event(move |event| match event {
+            tauri::WindowEvent::Focused(true) => {
+                let state = app_clone.state::<DesktopState>();
+                *state.last_window.lock().unwrap() = Some(label_owned.clone());
+            }
+            tauri::WindowEvent::Destroyed => {
+                let state = app_clone.state::<DesktopState>();
+                let mut last = state.last_window.lock().unwrap();
+                if last.as_deref() == Some(label_owned.as_str()) {
+                    *last = app_clone
+                        .webview_windows()
+                        .keys()
+                        .find(|k| k.as_str() != label_owned.as_str())
+                        .cloned();
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+fn new_window(app: &AppHandle) {
+    let state = app.state::<DesktopState>();
+    let url = state.server_url.lock().unwrap().clone();
+    let id = state.next_win_id.fetch_add(1, Ordering::SeqCst);
+    let label = format!("win-{id}");
+    create_window(app, &label, url.as_deref());
+}
+
+fn show_main_window(app: &AppHandle) {
+    let state = app.state::<DesktopState>();
+    let preferred = state.last_window.lock().unwrap().clone();
+    if let Some(label) = preferred {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            return;
+        }
+    }
+    if let Some((_, win)) = app.webview_windows().into_iter().next() {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+    let url = state.server_url.lock().unwrap().clone();
+    create_window(app, "main", url.as_deref());
+}
+
+fn show_upgrade_dialog(app: &AppHandle) {
+    let version = app.package_info().version.to_string();
+    let app_clone = app.clone();
+    app.dialog()
+        .message(format!(
+            "PopAgent v{version}\n\n桌面 App：前往发布页下载最新安装包覆盖安装即可（会话与设置均保留）。\n命令行版本：执行 npm -g install pop-agent@latest 后重启服务。"
+        ))
+        .title("版本升级")
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "打开发布页".to_string(),
+            "关闭".to_string(),
+        ))
+        .show(move |confirmed| {
+            if confirmed {
+                let _ = app_clone.opener().open_url(RELEASES_URL, None::<&str>);
+            }
+        });
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let item_new = MenuItemBuilder::with_id("tray_new", "新建窗口").build(app)?;
+    let item_show = MenuItemBuilder::with_id("tray_show", "打开主窗口").build(app)?;
+    let item_browser = MenuItemBuilder::with_id("tray_browser", "在浏览器里打开").build(app)?;
+    let item_copy_url = MenuItemBuilder::with_id("tray_copy_url", "复制本机地址").build(app)?;
+    let item_copy_pwd = MenuItemBuilder::with_id("tray_copy_pwd", "复制访问密码").build(app)?;
+    let item_data_dir = MenuItemBuilder::with_id("tray_data_dir", "打开数据目录").build(app)?;
+    let item_quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
+
+    let menu = MenuBuilder::new(app)
+        .items(&[
+            &item_new,
+            &item_show,
+            &item_browser,
+            &PredefinedMenuItem::separator(app)?,
+            &item_copy_url,
+            &item_copy_pwd,
+            &item_data_dir,
+            &PredefinedMenuItem::separator(app)?,
+            &item_quit,
+        ])
+        .build()?;
+
+    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+
+    TrayIconBuilder::new()
+        .icon(icon)
+        .tooltip(BRAND_NAME)
+        .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray_new" => new_window(app),
+            "tray_show" => show_main_window(app),
+            "tray_browser" => {
+                let url = app
+                    .state::<DesktopState>()
+                    .server_url
+                    .lock()
+                    .unwrap()
+                    .clone();
+                if let Some(url) = url {
+                    let _ = app.opener().open_url(&url, None::<&str>);
+                }
+            }
+            "tray_copy_url" => {
+                let url = app
+                    .state::<DesktopState>()
+                    .server_url
+                    .lock()
+                    .unwrap()
+                    .clone();
+                if let Some(url) = url {
+                    let _ = app.clipboard().write_text(url);
+                }
+            }
+            "tray_copy_pwd" => {
+                let pwd = current_password().unwrap_or_default();
+                let _ = app.clipboard().write_text(pwd);
+            }
+            "tray_data_dir" => {
+                let dir = data_dir();
+                let _ = fs::create_dir_all(&dir);
+                let _ = app
+                    .opener()
+                    .open_path(dir.to_string_lossy().as_ref(), None::<&str>);
+            }
+            "tray_quit" => {
+                stop_server(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            #[cfg(not(target_os = "macos"))]
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event);
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
+    let file_new = MenuItemBuilder::with_id("menu_new_window", "新建窗口")
+        .accelerator("CmdOrCtrl+N")
+        .build(app)?;
+    let file_menu = SubmenuBuilder::new(app, "文件")
+        .item(&file_new)
+        .separator()
+        .close_window()
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "编辑")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .separator()
+        .select_all()
+        .build()?;
+
+    let view_reload = MenuItemBuilder::with_id("menu_reload", "重新加载")
+        .accelerator("CmdOrCtrl+R")
+        .build(app)?;
+    let view_menu = SubmenuBuilder::new(app, "视图")
+        .item(&view_reload)
+        .separator()
+        .fullscreen()
+        .build()?;
+
+    let win_upgrade = MenuItemBuilder::with_id("menu_upgrade", "版本升级…").build(app)?;
+    let window_menu = SubmenuBuilder::new(app, "窗口")
+        .minimize()
+        .separator()
+        .item(&win_upgrade)
+        .build()?;
+
+    let mut menu_builder = MenuBuilder::new(app);
+    #[cfg(target_os = "macos")]
+    {
+        let app_quit = MenuItemBuilder::with_id("menu_quit", format!("退出 {BRAND_NAME}"))
+            .accelerator("CmdOrCtrl+Q")
+            .build(app)?;
+        let app_menu = SubmenuBuilder::new(app, BRAND_NAME)
+            .about(None)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .item(&app_quit)
+            .build()?;
+        menu_builder = menu_builder.item(&app_menu);
+    }
+
+    let menu = menu_builder
+        .items(&[&file_menu, &edit_menu, &view_menu, &window_menu])
+        .build()?;
+
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "menu_new_window" => new_window(app),
+        "menu_quit" => {
+            stop_server(app);
+            app.exit(0);
+        }
+        "menu_reload" => {
+            let state = app.state::<DesktopState>();
+            let label = state
+                .last_window
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "main".to_string());
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.eval("location.reload()");
+            }
+        }
+        "menu_upgrade" => show_upgrade_dialog(app),
+        _ => {}
+    });
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(DesktopState::new())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            setup_menu(&handle)?;
+            setup_tray(&handle)?;
+
+            // Show dark loading window immediately (no white flash), then boot Node server in background.
+            create_window(&handle, "main", None);
+
+            let boot_handle = handle.clone();
+            std::thread::spawn(move || match start_server(&boot_handle) {
+                Ok(ready) => {
+                    let state = boot_handle.state::<DesktopState>();
+                    *state.server_url.lock().unwrap() = Some(ready.url.clone());
+                    if let Ok(url) = Url::parse(&ready.url) {
+                        if let Some(win) = boot_handle.get_webview_window("main") {
+                            let _ = win.navigate(url);
+                        } else {
+                            create_window(&boot_handle, "main", Some(&ready.url));
+                        }
+                    }
+                }
+                Err(message) => {
+                    let log_path = data_dir().join("daemon.log");
+                    let err_handle = boot_handle.clone();
+                    boot_handle
+                        .dialog()
+                        .message(format!(
+                            "{message}\n\n日志：{}\n如果已经有一个窗口在跑，关掉它再试一次。",
+                            log_path.display()
+                        ))
+                        .title(format!("{BRAND_NAME} 启动失败"))
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| {
+                            err_handle.exit(1);
+                        });
+                }
+            });
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building PopAgent desktop app");
+
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                show_main_window(app_handle);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::ExitRequested { code, api, .. } => {
+            let state = app_handle.state::<DesktopState>();
+            if code.is_none() && !state.quitting.load(Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            stop_server(app_handle);
+        }
+        _ => {}
+    });
+}

@@ -6,6 +6,7 @@
 export type PanelIconName =
 	| "models"
 	| "skills"
+	| "prompts"
 	| "push"
 	| "voice"
 	| "plugins"
@@ -13,6 +14,7 @@ export type PanelIconName =
 	| "agents"
 	| "cron"
 	| "computer"
+	| "remote"
 	| "bug"
 	| "settings";
 
@@ -46,6 +48,18 @@ export function PanelIcon({ name }: { name: PanelIconName }) {
 				<rect x="2.2" y="5.9" width="11.6" height="7.4" rx="1.7" />
 				<path d="M6.1 5.9V4.3c0-.6.5-1.1 1.1-1.1h1.6c.6 0 1.1.5 1.1 1.1v1.6" />
 				<path d="M2.2 9.3h11.6" />
+			</svg>
+		);
+	if (name === "prompts")
+		return (
+			<svg {...common}>
+				<path d="M12.5 8.2v3.3a1.8 1.8 0 0 1-1.8 1.8H4.5a1.8 1.8 0 0 1-1.8-1.8V5.1a1.8 1.8 0 0 1 1.8-1.8h3.3" />
+				<path d="M5.4 7.8h4.2M5.4 10.4h2.8" />
+				<path
+					d="M11.7 1.8l.55 1.75 1.75.55-1.75.55-.55 1.75-.55-1.75-1.75-.55 1.75-.55Z"
+					fill="currentColor"
+					stroke="none"
+				/>
 			</svg>
 		);
 	if (name === "push")
@@ -91,6 +105,14 @@ export function PanelIcon({ name }: { name: PanelIconName }) {
 			<svg {...common}>
 				<rect x="1.8" y="2.6" width="12.4" height="8.6" rx="1.3" />
 				<path d="M5.6 13.6h4.8M8 11.2v2.4" />
+			</svg>
+		);
+	if (name === "remote")
+		return (
+			<svg {...common}>
+				<circle cx="8" cy="8" r="5.8" />
+				<ellipse cx="8" cy="8" rx="2.7" ry="5.8" />
+				<path d="M2.5 6.1h11M2.5 9.9h11" />
 			</svg>
 		);
 	if (name === "cron")

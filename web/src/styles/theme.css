@@ -19,9 +19,9 @@
 	--bg-soft: #f6efe3;
 	--border: #e4d9c7;
 	--border-strong: #d3c4ac;
-	--text: #2b2418;
-	--text-dim: #5c5140;
-	--text-faint: #8a7c66;
+	--text: #1f1910;
+	--text-dim: #493f31;
+	--text-faint: #756854;
 	--accent: #b4530a;
 	--accent-dim: #e0a878;
 	--on-accent: #fffdf9;
@@ -32,6 +32,12 @@
 	--yellow: #c68a1f;
 	--speed-bg: #f6ead9;
 	--speed-fg: #9a5311;
+	--inline-code-bg: #f1ebe1;
+	--inline-code-fg: #443b2f;
+	--inline-code-border: transparent;
+	--md-link-fg: #8c4410;
+	--popover-bg: #fdfaf5;
+	--popover-shadow: 0 12px 32px -4px rgb(43 36 24 / 14%), 0 2px 6px rgb(43 36 24 / 7%);
 }
 
 /* ---- 浅色：雾青（冷灰底 + 墨绿主色）---- */
@@ -42,9 +48,9 @@
 	--bg-soft: #eef3f3;
 	--border: #d5e0e0;
 	--border-strong: #bfcfcf;
-	--text: #16262a;
-	--text-dim: #455c60;
-	--text-faint: #6d878b;
+	--text: #0f1d20;
+	--text-dim: #33494d;
+	--text-faint: #587277;
 	--accent: #0f766e;
 	--accent-dim: #7cc3ba;
 	--on-accent: #f7fffe;
@@ -55,6 +61,12 @@
 	--yellow: #b8842a;
 	--speed-bg: #e2f1f4;
 	--speed-fg: #0f6c7a;
+	--inline-code-bg: #eaeff0;
+	--inline-code-fg: #2b3f44;
+	--inline-code-border: transparent;
+	--md-link-fg: #0d5e58;
+	--popover-bg: #fafcfc;
+	--popover-shadow: 0 12px 32px -4px rgb(22 38 42 / 13%), 0 2px 6px rgb(22 38 42 / 6%);
 }
 
 /* ---- 深色：东京夜（蓝紫夜色，取自 Tokyo Night）----
@@ -81,6 +93,12 @@
 	--yellow: #e0af68;
 	--speed-bg: #1e2b4d;
 	--speed-fg: #7dcfff;
+	--inline-code-bg: rgb(192 202 245 / 9%);
+	--inline-code-fg: #c8d2f0;
+	--inline-code-border: rgb(192 202 245 / 8%);
+	--md-link-fg: #6b96eb;
+	--popover-bg: #22273b;
+	--popover-shadow: 0 14px 36px -4px rgb(0 0 0 / 52%), 0 2px 8px rgb(0 0 0 / 32%);
 }
 
 /* ---- 深色：摩卡（低饱和紫灰，取自 Catppuccin Mocha）----
@@ -107,6 +125,12 @@
 	--yellow: #f9e2af;
 	--speed-bg: #2c2542;
 	--speed-fg: #89b4fa;
+	--inline-code-bg: rgb(205 214 244 / 9%);
+	--inline-code-fg: #d2daf4;
+	--inline-code-border: rgb(205 214 244 / 8%);
+	--md-link-fg: #b48eea;
+	--popover-bg: #28283e;
+	--popover-shadow: 0 14px 36px -4px rgb(0 0 0 / 52%), 0 2px 8px rgb(0 0 0 / 32%);
 }
 
 /* ---- 深色：北境（冷灰青，取自 Nord）----
@@ -135,6 +159,12 @@
 	--yellow: #ebcb8b;
 	--speed-bg: #2a3b4d;
 	--speed-fg: #8fbcbb;
+	--inline-code-bg: rgb(236 239 244 / 9%);
+	--inline-code-fg: #e2e7f0;
+	--inline-code-border: rgb(236 239 244 / 8%);
+	--md-link-fg: #76aec0;
+	--popover-bg: #363e4d;
+	--popover-shadow: 0 14px 36px -4px rgb(0 0 0 / 46%), 0 2px 8px rgb(0 0 0 / 28%);
 }
 
 /* ---- 深色：VSCode 暗色（VS Code Dark Modern 的灰黑层次 + Dark+ 语法色）----
@@ -160,6 +190,12 @@
 	--yellow: #dcdcaa;
 	--speed-bg: #0b324a;
 	--speed-fg: #75beff;
+	--inline-code-bg: rgb(255 255 255 / 8%);
+	--inline-code-fg: #d4d4d4;
+	--inline-code-border: rgb(255 255 255 / 7%);
+	--md-link-fg: #4da0f5;
+	--popover-bg: #272728;
+	--popover-shadow: 0 14px 36px -4px rgb(0 0 0 / 56%), 0 2px 8px rgb(0 0 0 / 35%);
 }
 
 /* Dark Modern 的导航区比编辑区深一档；只调整这套主题，不改变其它色板的面层级约定。 */
@@ -196,6 +232,8 @@
  */
 :root[data-theme-mode="dark"] {
 	color-scheme: dark;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
 }
 
 /* 排队条目的淡蓝染色：深底上 4% 几乎看不见，加一档到 6%（浅底 4% 刚好，别一起改）。

@@ -15,7 +15,129 @@
 import type { ApprovalDecision } from "../protocol.js";
 import type { ApprovalRequest } from "../engine/port.js";
 
-export type UnattendedPolicy = "deny-writes" | "allow";
+export type UnattendedPolicy = "deny-writes" | "read-only" | "allow";
+
+const READ_ONLY_TOOLS = new Set([
+	"read",
+	"read_file",
+	"view_file",
+	"grep",
+	"find",
+	"ls",
+	"glob",
+	"list_dir",
+	"search_web",
+	"web_search",
+	"web_fetch",
+	"fetch_url",
+	"list_resources",
+	"read_resource",
+]);
+
+const SHELL_TOOLS = new Set(["bash", "run_command", "commandexecution", "shell", "exec_command"]);
+
+const SAFE_SHELL_HEADS = new Set([
+	"ls",
+	"pwd",
+	"cat",
+	"head",
+	"tail",
+	"wc",
+	"grep",
+	"egrep",
+	"fgrep",
+	"rg",
+	"find",
+	"fd",
+	"stat",
+	"file",
+	"which",
+	"date",
+	"uname",
+	"ps",
+	"echo",
+	"printf",
+	"sort",
+	"uniq",
+	"cut",
+	"tr",
+	"jq",
+	"awk",
+	"sed",
+	"git",
+	"curl",
+]);
+
+const SAFE_GIT_SUBCOMMANDS = new Set(["status", "log", "diff", "show", "branch", "rev-parse", "ls-files"]);
+
+/** 判断一条 shell 片段是否属于严格只读命令（禁止重定向、命令替换、写盘参数与破坏性命令） */
+function isSafeReadOnlyShellCommand(raw: string): boolean {
+	const command = raw.trim();
+	if (command === "") return false;
+	// 禁止输出重定向、命令替换、后台符与换行多条拼接
+	if (/(?:>>?|\b[12]>|`|\$\(|\r|\n)/.test(command)) return false;
+	// 按 && / || / ; / | 拆成单段，每段都必须在只读白名单内
+	const segments = command
+		.split(/(?:&&|\|\||[;|])/)
+		.map((part) => part.trim())
+		.filter((part) => part !== "");
+	if (segments.length === 0) return false;
+
+	for (const segment of segments) {
+		const tokens = segment.split(/\s+/);
+		// 跳过前置环境变量赋值（如 LC_ALL=C ls）
+		let idx = 0;
+		while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? "")) idx += 1;
+		const head = (tokens[idx] ?? "").toLowerCase();
+		if (!SAFE_SHELL_HEADS.has(head)) return false;
+		const rest = tokens.slice(idx + 1);
+		if (head === "sed" && rest.some((arg) => arg === "-i" || arg.startsWith("-i"))) return false;
+		if (head === "find" && rest.some((arg) => arg === "-delete" || arg === "-exec" || arg === "-execdir")) return false;
+		if (head === "git") {
+			// 允许 git -C <dir> <subcommand>
+			let subIdx = 0;
+			while (subIdx < rest.length && (rest[subIdx] === "-C" || rest[subIdx] === "--no-pager")) {
+				subIdx += rest[subIdx] === "-C" ? 2 : 1;
+			}
+			const sub = (rest[subIdx] ?? "").toLowerCase();
+			if (!SAFE_GIT_SUBCOMMANDS.has(sub)) return false;
+			if (sub === "branch" && rest.some((arg) => /^-[dDmM]|--delete|--move/.test(arg))) return false;
+		}
+		if (head === "curl") {
+			for (let i = 0; i < rest.length; i += 1) {
+				const arg = rest[i] ?? "";
+				if (
+					arg === "-o" ||
+					arg === "-O" ||
+					arg === "--output" ||
+					arg === "-d" ||
+					arg.startsWith("--data") ||
+					arg === "-F" ||
+					arg === "--form" ||
+					arg === "-T" ||
+					arg === "--upload-file"
+				) {
+					return false;
+				}
+				if (arg === "-X" || arg === "--request") {
+					const method = (rest[i + 1] ?? "").toUpperCase();
+					if (method !== "GET" && method !== "HEAD") return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+/** 审批请求是否为严格只读操作（供跨引擎交叉验证的 `read-only` 策略使用） */
+export function isReadOnlyApprovalRequest(request: ApprovalRequest): boolean {
+	const tool = request.toolName.trim().toLowerCase();
+	if (READ_ONLY_TOOLS.has(tool)) return true;
+	if (SHELL_TOOLS.has(tool)) {
+		return isSafeReadOnlyShellCommand(request.argsSummary);
+	}
+	return false;
+}
 
 const policies = new Map<string, UnattendedPolicy>();
 
@@ -42,5 +164,7 @@ export function unattendedPolicyOf(conversationId: string | null | undefined): U
 export function unattendedDecision(request: ApprovalRequest): ApprovalDecision | null {
 	const policy = unattendedPolicyOf(request.conversationId);
 	if (!policy) return null;
-	return policy === "allow" ? "once" : "deny";
+	if (policy === "allow") return "once";
+	if (policy === "read-only") return isReadOnlyApprovalRequest(request) ? "once" : "deny";
+	return "deny";
 }

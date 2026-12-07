@@ -25,6 +25,9 @@ export type AppTheme = {
 	codeBg: string;
 	codeBorder: string;
 	codeText: string;
+	inlineCodeBg: string;
+	inlineCodeText: string;
+	linkText: string;
 	quoteBg: string;
 	green: string;
 	amber: string;
@@ -54,10 +57,13 @@ export const LIGHT_THEME: AppTheme = {
 	userBubbleBg: "#edf4ff",
 	userBubbleBorder: "#cfe0fc",
 	userBubbleText: "#1b2530",
-	codeBg: "#f3f5f8",
+	codeBg: "#f5f7fa",
 	codeBorder: "#e2e6ec",
 	codeText: "#1b2530",
-	quoteBg: "#f7f8fa",
+	inlineCodeBg: "#f2f4f7",
+	inlineCodeText: "#344054",
+	linkText: "#23507a",
+	quoteBg: "#f7f9fc",
 	green: "#1a7f37",
 	amber: "#b06a00",
 	amberBg: "#fff8eb",
@@ -89,6 +95,9 @@ export const DARK_THEME: AppTheme = {
 	codeBg: "#16161e",
 	codeBorder: "#2f334d",
 	codeText: "#c0caf5",
+	inlineCodeBg: "rgba(192, 202, 245, 0.1)",
+	inlineCodeText: "#c8d2f0",
+	linkText: "#6b96eb",
 	quoteBg: "#1f2335",
 	green: "#9ece6a",
 	amber: "#e0af68",

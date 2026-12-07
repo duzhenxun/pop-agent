@@ -136,6 +136,14 @@ export type EngineSessionOptions = {
 	 */
 	ephemeral?: boolean;
 	/**
+	 * 只读验证会话（跨引擎交叉验证专用）：
+	 *   - Pi：仅挂载 `["read", "grep", "find", "ls"]` 且屏蔽 cron/appearance/canvas/bg/subagent 扩展；
+	 *   - Codex：`thread/start` 传 `sandbox: "read-only"` 且关闭多代理与 MCP；
+	 *   - Claude：`claudeCode.options.disallowedTools` 禁用写文件与 Bash 工具且不挂载 MCP；
+	 *   - 其它 ACP 引擎：不挂载 MCP 写工具，并配合审批桥 `deny-writes`。
+	 */
+	readOnly?: boolean;
+	/**
 	 * 派生：新会话的初始历史 = 源会话从根到 `leafId` 的那条路径（源会话一个字不动）。
 	 *
 	 * 为什么由引擎做：裁剪得按**引擎自己的会话树**走（entry 的 parentId 关系），

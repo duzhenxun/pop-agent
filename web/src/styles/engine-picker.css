@@ -27,6 +27,28 @@
 	height: 100%;
 }
 
+/* 各引擎品牌 Logo（@ 面板 / 子代理验证卡片 / 顶栏与底部状态栏引擎切换器共用） */
+.engine-logo {
+	flex: none;
+	display: inline-block;
+	object-fit: contain;
+	border-radius: 3px;
+	vertical-align: middle;
+	user-select: none;
+	pointer-events: none;
+}
+
+.engine-logo-fallback {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+	color: var(--accent);
+	font-weight: 700;
+	line-height: 1;
+}
+
 /* 短标签（PI / FAKE / CODEX）：**只是一行蓝字**，不再套描边胶囊 ——
    机器图标已经说明「这是引擎」，再给文字加个框只是多一圈线。
    名字（pi 原生引擎 / DeepSeek Harness）也不写进胶囊了：顶栏位置金贵，
@@ -54,17 +76,19 @@
 	   一个一百多像素的胶囊上，于是整块往下左支出一大截，看着不像「从我点的那个东西长出来的」。 */
 	position: fixed;
 	z-index: 60;
-	width: min(340px, calc(100vw - 24px));
+	width: min(360px, calc(100vw - 24px));
 	/* 高度封顶 + 内层滚动：**这一层不能 overflow** —— 小尾巴是它的子元素，一裁就没了
 	   （以前这里写着 overflow: auto，于是「朝上的尾巴」始终是隐形的，直到改成朝下也还是被裁） */
 	display: flex;
 	flex-direction: column;
-	max-height: min(60vh, 420px);
+	max-height: min(65vh, 460px);
 	padding: 8px;
 	border: 1px solid var(--border);
 	border-radius: 12px;
-	background: var(--bg-elev);
-	box-shadow: 0 12px 32px rgb(0 0 0 / 22%);
+	background: var(--popover-bg, var(--bg-elev));
+	box-shadow: var(--popover-shadow);
+	/* 阻止从底部状态栏继承 white-space: nowrap，确保第二行说明正常换行显示全 */
+	white-space: normal;
 }
 
 /* 真正滚动的那一层：内容（抬头 / 选项 / 提示）在这里排 */
@@ -85,7 +109,7 @@
 	width: 10px;
 	height: 10px;
 	margin-left: -5px;
-	background: var(--bg-elev);
+	background: var(--popover-bg, var(--bg-elev));
 	border-top: 1px solid var(--border);
 	border-left: 1px solid var(--border);
 	border-top-left-radius: 2px;
@@ -254,20 +278,11 @@
 }
 
 .engine-option-desc {
-	font-size: 12px;
+	font-size: 11.5px;
 	line-height: 1.45;
 	color: var(--text-dim);
-	/* 说明最多两行：三行以上会把浮层撑得比窗口高 */
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
-}
-
-.engine-option-caps {
-	font-size: 11px;
-	color: var(--text-dim);
-	opacity: 0.85;
+	white-space: normal;
+	word-break: break-word;
 }
 
 .engine-pop-hint {
@@ -280,7 +295,7 @@
    机器人图标、下拉箭头、胶囊描边全部省掉 —— 顶栏本来就要塞下品牌、新会话、四个入口，
    一个纯文字短名足够说明「现在用哪个引擎」，点开还是同一个浮层。 */
 .is-mobile-shell .engine-picker-btn {
-	gap: 0;
+	gap: 4px;
 	padding: 4px 6px;
 	border-color: transparent;
 }
@@ -294,6 +309,11 @@
 	font-size: 12px;
 	font-weight: 600;
 	letter-spacing: 0.02em;
+	line-height: 1;
+}
+
+.is-mobile-shell .engine-picker-version {
+	font-size: 11px;
 	line-height: 1;
 }
 
@@ -351,9 +371,17 @@
 	font-size: 1em;
 }
 
-/* 状态栏窄了就整颗幅缩：里面只剩图标、短名与箭头，都由 flex 自己收 */
+/* 与下拉列表保持一致：全称 + 版本号 */
 .engine-picker-in-statusbar .engine-picker-badge {
+	font-size: 0.92em;
+}
+
+.engine-picker-version {
 	font-size: 0.85em;
+	font-weight: 400;
+	color: var(--text-dim);
+	font-family: var(--mono);
+	line-height: 1;
 }
 
 .engine-picker-in-statusbar .engine-picker-chevron {
@@ -379,5 +407,5 @@
 
 /* 往上弹时高度受限于「胶囊以上的空间」，不能再用顶栏那个 100vh 的公式 */
 .engine-picker-in-statusbar .engine-pop {
-	max-height: min(60vh, 420px);
+	max-height: min(65vh, 460px);
 }

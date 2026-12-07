@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppSelector } from "../store.ts";
 import { setSettings } from "../ws.ts";
 import { THEMES, modeOf, type ThemeDef } from "../theme.ts";
@@ -53,35 +53,22 @@ import { useStoredBool } from "../use-stored-bool.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
 import { useAppbarItems } from "../use-appbar-items.ts";
 import { useBrandName } from "../use-brand-name.ts";
-import { BRAND_NAME } from "../brand.ts";
+import { BRAND_NAME, DEFAULT_BRAND_LOGO } from "../brand.ts";
 import { BRAND_NAME_MAX } from "../brand-name.ts";
 import { readLogoFile } from "../brand-logo.ts";
 import { showToast } from "../toast.ts";
 import { moveStatusbarItem, useStatusbarOrder } from "../statusbar-order.ts";
 
-/** 产品自带那张图标（public/favicon.svg）：没换过 logo 时预览里显示它 */
-const DEFAULT_LOGO = "/favicon.svg?v=9";
 import { useLanguage, useT } from "../use-language.ts";
 import { LANGUAGES, type Language } from "../language.ts";
 import { PanelIcon } from "./PanelIcon.tsx";
 import { SettingsTabStrip } from "./SettingsTabStrip.tsx";
-import { defaultSettingsTab, useSettingsTabOrder } from "../settings-tabs.ts";
-import { isRemoteAccess, logoutRemote } from "../auth-expiry.ts";
-import {
-	DEFAULT_LOGIN_GUARD_SETTINGS,
-	fetchAccessPasswordStatus,
-	fetchLoginActivity,
-	saveAccessPassword,
-	saveLoginGuard,
-	type LoginActivityEntry,
-} from "../access-password.ts";
+import { defaultSettingsTab, useSettingsTabOrder, type SettingsTabId } from "../settings-tabs.ts";
 import { ShortcutsPane } from "./ShortcutsPane.tsx";
-import { DevicePairingSettings } from "./DevicePairingSettings.tsx";
-import { TotpSettings } from "./TotpSettings.tsx";
 
 /** 上面那串占位示例的英文（三行示例，分行和中文那串一一对应） */
 
-type SettingsTab = "general" | "appearance" | "theme" | "language" | "ui" | "shortcuts" | "remote";
+type SettingsTab = SettingsTabId;
 
 /**
  * 设置面板（ADR-0020 §P1）：**内联在侧栏里，不是模态** —— ADR-0013 规定只有审批可以弹模态。
@@ -129,6 +116,7 @@ export function SettingsPanel() {
 	const t = useT();
 	/** 标签文案（顺序由 `order` 决定，见 `settings-tabs.ts`） */
 	const labels: Record<SettingsTab, string> = {
+		agents: t("Agent", "Agents"),
 		ui: t("界面", "Interface"),
 		/* 「通用」改名「对话」（用户 2026-10-29）：这一页只管对话区里那些东西，
 		 * 叫「通用」反而看不出里头有什么。id 仍叫 `general`（长存的热键）。 */
@@ -139,10 +127,9 @@ export function SettingsPanel() {
 		theme: t("主题", "Theme"),
 		language: t("语言", "Language"),
 		shortcuts: t("快捷键", "Shortcuts"),
-		remote: t("远程", "Remote"),
 	};
 	/* 兜底：存储里没有当前页（老版本存的 / 手动改过）时回落到第一页，避免空白面板 */
-	const activeTab: SettingsTab = order.includes(tab) ? tab : (order[0] ?? "ui");
+	const activeTab: SettingsTab = order.includes(tab) ? tab : (order[0] ?? "agents");
 	return (
 		<div className="settings-stack">
 			<SettingsTabStrip
@@ -152,7 +139,9 @@ export function SettingsPanel() {
 				onSelect={(id) => setTab(id)}
 				onOrderChange={setOrder}
 			/>
-			{activeTab === "general" ? (
+			{activeTab === "agents" ? (
+				<EnabledEnginesSettings />
+			) : activeTab === "general" ? (
 				<GeneralSettings />
 			) : activeTab === "appearance" ? (
 				<AppearanceSettings />
@@ -162,347 +151,9 @@ export function SettingsPanel() {
 				<LanguageSettings />
 			) : activeTab === "shortcuts" ? (
 				<ShortcutsPane />
-			) : activeTab === "remote" ? (
-				<RemoteSettings />
 			) : (
 				<UiSettings />
 			)}
-		</div>
-	);
-}
-
-/**
- * 远程：访问方式 + 访问密码（本机可改）+ 退出登录。
- *
- * 背景（用户 2026-10-30）：
- *   ① 「远程访问时，输入密码后可以用，但想退出如何退出呢」—— 服务端早就有
- *      `POST /api/auth/logout`，可界面上一个入口都没有，在别人电脑上登过一次就只能等 cookie 过期；
- *   ② 「密码不用系统变量，存在 ~/.pop-agent 下面的配置里就行；在访问 127.0.0.1 时，
- *      在 设置/远程 里加个密码输入框来设置」。
- *
- * 所以这一页分两半：
- *   - 本机（免密）：密码输入框 + 保存（打 `/api/auth/password`，落盘后立即生效）；
- *   - 远程：同样能看 / 改（改密码要先输当前密码；登录活动里的 IP 打码）+ 退出登录。
- * 不限制访问的域名 / 外网 IP / 局域网 IP —— 只要有密码，从哪儿来都能进。
- */
-/**
- * 「登录活动」那一列的时间：`11-02 19:42:10`。
- *
- * 刻意不用 `toLocaleString`：中英两套会把同一列排成两种宽度（`19:42` vs `7:42 PM`），
- * 而这个列表要的是「一眼扫过去谁在什么时候试」，纯数字最好扫。
- */
-function timeOf(at: number): string {
-	const date = new Date(at);
-	const pad = (value: number) => String(value).padStart(2, "0");
-	return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function RemoteSettings() {
-	const t = useT();
-	const remote = isRemoteAccess();
-	const host = typeof location === "undefined" ? "" : location.host;
-	/** null = 还没问到（本机才问） */
-	const [passwordSet, setPasswordSet] = useState<boolean | null>(null);
-	/** 身份验证器（二次验证）开没开：服务端说的，绑定/关闭之后跟着更新 */
-	const [totpOn, setTotpOn] = useState(false);
-	const [statusError, setStatusError] = useState("");
-	const [draft, setDraft] = useState("");
-	/** 远程改密码时要先输入的「当前密码」（本机不用） */
-	const [currentDraft, setCurrentDraft] = useState("");
-	/** 开了身份验证器时，远程改密码还需要 6 位验证码 */
-	const [totpCodeDraft, setTotpCodeDraft] = useState("");
-	const [saving, setSaving] = useState(false);
-	/** 「登录保护」：连续错几次 / 暂停多少分钟（服务端默认 3 / 30） */
-	const [guard, setGuard] = useState(DEFAULT_LOGIN_GUARD_SETTINGS);
-	const [guardSaving, setGuardSaving] = useState(false);
-	/** 登录活动：服务端已按最新在前排好 */
-	const [activity, setActivity] = useState<LoginActivityEntry[]>([]);
-	const [activityError, setActivityError] = useState("");
-	const [activityLoading, setActivityLoading] = useState(false);
-
-	const loadActivity = useCallback(() => {
-		setActivityLoading(true);
-		void fetchLoginActivity().then((result) => {
-			setActivityLoading(false);
-			if (!result.ok) {
-				setActivityError(result.error);
-				return;
-			}
-			setActivityError("");
-			setActivity(result.entries);
-		});
-	}, []);
-
-	useEffect(() => {
-		loadActivity();
-	}, [loadActivity]);
-
-	useEffect(() => {
-		void fetchAccessPasswordStatus().then((result) => {
-			if (result.ok) {
-				setPasswordSet(result.set);
-				setGuard(result.guard);
-				setTotpOn(result.totp);
-				setStatusError("");
-				return;
-			}
-			setStatusError(result.error);
-		});
-	}, [remote]);
-
-	/**
-	 * 保存登录保护（次数 / 时长）。
-	 *
-	 * 两个数字都夹在自己的范围里（1–20 次、1–1440 分钟）：
-	 * 填 0 次等于「一次就锁」，填 0 分钟等于「锁 0 秒」——两个都不该被存进去。
-	 */
-	const saveGuard = () => {
-		setGuardSaving(true);
-		void saveLoginGuard(guard).then((result) => {
-			setGuardSaving(false);
-			if (!result.ok) {
-				showToast({ text: result.error });
-				return;
-			}
-			setGuard(result.guard);
-			showToast({
-				text: t(
-					`已保存：连续错 ${result.guard.maxFailures} 次，暂停 ${result.guard.lockMinutes} 分钟`,
-					`Saved: pause ${result.guard.lockMinutes} min after ${result.guard.maxFailures} wrong tries`,
-				),
-			});
-		});
-	};
-
-	const save = () => {
-		const password = draft.trim();
-		if (password.length < 4) {
-			showToast({ text: t("密码至少 4 位", "Use at least 4 characters") });
-			return;
-		}
-		if (remote && passwordSet && currentDraft === "") {
-			showToast({ text: t("先输入当前密码", "Enter the current password first") });
-			return;
-		}
-		if (remote && passwordSet && totpOn && totpCodeDraft.trim() === "") {
-			showToast({ text: t("先输入 6 位验证码", "Enter the 6-digit authenticator code first") });
-			return;
-		}
-		setSaving(true);
-		void saveAccessPassword(
-			password,
-			remote ? currentDraft : undefined,
-			remote && totpOn ? totpCodeDraft : undefined,
-		).then((result) => {
-			setSaving(false);
-			if (!result.ok) {
-				showToast({ text: result.error });
-				return;
-			}
-			setPasswordSet(true);
-			setStatusError("");
-			setDraft("");
-			setCurrentDraft("");
-			setTotpCodeDraft("");
-			showToast({ text: t("访问密码已保存，立即生效", "Password saved — active now") });
-		});
-	};
-
-	const stateText =
-		passwordSet === null
-			? statusError !== ""
-				? statusError
-				: t("读取中…", "Loading…")
-			: passwordSet
-				? t("已设置", "Set")
-				: t("未设置", "Not set");
-
-	return (
-		<div className="settings-panel">
-			<div className="settings-head">
-				<span>{t("访问方式", "Access")}</span>
-				<span className="settings-sub">
-					{remote
-						? t(`通过 ${host} 远程访问`, `Remote — ${host}`)
-						: t("本机访问（免密）", "This machine (no password)")}
-				</span>
-			</div>
-			<div className="settings-hint">
-				{remote
-					? t(
-							"远程访问必须输密码；域名 / 外网 IP / 局域网 IP 都能访问。这里改密码要先输入当前密码，登录保护与登录活动也在这里查看（活动里的 IP 已打码）。",
-							"Remote access always needs the password. Changing it here needs the current password. Login protection and login activity are here too (IPs in the activity list are masked).",
-						)
-					: t(
-							"本机直连（127.0.0.1）不需要密码。设一个之后，远程用任意域名 / 局域网 IP / 隧道地址打开都要先输它。",
-							"The local address (127.0.0.1) needs no password. Once set, any remote address — domain, LAN IP or tunnel — will ask for it.",
-						)}
-			</div>
-			{remote ? (
-				<div className="settings-row">
-					<button type="button" className="btn btn-tiny" onClick={() => logoutRemote()}>
-						{t("退出登录", "Sign out")}
-					</button>
-					<span className="settings-hint">
-						{t(
-							"清掉这台浏览器上的登录 cookie（有效期 7 天，每次访问顺延）。",
-							"Clears the login cookie in this browser (valid 7 days, renewed on every visit).",
-						)}
-					</span>
-				</div>
-			) : null}
-			<>
-				<div className="settings-row">
-					<span className="settings-field">{t("访问密码", "Password")}</span>
-					{remote && passwordSet ? (
-						<input
-							className="settings-input settings-password-input"
-							type="password"
-							value={currentDraft}
-							autoComplete="current-password"
-							placeholder={t("当前密码", "Current password")}
-							aria-label={t("当前密码", "Current password")}
-							onChange={(event) => setCurrentDraft(event.target.value)}
-						/>
-					) : null}
-					{remote && passwordSet && totpOn ? (
-						<input
-							className="settings-input settings-password-input"
-							type="text"
-							inputMode="numeric"
-							autoComplete="one-time-code"
-							value={totpCodeDraft}
-							placeholder={t("6 位验证码", "6-digit code")}
-							aria-label={t("6 位验证码", "6-digit code")}
-							onChange={(event) => setTotpCodeDraft(event.target.value)}
-						/>
-					) : null}
-					<input
-						className="settings-input settings-password-input"
-						type="password"
-						value={draft}
-						autoComplete="new-password"
-						placeholder={
-							passwordSet
-								? t("输入新密码以修改（至少 4 位）", "New password to change it (min 4)")
-								: t("设置访问密码（至少 4 位）", "Set a password (min 4)")
-						}
-						onChange={(event) => setDraft(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === "Enter" && !saving) save();
-						}}
-					/>
-					<button type="button" className="btn btn-tiny" onClick={save} disabled={saving || draft.trim() === ""}>
-						{saving ? t("保存中…", "Saving…") : t("保存", "Save")}
-					</button>
-					<span className="settings-hint">
-						{t("当前：", "Now: ")}
-						{stateText}
-					</span>
-				</div>
-				<div className="settings-hint">
-					{t(
-						"密码存在数据目录的 password 文件里（默认 ~/.pop-agent/password），保存后立即生效，不用重启。忘了就删掉这个文件再重启，或者启动时带 pop -P <新密码>（也会写进去）。",
-						"Stored in the data directory's password file (default ~/.pop-agent/password). It applies immediately — no restart. Forgot it? Delete that file and restart, or start with pop -P <new password> (that is saved too).",
-					)}
-				</div>
-				{/* 身份验证器：密码之后的第二把钥匙（用户 2026-11-27：「在密码下面加一个身份验证器」） */}
-				<TotpSettings enabled={totpOn} local={!remote} onChange={setTotpOn} onToast={(text) => showToast({ text })} />
-				{/* 手机 App 扫码配对与设备管理：签发独立 Bearer Token，支持单端踢下线 */}
-				<DevicePairingSettings local={!remote} onToast={(text) => showToast({ text })} />
-				{/* 登录保护：堵在线爆破。默认 3 次 / 30 分钟，锁的时长与阀值都存服务端（重启后锁还在） */}
-				<div className="settings-row">
-					<span className="settings-field">{t("登录保护", "Login protection")}</span>
-					<label className="settings-field">
-						<span>{t("连续错", "After")}</span>
-						<input
-							className="settings-number"
-							type="number"
-							inputMode="numeric"
-							min={1}
-							max={20}
-							value={guard.maxFailures}
-							onChange={(event) => {
-								const value = Number(event.target.value);
-								if (!Number.isFinite(value)) return;
-								setGuard((current) => ({
-									...current,
-									maxFailures: Math.min(20, Math.max(1, Math.round(value))),
-								}));
-							}}
-						/>
-						<span>{t("次后，暂停", "wrong tries, pause for")}</span>
-					</label>
-					<label className="settings-field">
-						<input
-							className="settings-number"
-							type="number"
-							inputMode="numeric"
-							min={1}
-							max={1440}
-							value={guard.lockMinutes}
-							onChange={(event) => {
-								const value = Number(event.target.value);
-								if (!Number.isFinite(value)) return;
-								setGuard((current) => ({
-									...current,
-									lockMinutes: Math.min(1440, Math.max(1, Math.round(value))),
-								}));
-							}}
-						/>
-						<span>{t("分钟", "minutes")}</span>
-					</label>
-					<button type="button" className="btn btn-tiny" onClick={saveGuard} disabled={guardSaving}>
-						{guardSaving ? t("保存中…", "Saving…") : t("保存", "Save")}
-					</button>
-				</div>
-				<div className="settings-hint">
-					{t(
-						"同一个来源连续输错密码到达这个次数，就暂停一段时间，不再比对密码（挡在线爆破）。默认 3 次 / 30 分钟；锁会落盘，重启服务也不会放行。填 1–20 次、1–1440 分钟。",
-						"After this many wrong passwords from the same source, sign-in is paused for a while (anti-brute-force). Default: 3 tries / 30 minutes. Locks are persisted across restarts. Range: 1–20 tries, 1–1440 minutes.",
-					)}
-				</div>
-				<div className="settings-row">
-					<span className="settings-field">{t("登录活动", "Login activity")}</span>
-					<button type="button" className="btn btn-tiny" onClick={loadActivity} disabled={activityLoading}>
-						{activityLoading ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}
-					</button>
-					<span className="settings-hint">
-						{t("最近 200 条，最新的在最前面。", "Latest 200 events, newest first.")}
-					</span>
-				</div>
-				{activityError !== "" ? <div className="settings-hint">{activityError}</div> : null}
-				<div className="settings-activity">
-					{activity.length === 0 ? (
-						<div className="settings-hint">
-							{activityLoading ? t("读取中…", "Loading…") : t("还没有登录记录。", "No sign-in activity yet.")}
-						</div>
-					) : (
-						activity.map((entry) => (
-							<div
-								className={`settings-activity-row settings-activity-${entry.kind}`}
-								key={`${entry.at}-${entry.address}-${entry.kind}`}
-							>
-								<span className="settings-activity-time">{timeOf(entry.at)}</span>
-								<span className="settings-activity-ip">{entry.address}</span>
-								<span className="settings-activity-kind">
-									{entry.kind === "success"
-										? t("登录成功", "Signed in")
-										: entry.kind === "locked"
-											? t(
-													`连续错 ${entry.attempts ?? 0} 次，已暂停 ${entry.lockMinutes ?? 0} 分钟`,
-													`${entry.attempts ?? 0} wrong tries — paused ${entry.lockMinutes ?? 0} min`,
-												)
-											: t(
-													`密码错误（连续第 ${entry.attempts ?? 1} 次）`,
-													`Wrong password (try ${entry.attempts ?? 1})`,
-												)}
-								</span>
-							</div>
-						))
-					)}
-				</div>
-			</>
 		</div>
 	);
 }
@@ -761,8 +412,6 @@ function UiSettings() {
 		<>
 			{/* 顶栏名称：挨着顶栏，所以放在「左侧栏」上面（原在「外观」） */}
 			<BrandSettings />
-			{/* 可用 Agent 白名单：勾选后仅在前台与手机端显示所选引擎（写服务端 settings，多端同步） */}
-			<EnabledEnginesSettings />
 			{/* 「顶栏高度」设置已去掉（用户 2026-11-24：「这个设置不要了，固定不可改」）：
 			 * 顶栏现在就固定为标准大小（见 appbar-scale.ts 的 initAppbarScale） */}
 			{/* 三处字号并排：聊天正文 → 侧栏项目名 → 侧栏会话名。
@@ -783,7 +432,16 @@ function EnabledEnginesSettings() {
 	const t = useT();
 	const snapshot = useAppSelector((state) => state.snapshot);
 	const allEngines = snapshot?.engines ?? [];
-	if (allEngines.length <= 1) return null;
+	if (allEngines.length === 0) {
+		return (
+			<div className="settings-panel">
+				<div className="settings-head">
+					<span>{t("可用 Agent", "Enabled Agents")}</span>
+					<span className="settings-sub">{t("正在读取可用引擎…", "Loading available agents…")}</span>
+				</div>
+			</div>
+		);
+	}
 
 	const allowlist = snapshot?.settings.enabledEngines ?? [];
 	const isChecked = (name: string) => allowlist.length === 0 || allowlist.includes(name);
@@ -1179,8 +837,20 @@ function ComposerSettings() {
  */
 function BrandSettings() {
 	const t = useT();
-	const { shown, mode, custom, logo, logoShown, setShown, setMode, setName, setLogo, setLogoShown, reset } =
-		useBrandName();
+	const {
+		shown,
+		mode,
+		custom,
+		logo,
+		customLogo,
+		logoShown,
+		setShown,
+		setMode,
+		setName,
+		setLogo,
+		setLogoShown,
+		reset,
+	} = useBrandName();
 	/**
 	 * 改名输入框的本地草稿。
 	 *
@@ -1200,30 +870,37 @@ function BrandSettings() {
 					{t("顶栏那个 logo 和它后面那串名字", "The logo in the top bar and the name after it")}
 				</span>
 			</div>
-			<label className="settings-toggle">
-				<input type="checkbox" checked={logoShown} onChange={(event) => setLogoShown(event.target.checked)} />
-				{t("在顶栏显示 logo", "Show the logo in the top bar")}
-			</label>
-			{/* 换 logo：预览 + 选择文件 + 恢复默认。
-			 * 图片在浏览器里先缩到 192px 再存本机（见 brand-logo.ts）—— localStorage 装不下原图。 */}
+			{/* 显示 logo 开关 + 预览 + 更换 logo 放同一行（窄屏自动换行） */}
 			<div className="brand-logo-row">
-				<img className="brand-logo-preview" src={logo || DEFAULT_LOGO} alt="" aria-hidden="true" />
-				<button
-					type="button"
-					className="btn btn-tiny"
-					onClick={() => fileRef.current?.click()}
-					title={t(
-						"选一张图片当顶栏 logo（会缩到 192px 存在本机）",
-						"Pick an image as the top-bar logo (scaled to 192px, stored on this device)",
-					)}
-				>
-					{t("更换 logo", "Change logo")}
-				</button>
-				{logo ? (
-					<button type="button" className="btn btn-tiny" onClick={() => setLogo("")}>
-						{t("用回默认 logo", "Use default logo")}
-					</button>
-				) : null}
+				<label className="settings-toggle">
+					<input type="checkbox" checked={logoShown} onChange={(event) => setLogoShown(event.target.checked)} />
+					{t("在顶栏显示 logo", "Show the logo in the top bar")}
+				</label>
+				<img className="brand-logo-preview" src={logo || DEFAULT_BRAND_LOGO} alt="" aria-hidden="true" />
+				{mode === "brand" ? (
+					<>
+						<button
+							type="button"
+							className="btn btn-tiny"
+							onClick={() => fileRef.current?.click()}
+							title={t(
+								"选一张图片当顶栏 logo（会缩到 192px 存在本机）",
+								"Pick an image as the top-bar logo (scaled to 192px, stored on this device)",
+							)}
+						>
+							{t("更换 logo", "Change logo")}
+						</button>
+						{customLogo ? (
+							<button type="button" className="btn btn-tiny" onClick={() => setLogo("")}>
+								{t("用回默认 logo", "Use default logo")}
+							</button>
+						) : null}
+					</>
+				) : (
+					<span className="settings-sub">
+						{t("引擎模式下自动使用当前 Agent 图标（切回「产品名」可自定义）", "Follows the current agent icon in Engine mode")}
+					</span>
+				)}
 				<input
 					ref={fileRef}
 					className="brand-logo-file"
@@ -1245,72 +922,52 @@ function BrandSettings() {
 					}}
 				/>
 			</div>
-			<label className="settings-toggle">
-				<input type="checkbox" checked={shown} onChange={(event) => setShown(event.target.checked)} />
-				{t("在顶栏显示名称", "Show the name in the top bar")}
-			</label>
-			{/* 显示什么（用户 2026-11-24）：产品名固定不变，引擎名跟着当前 agent 走 ——
-			 * 多开 / 换引擎时一眼能看出「现在跟我说话的是谁」。
-			 * 复用 settings-lang* 那套「选项卡」样式（它本来就是通用的 radio 卡片组，见 appearance.css）。 */}
-			<div className="settings-langs">
-				<label className={`settings-lang${mode === "brand" ? " settings-lang-on" : ""}`}>
-					<input type="radio" name="brand-mode" checked={mode === "brand"} onChange={() => setMode("brand")} />
-					<span className="settings-lang-name">{t("产品名", "Product name")}</span>
-					<span className="settings-lang-hint">{BRAND_NAME}</span>
+			{/* 「在顶栏显示名称」+ 紧凑分段切换（产品名 / 引擎名）+ 自定义输入框 放同一行 */}
+			<div className="brand-name-row">
+				<label className="settings-toggle">
+					<input type="checkbox" checked={shown} onChange={(event) => setShown(event.target.checked)} />
+					{t("在顶栏显示名称", "Show the name in the top bar")}
 				</label>
-				<label className={`settings-lang${mode === "engine" ? " settings-lang-on" : ""}`}>
-					<input type="radio" name="brand-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />
-					<span className="settings-lang-name">{t("引擎名", "Engine name")}</span>
-					<span className="settings-lang-hint">{t("如 PiAgent", "e.g. PiAgent")}</span>
-				</label>
-			</div>
-			<div className="settings-hint">
-				{t(
-					"选「引擎名」时，顶栏跟着当前引擎变：PiAgent / CodexAgent / DshAgent / OcAgent / ClaudeAgent。浏览器标签页标题也一起变。",
-					"With Engine name, the top bar follows the current engine: PiAgent / CodexAgent / DshAgent / OcAgent / ClaudeAgent. The browser tab title follows too.",
-				)}
-			</div>
-			{/*
-			 * 改名只在「产品名」模式下有意义（用户 2026-11-24：显示品牌名时可以自定义改名）。
-			 * 引擎名模式下名字由引擎决定，这里不画输入框；但**你起的名字不会被清掉** ——
-			 * 切回产品名就又能看到它（存的是同一个 key）。
-			 */}
-			{mode === "brand" ? (
-				<div className="brand-name-row">
-					<input
-						className="settings-input"
-						type="text"
-						value={draft}
-						placeholder={BRAND_NAME}
-						maxLength={BRAND_NAME_MAX}
-						aria-label={t("自定义顶栏名称", "Custom top-bar name")}
-						title={t(`留空就用默认的产品名 ${BRAND_NAME}`, `Leave empty to use the product name ${BRAND_NAME}`)}
-						onChange={(event) => {
-							setDraft(event.target.value);
-							setName(event.target.value);
-						}}
-					/>
-					{custom !== "" ? (
-						<button
-							type="button"
-							className="btn btn-tiny"
-							onClick={() => {
-								setDraft("");
-								reset();
+				<div className="brand-mode-seg" role="radiogroup" aria-label={t("名称来源", "Name source")}>
+					<label className={`brand-mode-opt${mode === "brand" ? " brand-mode-opt-on" : ""}`}>
+						<input type="radio" name="brand-mode" checked={mode === "brand"} onChange={() => setMode("brand")} />
+						<span>{t("产品名", "Product name")}</span>
+					</label>
+					<label className={`brand-mode-opt${mode === "engine" ? " brand-mode-opt-on" : ""}`}>
+						<input type="radio" name="brand-mode" checked={mode === "engine"} onChange={() => setMode("engine")} />
+						<span>{t("引擎名", "Engine name")}</span>
+					</label>
+				</div>
+				{mode === "brand" ? (
+					<>
+						<input
+							className="settings-input brand-name-input"
+							type="text"
+							value={draft}
+							placeholder={BRAND_NAME}
+							maxLength={BRAND_NAME_MAX}
+							aria-label={t("自定义顶栏名称", "Custom top-bar name")}
+							title={t(`留空就用默认的产品名 ${BRAND_NAME}`, `Leave empty to use the product name ${BRAND_NAME}`)}
+							onChange={(event) => {
+								setDraft(event.target.value);
+								setName(event.target.value);
 							}}
-						>
-							{t("恢复默认", "Reset")}
-						</button>
-					) : null}
-				</div>
-			) : (
-				<div className="settings-hint">
-					{t(
-						"引擎名模式下名字由引擎决定；你自定义过的名字不会被清掉，切回产品名就还在。",
-						"In engine mode the name comes from the engine; your custom name is kept and comes back when you switch to Product name.",
-					)}
-				</div>
-			)}
+						/>
+						{custom !== "" ? (
+							<button
+								type="button"
+								className="btn btn-tiny"
+								onClick={() => {
+									setDraft("");
+									reset();
+								}}
+							>
+								{t("恢复默认", "Reset")}
+							</button>
+						) : null}
+					</>
+				) : null}
+			</div>
 		</div>
 	);
 }

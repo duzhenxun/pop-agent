@@ -24,6 +24,7 @@ import { ProjectNameInput } from "./ProjectNameInput.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { NewChatButton } from "./NewChatButton.tsx";
+import { SideToggle } from "./SideToggle.tsx";
 import { useBrandName } from "../use-brand-name.ts";
 import { useT } from "../use-language.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
@@ -59,6 +60,8 @@ function SidebarInner({
 	onOpenFiles,
 	/** 「＋ 新建项目」：对话框由 App 画（快捷键也要能开它，而侧栏收起时整个 Sidebar 是不挂载的） */
 	onNewProject,
+	/** 收起这一栏（品牌行最右端那颗方图标的回调，见下面 `.sidebar-brand-toggle`） */
+	onCollapse,
 }: {
 	conversations: ConversationMeta[];
 	activeId: string | null;
@@ -73,6 +76,13 @@ function SidebarInner({
 	onFork?: (conversationId: string) => void;
 	/** 引擎支不支持分叉（`engineCapabilities.forkChat`） */
 	canFork?: boolean;
+	/**
+	 * 收起这一栏（侧栏顶部品牌行最右端那颗方图标，用户 2026-12-05「还是放顶部吧」）。
+	 *
+	 * 只在**桌面壳**里看得见：`.sidebar-brand` 这一行本身就是壳专用的（壳里侧栏通到窗口顶、
+	 * 顶栏只盖右列，所以「左栏右上角」归侧栏自己）；浏览器里那颗在顶栏左段（见 App.tsx）。
+	 */
+	onCollapse?: () => void;
 	onNewProject: () => void;
 }) {
 	const t = useT();
@@ -257,6 +267,10 @@ function SidebarInner({
 	const archivedGroups = groupArchived(piProjects, sessionPrefs);
 	/** 归档总数（标题栏那个 🗄 入口的显示条件与提示） */
 	const archivedTotal = archivedGroups.reduce((sum, group) => sum + group.items.length, 0);
+	// 侧栏会话搜索（点标题栏放大镜展开；Escape 或点清空关闭）
+	const [searchOpen, setSearchOpen] = useState(false);
+	const [searchQuery, setSearchQuery] = useState("");
+	const searchInputRef = useRef<HTMLInputElement | null>(null);
 	// 「还有 N 个…」点开后就显示全部（每个项目各自记）
 	const [showAll, setShowAll] = useState<Record<string, boolean>>({});
 	// 项目显示名（别名）：只改展示，不动 pi 的会话目录（ADR-0028：身份是 cwd）
@@ -751,6 +765,8 @@ function SidebarInner({
 					{brand.shown ? <span className="brand-name">{brand.name}</span> : null}
 				</span>
 				<NewChatButton variant="sidebar" />
+				{/* 收起这一栏：品牌行最右端那颗方图标（壳里侧栏通到窗口顶，这就是「左栏右上角」） */}
+				{onCollapse ? <SideToggle collapsed={false} onToggle={onCollapse} className="sidebar-brand-toggle" /> : null}
 			</div>
 			{/*
 			 * 「置顶」排在整个「项目」这一块的**上面**，独立成一段（2026-10-29 用户两次确认：
@@ -886,6 +902,30 @@ function SidebarInner({
 						<path d="M2.8 8h10.4" />
 					</svg>
 				</button>
+				<button
+					type="button"
+					className={`sidebar-icon sidebar-icon-inline${searchOpen ? " sidebar-icon-on" : ""}${
+						selectedIds.length > 0 ? " sidebar-icon-away" : ""
+					}`}
+					title={t("搜索会话", "Search sessions")}
+					aria-label={t("搜索会话", "Search sessions")}
+					aria-pressed={searchOpen}
+					onClick={() => {
+						if (searchOpen) {
+							setSearchOpen(false);
+							setSearchQuery("");
+							return;
+						}
+						if (!projectsOpen) setProjectsOpen(true);
+						setSearchOpen(true);
+						requestAnimationFrame(() => searchInputRef.current?.focus());
+					}}
+				>
+					<svg viewBox="0 0 16 16" aria-hidden="true">
+						<circle cx="7" cy="7" r="4.2" />
+						<path d="m10.2 10.2 3.2 3.2" />
+					</svg>
+				</button>
 				{/*
 				 * 这里**不再**放「新会话」：它已经固定在侧栏最上面那条 `.sidebar-brand` 里
 				 * （用户 2026-11-23：品牌与新会话一起搬到「项目管理」上面）。
@@ -939,14 +979,103 @@ function SidebarInner({
 					setProjDrop(null);
 				}}
 			>
-				{groups.length === 0 && hiddenProjects.length === 0 ? (
-					<div className="sidebar-empty">
-						{t(
-							"还没有会话。发一条消息就会自动建一个；「临时会话（不保存）」不会留在这里。",
-							"No sessions yet. Sending a message creates one — but a “temporary session (not saved)” never shows up here.",
-						)}
+				{searchOpen ? (
+					<div className="sidebar-session-search">
+						<input
+							ref={searchInputRef}
+							type="text"
+							className="sidebar-session-search-input"
+							value={searchQuery}
+							onChange={(event) => setSearchQuery(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key === "Escape") {
+									setSearchQuery("");
+									setSearchOpen(false);
+								}
+							}}
+							placeholder={t("搜索会话标题或项目名…", "Search sessions or projects…")}
+							aria-label={t("搜索会话", "Search sessions")}
+							autoFocus
+						/>
+						{searchQuery ? (
+							<button
+								type="button"
+								className="sidebar-session-search-clear"
+								title={t("清空", "Clear")}
+								aria-label={t("清空搜索", "Clear search")}
+								onClick={() => {
+									setSearchQuery("");
+									searchInputRef.current?.focus();
+								}}
+							>
+								×
+							</button>
+						) : null}
 					</div>
 				) : null}
+				{(() => {
+					const trimmedQuery = searchQuery.trim().toLowerCase();
+					if (!searchOpen || !trimmedQuery) return null;
+					const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
+					const matches = allGroups.flatMap((project) => {
+						const projLabel = aliases[project.cwd] || project.name || t("未分组", "Ungrouped");
+						return project.sessions
+							.filter((session) => !sessionPrefs.archived.includes(session.id))
+							.filter((session) => {
+								const hay = `${session.title || ""} ${projLabel}`.toLowerCase();
+								return tokens.every((tok) => hay.includes(tok));
+							})
+							.map((session) => ({ session, projLabel }));
+					});
+					if (matches.length === 0) {
+						return (
+							<div className="sidebar-empty">
+								{t("没有匹配的会话。", "No matching sessions.")}
+							</div>
+						);
+					}
+					return (
+						<div className="proj-sessions">
+							{matches.slice(0, 60).map(({ session, projLabel }) => {
+								const isActive = session.id === activeId;
+								const isRunning = runningIds.includes(session.id);
+								return (
+									<div
+										key={`search-${session.id}`}
+										className={`session-row${isActive ? " session-row-active" : ""}`}
+										role="button"
+										tabIndex={0}
+										onClick={() => void switchConversation(session.id)}
+										onKeyDown={(event) => {
+											if (event.key === "Enter" || event.key === " ") {
+												event.preventDefault();
+												void switchConversation(session.id);
+											}
+										}}
+									>
+										{isRunning ? <span className="session-run-dot" aria-hidden="true" /> : null}
+										<span className="session-title" title={session.title || t("未命名会话", "Untitled")}>
+											{session.title || t("未命名会话", "Untitled")}
+										</span>
+										<span className="sidebar-search-proj" title={projLabel}>
+											{projLabel}
+										</span>
+									</div>
+								);
+							})}
+						</div>
+					);
+				})()}
+				{searchOpen && searchQuery.trim() !== "" ? null : (
+					<>
+						{groups.length === 0 && hiddenProjects.length === 0 ? (
+							<div className="sidebar-empty">
+								{t(
+									"还没有会话。发一条消息就会自动建一个；「临时会话（不保存）」不会留在这里。",
+									"No sessions yet. Sending a message creates one — but a “temporary session (not saved)” never shows up here.",
+								)}
+							</div>
+						) : null}
 				{/*
 				 * 可见项目 + （已隐藏展开时的）隐藏项目走**同一段渲染**：
 				 * 用户 2026-11-03：「已隐藏里面也要分项目、项目也能点开、点得到会话，跟项目管理低一级的功能一样」。
@@ -1299,6 +1428,8 @@ function SidebarInner({
 						/>
 					) : null}
 				</div>
+					</>
+				)}
 			</div>
 			{/* 多选后的右键菜单：批量归档 / 批量删除（只对“这一批会话都成立”的动作，见组件注释） */}
 			{batchMenu ? (

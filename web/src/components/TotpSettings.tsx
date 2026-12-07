@@ -43,14 +43,14 @@ async function copyText(text: string): Promise<boolean> {
 
 export function TotpSettings({
 	enabled,
-	local,
+	canManage,
 	onChange,
 	onToast,
 }: {
 	/** 服务端说现在开着没有 */
 	enabled: boolean;
-	/** 是不是在「本机」打开的（只有本机能绑定 / 关闭） */
-	local: boolean;
+	/** 非中继访问（本机或直连域名 / 局域网）均可绑定 / 关闭；经由公网中继访问时禁用 */
+	canManage: boolean;
 	/** 绑定 / 关闭成功之后通知父组件刷新状态 */
 	onChange: (enabled: boolean) => void;
 	onToast: (text: string) => void;
@@ -108,33 +108,34 @@ export function TotpSettings({
 	};
 
 	return (
-		<>
-			<div className="settings-row">
-				<span className="settings-field">{t("身份验证器", "Authenticator")}</span>
-				<span className="settings-hint">
+		<div className="settings-panel">
+			<div className="settings-head">
+				<span>{t("身份验证器", "Authenticator")}</span>
+				<span className="settings-sub">
 					{enabled
 						? t("已开启（登录时要输 6 位验证码）", "On — sign-in also asks for a 6-digit code")
 						: t("未开启（只有密码）", "Off — password only")}
 				</span>
+				<span className="topbar-spacer" />
 				{enabled ? (
-					<button type="button" className="btn btn-tiny" onClick={turnOff} disabled={busy || !local}>
+					<button type="button" className="btn btn-tiny" onClick={turnOff} disabled={busy || !canManage}>
 						{busy ? t("处理中…", "Working…") : t("关闭", "Turn off")}
 					</button>
 				) : (
-					<button type="button" className="btn btn-tiny" onClick={start} disabled={busy || !local}>
+					<button type="button" className="btn btn-tiny" onClick={start} disabled={busy || !canManage}>
 						{busy ? t("正在生成…", "Generating…") : t("绑定验证器", "Add authenticator")}
 					</button>
 				)}
 			</div>
 			<div className="settings-hint">
-				{local
+				{canManage
 					? t(
-							"开启后，除了密码还要输验证器里的 6 位码（30 秒一换）。验证器丢了可以在本机这里关掉它，再重新绑定。",
-							"Once on, signing in needs the password plus the 6-digit code from your authenticator app (changes every 30s). Lost the app? Turn it off here on this machine and pair again.",
+							"开启后，除了密码还要输验证器里的 6 位码（30 秒一换）。验证器丢了可以在这里关掉它，再重新绑定。",
+							"Once on, signing in needs the password plus the 6-digit code from your authenticator app (changes every 30s). Lost the app? Turn it off here and pair again.",
 						)
 					: t(
-							"只能在运行服务的这台机器上绑定或关闭（远程只能看到状态）。",
-							"Pairing and turning off only work on the machine running the service (remote only sees the state).",
+							"通过公网中继访问时不可绑定或关闭，请在本机或直连地址操作。",
+							"Pairing and turning off are unavailable over the public relay; use a local or direct address.",
 						)}
 			</div>
 			{setup !== null ? (
@@ -202,6 +203,6 @@ export function TotpSettings({
 					</div>
 				</div>
 			) : null}
-		</>
+		</div>
 	);
 }

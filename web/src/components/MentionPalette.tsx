@@ -9,9 +9,11 @@ import { useEffect, useRef } from "react";
 import { fileTypeOf } from "../file-type.ts";
 import { useT } from "../use-language.ts";
 import type { MentionRow } from "../at-mentions.ts";
+import { EngineLogo } from "./EngineLogo.tsx";
 
-/** 分组标题：面板里靠它把「挑选入口 / 最近 / 搜索结果」分开，不然三拨东西混成一列 */
+/** 分组标题：面板里靠它把「其它引擎 / 挑选入口 / 最近 / 搜索结果」分开，不然几拨东西混成一列 */
 const GROUP_LABEL: Record<MentionRow["group"], { zh: string; en: string } | null> = {
+	engine: { zh: "交叉验证 · 引擎", en: "Cross-check · Engines" },
 	browse: { zh: "添加", en: "Add" },
 	recent: { zh: "最近用过", en: "Recent" },
 	result: null,
@@ -23,6 +25,7 @@ export function MentionPalette({
 	loading = false,
 	error = null,
 	onPick,
+	onPickEngine,
 	onHover,
 	onBrowse,
 	onOpenFile,
@@ -35,6 +38,8 @@ export function MentionPalette({
 	error?: string | null;
 	/** 选中一个文件/最近项（面板不负责改草稿，composer 那边统一处理光标与替换） */
 	onPick: (row: Extract<MentionRow, { kind: "file" }>) => void;
+	/** 选中一个其它引擎：插入 `@引擎` 提及，发送时并行只读交叉验证 */
+	onPickEngine?: (row: Extract<MentionRow, { kind: "engine" }>) => void;
 	onHover: (index: number) => void;
 	/** 选中「文件和文件夹 / 文件夹」：让服务端弹原生选择框 */
 	onBrowse: (target: "file" | "dir") => void;
@@ -65,7 +70,15 @@ export function MentionPalette({
 					const heading = row.group === lastGroup ? null : GROUP_LABEL[row.group];
 					lastGroup = row.group;
 					return (
-						<div key={row.kind === "browse" ? `browse:${row.target}` : `${row.group}:${row.path}`}>
+						<div
+							key={
+								row.kind === "engine"
+									? `engine:${row.name}`
+									: row.kind === "browse"
+										? `browse:${row.target}`
+										: `${row.group}:${row.path}`
+							}
+						>
 							{heading ? <div className="mention-group">{t(heading.zh, heading.en)}</div> : null}
 							<button
 								type="button"
@@ -73,16 +86,39 @@ export function MentionPalette({
 								role="option"
 								aria-selected={index === active}
 								className={`slash-row mention-row${index === active ? " slash-row-on" : ""}`}
-								title={row.kind === "browse" ? undefined : `@${row.path}`}
+								title={
+									row.kind === "engine"
+										? `@${row.token} — ${t("后台子代理独立验证上一轮回答（不保留会话，默认全部放行），完成后汇总回流", "Verify last answer in background subagent without keeping a session")}`
+										: row.kind === "browse"
+											? undefined
+											: `@${row.path}`
+								}
 								onMouseEnter={() => onHover(index)}
 								onMouseDown={(event) => {
 									// 保住 textarea 的焦点：插入之后光标要接着停在草稿里
 									event.preventDefault();
-									if (row.kind === "browse") onBrowse(row.target);
+									if (row.kind === "engine") onPickEngine?.(row);
+									else if (row.kind === "browse") onBrowse(row.target);
 									else onPick(row);
 								}}
 							>
-								{row.kind === "browse" ? (
+								{row.kind === "engine" ? (
+									<>
+										<span className="mention-icon" aria-hidden="true">
+											<EngineLogo engine={row.name} size={16} />
+										</span>
+										<span className="mention-name">
+											{row.isCurrent ? `${t(row.label)}（${t("当前", "Current")}）` : t(row.label)}
+										</span>
+										<span className="mention-path">
+											{t(
+												"子代理独立验证上一轮方案并汇总回流（不保留会话，支持多选）",
+												"Subagent verification without keeping a session (multi-engine)",
+											)}
+										</span>
+										<span className="mention-engine-tag mono">@{row.token}</span>
+									</>
+								) : row.kind === "browse" ? (
 									<>
 										<span className="mention-icon" aria-hidden="true">
 											{row.target === "file" ? "📄" : "📁"}

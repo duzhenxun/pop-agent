@@ -2,8 +2,8 @@
 	"expo": {
 		"name": "PopAgent",
 		"slug": "pop-agent-mobile",
-		"version": "0.1.0",
-		"orientation": "portrait",
+		"version": "0.3.1",
+		"orientation": "default",
 		"icon": "./assets/icon.png",
 		"splash": {
 			"image": "./assets/splash-icon.png",

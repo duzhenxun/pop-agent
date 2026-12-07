@@ -12,13 +12,21 @@
  *      取值照抄 `@deepseek-ai/dsh-acp-app` 的默认值；dsh 改这两句默认值时这里要跟着改。
  *   2. 它是**进程级**的：dsh 子进程启动时才 compose 配置栈，所以改完「想想」条数要
  *      重启工作台（引擎）才生效 —— 不像 pi / codex 那样每条新会话现读。
+ *
+ * 为什么 persona 里**不能**再写 `{{cwd}}`：dsh 从 0.2.1-alpha.1 起移除了 loop 内置的
+ * `{{cwd}}` 提示词变量（工作目录改由 session 的 working-directory user context 提供），
+ * 官方升级指南要求从 `personaSuffix` / preset `suffix` 里删掉引用它的目录语句。
+ * 新版 dsh 组装提示词时该段只注册 `provider`、`model` 两个变量，残留 `{{cwd}}` 会让
+ * 整轮在发请求前就失败：`unknown prompt variable "{{cwd}}" ... registered variables: provider, model`。
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** `@deepseek-ai/dsh-acp-app` 给 acp profile 的默认 persona（照抄，别改措辞） */
+/**
+ * `@deepseek-ai/dsh-acp-app` 给 acp profile 的默认 persona 前缀（照抄，别改措辞）。
+ * `{{model}}` 在新旧 dsh 里都注册着，可以留。
+ */
 const PERSONA_PREFIX = "You are a coding agent powered by the {{model}} model.";
-const PERSONA_SUFFIX = "Your working directory is {{cwd}}.";
 
 /** YAML 块标量的缩进：`personaSuffix: |` 下的内容比 key 深两级 */
 function indentBlock(text: string): string {
@@ -37,7 +45,7 @@ export function dshSuggestionPatch(guidance: string, options?: { subagentsEnable
 		"    personaPrefix: |",
 		indentBlock(PERSONA_PREFIX),
 		"    personaSuffix: |",
-		indentBlock(`${PERSONA_SUFFIX}\n\n${guidance}`),
+		indentBlock(guidance),
 	];
 	if (options?.subagentsEnabled === false) {
 		lines.push(

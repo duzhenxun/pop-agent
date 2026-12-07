@@ -86,7 +86,7 @@ export function createBuiltinEngineRegistry(options: {
 	return createEngineRegistry([
 		{
 			name: "pi",
-			label: "Pi 原生引擎",
+			label: "Pi",
 			badge: "Pi",
 			description: "完整插件与技能生态、工具延迟加载、审批门禁、目标模式与子代理",
 			providerConfig: true, // 模型 / provider 配置由本工作台管理（models-store.json + auth.json）
@@ -198,7 +198,7 @@ export function createBuiltinEngineRegistry(options: {
 			? [
 					{
 						name: "dsh",
-						label: "DeepSeek Harness",
+						label: "DeepSeek",
 						badge: "Dsh",
 						description:
 							options.dsh.description ??

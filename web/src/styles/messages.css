@@ -121,12 +121,22 @@
 }
 
 .msg-user > .msg-bubble {
-	border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
-	background: color-mix(in srgb, var(--accent) 13%, transparent);
-	/* 右下角切平：气泡靠在右边，右下角收小一点 = 聊天软件里那个「从我这边发出去」的小尾巴 */
-	border-radius: 12px 12px 4px 12px;
-	padding: 10px 12px;
-	/* 「插队」抬头靠气泡里的 flex 行布局，不再需要绝对定位的参照系 */
+	border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+	background: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--accent) 9.5%, var(--bg)) 0%,
+		color-mix(in srgb, var(--accent) 13%, var(--bg)) 100%
+	);
+	/* 右下角收小一点 = 聊天软件里那个「从我这边发出去」的小尾巴，带一层极轻微影提质感 */
+	border-radius: 14px 14px 4px 14px;
+	padding: 10px 14px;
+	box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+/* 用户气泡本身已带淡主色底，内部行内代码用半透亮白衬底保持清晰层次 */
+.msg-user > .msg-bubble .md code {
+	background: color-mix(in srgb, var(--bg) 76%, transparent);
+	border-color: color-mix(in srgb, var(--border) 68%, transparent);
 }
 
 /* 插队那条的抬头（我 + 插队 + ↩/▾）已经在气泡里占了一行，**不需要**再给顶部留白：
@@ -731,9 +741,10 @@
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	margin-top: 6px;
-	padding-top: 4px;
-	border-top: 1px dashed var(--border);
+	margin-top: 8px;
+	padding-top: 6px;
+	/* 用极轻的细实线替代刺眼的粗虚线，尾注作为次级元数据安静收尾 */
+	border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 	color: var(--text-faint);
 	font-size: calc(var(--chat-ui-font-size, 12px) * 0.8966);
 	min-width: 0;
@@ -766,15 +777,17 @@
 	flex: none;
 	display: inline-grid;
 	place-items: center;
-	height: 13px;
-	padding: 0 3.5px;
+	height: 15px;
+	padding: 0 4.5px;
 	border-radius: 4px;
-	background: var(--bg-elev-2);
-	color: var(--text-dim);
+	background: color-mix(in srgb, var(--bg-elev-2) 72%, transparent);
+	border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+	color: var(--text-faint);
+	font-family: var(--mono);
 	font-size: calc(var(--chat-ui-font-size, 12px) * 0.6897);
-	font-weight: 600;
+	font-weight: 500;
 	line-height: 1;
-	letter-spacing: 0.1px;
+	letter-spacing: 0.02em;
 }
 
 /* 子代理那一块：与主对话的 in/out/cache 用一条细竖线隔开 ——
@@ -796,17 +809,19 @@
 	background: none;
 	color: var(--text-faint);
 	font: inherit;
-	/* 与时间同一个字号：抬头这一行都是「参考信息」，不该有谁更抢眼 */
 	font-size: calc(var(--chat-ui-font-size, 12px) * 0.7931);
 	line-height: 1.4;
-	padding: 0 2px;
+	padding: 2px 5px;
 	cursor: pointer;
 	border-radius: 5px;
+	transition:
+		color 0.12s ease,
+		background 0.12s ease;
 }
 
 .msg-foot-copy:hover {
-	color: var(--text-dim);
-	background: none;
+	color: var(--text);
+	background: color-mix(in srgb, var(--bg-elev-2) 75%, transparent);
 }
 
 

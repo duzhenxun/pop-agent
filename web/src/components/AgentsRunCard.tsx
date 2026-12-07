@@ -11,6 +11,7 @@ import { tailSegments } from "../path-utils.ts";
 import { StatusDot, compact, costText, duration, isActive, relativeTime, statusLabel } from "../subagent-view.tsx";
 import { useT } from "../use-language.ts";
 import { formatElapsedSeconds } from "../lib/duration-label.ts";
+import { EngineLogo, engineKeyFromSubagentProfile } from "./EngineLogo.tsx";
 
 /** 会话文件路径太长：只显示末尾几段（完整路径在 title 里） */
 function shortPath(path: string): string {
@@ -32,6 +33,9 @@ export function AgentsRunCard({
 	const active = isActive(run);
 	const text = run.status === "failed" ? (run.error ?? "") : (run.result ?? "");
 	const tool = run.activeTool;
+	const verifyEngine = engineKeyFromSubagentProfile(run.profile);
+	const rawTitle = run.description || run.label;
+	const displayTitle = verifyEngine ? rawTitle.replace(/^交叉验证\s*[·•]\s*/, "") : rawTitle;
 	/** 卡片标题就是一个按钮：点它展开/收起（不用先去找下面那颗小按钮） */
 	const toggle = () => setOpen((value) => !value);
 	return (
@@ -41,6 +45,7 @@ export function AgentsRunCard({
 					<StatusDot status={run.status} />
 					{statusLabel(run.status)}
 				</span>
+				{verifyEngine ? <EngineLogo engine={verifyEngine} size={16} className="agents-run-logo" /> : null}
 				<button
 					type="button"
 					className="agents-run-title agents-run-open"
@@ -48,7 +53,7 @@ export function AgentsRunCard({
 					aria-expanded={open}
 					onClick={toggle}
 				>
-					{run.description || run.label}
+					{displayTitle}
 				</button>
 				{active ? (
 					<button
@@ -74,7 +79,7 @@ export function AgentsRunCard({
 				</div>
 			) : null}
 			<div className="agents-run-meta">
-				<span>{run.label}</span>
+				<span>{verifyEngine ? (run.model || t("交叉验证", "Verify")) : run.label}</span>
 				<span>·</span>
 				<span>{relativeTime(run.startedAt, now)}</span>
 				<span>·</span>

@@ -1004,8 +1004,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			return result;
 		},
 
-		// 子代理：面板的四个动作（停运行 / 存模板 / 删模板 / 改开关）
+		// 子代理：面板的四个动作（停运行 / 存模板 / 删模板 / 改开关）+ 外部编排卡片上报
 		interruptSubagent: (runId) => subagentBridge.interrupt(runId),
+		upsertSubagentRun: (run, onInterrupt) => subagentBridge.upsertExternal(run, onInterrupt),
 		saveSubagentProfile: (profile) => subagentBridge.saveProfile(profile),
 		deleteSubagentProfile: (profileId) => subagentBridge.deleteProfile(profileId),
 		setSubagentSettings: (patch) => subagentBridge.applySettings(patch),

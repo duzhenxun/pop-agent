@@ -263,8 +263,8 @@ export const EN: Record<string, string> = {
 	没有归档的会话: "No archived conversations",
 	消息: "Messages",
 	点击任意一条定位过去: "Click any entry to jump there",
-	"点击卡片直接填入输入框，✏️ 可编辑或删除，也能新增自己的模板":
-		"Click a card to put it in the input; ✏️ to edit or delete; you can add your own too",
+	"点击卡片直接填入输入框，✏️ 可编辑或删除，也能新增自己的模板；勾选「新会话显示」的卡片才会出现在新会话空白页":
+		"Click a card to put it in the input; ✏️ to edit or delete, and you can add your own. Only checked cards show on a new session page",
 	点击定位到这条消息: "Click to jump to this message",
 	"点行号/正文选中一行 · Shift+点连选 · Ctrl（Cmd）+点加选 · 右键追加到对话":
 		"Click a line number or the text to select a line · Shift+click for a range · Ctrl(Cmd)+click to add · right-click appends to the conversation",

@@ -328,7 +328,7 @@ export function ProvidersPanel() {
 	};
 
 	return (
-		<>
+		<div className="prov-page">
 			<div className="prov-global-bar">
 				<span className="mono prov-global-path">~/.pi/agent/settings.json</span>
 				<span className="side-panel-count">
@@ -637,7 +637,7 @@ export function ProvidersPanel() {
 					)}
 				</section>
 			</div>
-		</>
+		</div>
 	);
 }
 

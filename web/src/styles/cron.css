@@ -1,8 +1,15 @@
-/* Cron shares the workbench modal on desktop and mobile. */
+/* 定时任务整页：与双栏主从页面统一的 1120px 居中容器与 12px 圆角卡片 */
 .cron-panel {
 	container-type: inline-size;
+	flex: none;
+	width: 100%;
+	max-width: 1360px;
+	margin: 0 auto;
 	min-width: 0;
-	padding: 2px 8px 12px 2px;
+	padding: 2px 0 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
 	font-size: 13px;
 }
 
@@ -19,6 +26,14 @@
 .cron-head,
 .cron-job-heading {
 	justify-content: space-between;
+}
+
+.cron-head > .cron-hint {
+	flex: 1 1 280px;
+}
+
+.cron-head > .cron-actions {
+	flex: none;
 }
 
 .cron-panel h2,
@@ -54,7 +69,14 @@
 
 .cron-layout {
 	display: grid;
-	grid-template-columns: minmax(190px, 2fr) minmax(0, 3fr);
+	/*
+	 * 左：任务卡；右：详情 + 运行历史。
+	 *
+	 * 右边原来是 `3fr`，面板一宽，运行历史那一列就拉到八九百像素 ——
+	 * 每条记录只有一行字，右半边全是空气（用户 2026-12-04：「运行历史宽度可以小一些」）。
+	 * 现在给它一个上限 520px、窄屏照旧自动缩，省下来的宽度留给左边的任务卡。
+	 */
+	grid-template-columns: minmax(190px, 1fr) minmax(0, 520px);
 	gap: 16px;
 	align-items: start;
 }
@@ -72,9 +94,9 @@
 .cron-editor,
 .cron-run {
 	min-width: 0;
-	padding: 12px;
+	padding: 14px 16px;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: 12px;
 	background: var(--bg-elev);
 	overflow-wrap: anywhere;
 }
@@ -122,12 +144,20 @@
 	box-sizing: border-box;
 	min-width: 0;
 	width: 100%;
-	padding: 7px 8px;
+	padding: 7px 10px;
 	border: 1px solid var(--border);
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--bg);
 	color: var(--text);
 	font: inherit;
+}
+
+.cron-field input:focus,
+.cron-field select:focus,
+.cron-field textarea:focus {
+	outline: none;
+	border-color: var(--accent-dim);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .cron-field textarea {

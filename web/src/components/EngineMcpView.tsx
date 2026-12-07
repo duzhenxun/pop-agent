@@ -123,7 +123,12 @@ export function EngineMcpView(props: { engine: string; source?: string }) {
 				<span className="engine-panel-count">
 					{view?.enabled ?? 0}/{view?.total ?? 0} {t("启用", "enabled")}
 				</span>
-				<button type="button" className="engine-panel-refresh" onClick={() => void load()} disabled={busy !== null}>
+				<button
+					type="button"
+					className="btn btn-tiny engine-panel-refresh"
+					onClick={() => void load()}
+					disabled={busy !== null}
+				>
 					{t("刷新", "Refresh")}
 				</button>
 			</div>

@@ -18,6 +18,7 @@ import type {
 	ProviderView,
 	Snapshot,
 	SubagentProfileView,
+	SubagentRunView,
 	SubagentSettingsView,
 } from "../protocol.js";
 import type { ServerState } from "../snapshot/state.js";
@@ -209,6 +210,8 @@ export type Runtime = {
 	canvasStartNode(conversationId: string, nodeId: string, parent?: string | null): Promise<Result>;
 	/** 停掉一个子代理（只停它，不动主会话那一轮） */
 	interruptSubagent(runId: string): Promise<Result>;
+	/** 写入/更新一条外部编排子代理卡片（跨引擎交叉验证），并可选绑定停止回调 */
+	upsertSubagentRun(run: SubagentRunView, onInterrupt?: () => Promise<void> | void): void;
 	/** 新建 / 覆盖一个子代理模板（写 `~/.pi/agent/agents/<id>.md`） */
 	saveSubagentProfile(profile: SubagentProfileView): Promise<Result>;
 	/** 删掉一个用户模板（内置模板只能停用） */

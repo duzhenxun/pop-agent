@@ -5,7 +5,7 @@
  *   POP_AGENT_PORT             默认 9090
  *   POP_AGENT_CWD              默认 process.cwd()
  *   POP_AGENT_DATA_DIR         默认 ~/.pop-agent
- *   POP_AGENT_HOST             默认 127.0.0.1（对外监听需要它）
+ *   POP_AGENT_HOST             默认 0.0.0.0（局域网可连；只想本机就设 127.0.0.1）
  *   POP_AGENT_PASSWORD         远程访问密码（不设 = 只允许本机）
  *   POP_AGENT_ALLOWED_HOSTS    额外允许的域名（逗号分隔，默认只认 loopback）
  *   POP_AGENT_APPROVAL_MODE    默认审批模式 ask|allow（默认 allow，见 ADR-0034）
@@ -20,8 +20,9 @@
  * （可执行文件、HOME、额外参数），见下面 Config 的字段注释 —— **不只四个**，
  * 以前这里写的“仅此四个”早就过期了。
  *
- * 监听地址默认 127.0.0.1；改成别的地址也不会让远程随便进 ——
- * 没有 POP_AGENT_PASSWORD 时，非本机请求会先看到「设置访问密码」页（ADR-0031）。
+ * 监听地址默认 0.0.0.0（同一个局域网里连得到），**但监听地址不是安全边界**：
+ * 没有 POP_AGENT_PASSWORD 时，非本机请求只会看到「先在本机设置密码」的锁定页，
+ * 而且远程**不能**自己把密码定下来（ADR-0031）。只想本机用 → `-H 127.0.0.1`。
  *
  * 本模块全是纯函数：不读 process.env、不碰文件系统 —— 便于守卫复用。
  */
@@ -102,8 +103,12 @@ const DEFAULT_PORT = 9090;
  */
 const DEFAULT_APPROVAL_MODE = "allow" as const;
 const APPROVAL_MODE_ENV = "POP_AGENT_APPROVAL_MODE";
-/** 默认只听本机；要对外提供访问得显式改它 + 设密码（ADR-0031） */
-const DEFAULT_HOST = "127.0.0.1";
+/**
+ * 默认对外监听（局域网 / 别的电脑直接连得到）：钥匙是密码那道门，不是监听地址。
+ * 没有密码时远程只能看到「请先在本机设置密码」，且远程设不了密码（ADR-0031）；
+ * 只想本机访问就 `-H 127.0.0.1`。
+ */
+const DEFAULT_HOST = "0.0.0.0";
 const HOST_ENV = "POP_AGENT_HOST";
 const PASSWORD_ENV = "POP_AGENT_PASSWORD";
 /** 额外允许的主机名（逗号分隔）：用自己的域名 / 局域网 IP 访问时配它 */

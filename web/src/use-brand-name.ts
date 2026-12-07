@@ -13,6 +13,7 @@ import {
 	setBrandMode,
 	setBrandName,
 	setBrandShown,
+	storedBrandLogo,
 	storedBrandName,
 	type BrandMode,
 } from "./brand-name.ts";
@@ -33,8 +34,10 @@ export function useBrandName(): {
 	custom: string;
 	/** 顶栏要不要显示这串名字 */
 	shown: boolean;
-	/** 自定义 logo 的 data URL（没换过 = 空串 → 用产品自带那个） */
+	/** 当前该显示的 logo（引擎模式为当前引擎图标；产品模式为自定义 data URL 或空串回落默认） */
 	logo: string;
+	/** 用户自己上传的自定义 logo（没换过 = 空串；设置面板判断要不要显示「用回默认 logo」） */
+	customLogo: string;
 	/** 顶栏要不要显示 logo */
 	logoShown: boolean;
 	setName: (value: string) => void;
@@ -62,6 +65,7 @@ export function useBrandName(): {
 		custom: state.custom,
 		shown: state.shown,
 		logo: state.logo,
+		customLogo: state.customLogo,
 		logoShown: state.logoShown,
 		setName: setBrandName,
 		setShown: setBrandShown,
@@ -78,6 +82,7 @@ function readAll() {
 		custom: storedBrandName(),
 		shown: currentBrandShown(),
 		logo: currentBrandLogo(),
+		customLogo: storedBrandLogo(),
 		logoShown: currentBrandLogoShown(),
 	};
 }

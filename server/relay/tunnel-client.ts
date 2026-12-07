@@ -25,6 +25,16 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const FALLBACK_NON_LOOPBACK_HOST = "relay.pop-agent.invalid";
+/** 由本机 Relay 隧道客户端统一写入：标记请求经由公网中继进入 */
+export const RELAY_FORWARD_HEADER = "x-pop-via-relay";
+
+/** 判断一条 HTTP 请求是否经由公网中继转发进入 */
+export function isViaRelayRequest(request: { headers: Record<string, unknown> }): boolean {
+	const value = request.headers[RELAY_FORWARD_HEADER];
+	if (typeof value === "string") return value === "1";
+	if (Array.isArray(value)) return value.includes("1");
+	return false;
+}
 
 const HOP_BY_HOP_HEADERS = new Set([
 	"connection",
@@ -96,13 +106,14 @@ function buildForwardedHeaders(
 			incomingHost = Array.isArray(value) ? value[0] : value;
 			continue;
 		}
-		if (lower === "x-forwarded-for" || lower === "x-forwarded-proto") continue;
+		if (lower === "x-forwarded-for" || lower === "x-forwarded-proto" || lower === RELAY_FORWARD_HEADER) continue;
 		out[lower] = value;
 	}
-	// 安全红线：强制非回环 Host + 真实来源 IP + 公网协议，绝不允许触发本机免密放行
+	// 安全红线：强制非回环 Host + 真实来源 IP + 公网协议 + 中继来源标记，绝不允许触发本机免密放行
 	out.host = safeNonLoopbackHost(incomingHost, options.fallbackHost);
 	out["x-forwarded-for"] = options.remoteIp || "unknown";
 	out["x-forwarded-proto"] = options.proto || "https";
+	out[RELAY_FORWARD_HEADER] = "1";
 	return out;
 }
 

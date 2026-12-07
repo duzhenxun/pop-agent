@@ -26,7 +26,7 @@ npm -g install pop-agent
 |---|---|---|
 | 01 | **No database** | Sessions are the engine's own JSONL / threads. The web UI reads them, renames them, deletes them when needed |
 | 02 | **No faking** | Capabilities an engine lacks are hidden in the UI (capability matrix); a panel that can't get data says so instead of borrowing another engine's config |
-| 03 | **No overreach** | Loopback only by default (`127.0.0.1`); remote access means an explicit `-H 0.0.0.0` *and* a password set on the machine first |
+| 03 | **No overreach** | Listens on `0.0.0.0` so your LAN can reach it, but **without a password remote clients only get "set it on the machine first"** — and remote clients cannot set one |
 
 ---
 
@@ -89,7 +89,7 @@ Voice, scheduling, computer control, canvas, push and remote access all live in 
 
 ![Settings → Remote: access password, login protection and login activity](docs/screenshots/en/21-remote.png)
 
-- `pop-agent -H 0.0.0.0` and you can open it from a phone or another computer; the password must be **set on the machine itself** (remote clients may not create one — otherwise whoever finds the port first takes over).
+- It already listens on `0.0.0.0`, so a phone or another computer on the same network can open it as soon as a password exists; the password must be **set on the machine itself** (remote clients may not create one — otherwise whoever finds the port first takes over).
 - **Login protection**: three wrong passwords from the same origin pause logins for 30 minutes (count and window are tunable); while paused the password is not even compared, and restarting the service does not unlock it.
 - The phone really gets a phone layout: the sidebar becomes a drawer, the top bar keeps icons only, the composer goes to 18px so iOS does not zoom, the right pane becomes a full-screen second page.
 
@@ -170,8 +170,8 @@ The packages only carry an ad-hoc signature added at build time, not an Apple De
 pop-agent                              # foreground + open the page (the usual case)
 pop-agent -d                           # detached, terminal comes right back
 pop-agent -p 9191                      # different port
-pop-agent -H 0.0.0.0                   # reachable on the LAN / internet (password first)
-pop-agent -H 0.0.0.0 -P 'my-pass'      # start with the password included
+pop-agent -H 127.0.0.1                   # loopback only (just this machine)
+pop-agent -H 0.0.0.0 -P 'my-pass'      # LAN-reachable, with the password included
 POP_AGENT_CWD=~/code/my-proj pop-agent # pick the default workspace
 ```
 

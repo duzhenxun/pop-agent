@@ -18,6 +18,7 @@ const PANEL_ORDER_EVENT = "pop-agent:panel-order";
 export const DEFAULT_PANEL_ORDER: readonly PanelKey[] = [
 	"voice",
 	"skills",
+	"prompts",
 	"push",
 	"plugins",
 	"mcp",
@@ -25,6 +26,7 @@ export const DEFAULT_PANEL_ORDER: readonly PanelKey[] = [
 	"agents",
 	"cron",
 	"computer",
+	"remote",
 	/* 「提 Bug」排在设置前：两者都是「有事才来找」的入口，并排比混在面板中间好找 */
 	"bug",
 	"settings",

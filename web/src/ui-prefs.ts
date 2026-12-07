@@ -110,11 +110,13 @@ export const APPBAR_ITEMS = [
 	"models",
 	"cron",
 	"skills",
+	"prompts",
 	"push",
 	"voice",
 	"plugins",
 	"mcp",
 	"agents",
+	"remote",
 	/* 「提 Bug」也是面板（见 components/BugPanel.tsx）：默认不在顶栏，但可以在设置里勾出来；
 	   不勾的时候还能从 设置 → 对话 → 反馈 进去，不会因为没勾就找不到 */
 	"bug",
@@ -177,12 +179,14 @@ export const APPBAR_PART_LABEL_EN: Record<AppbarPart, string> = {
 export const APPBAR_ITEM_LABEL: Record<AppbarToggle, string> = {
 	models: "模型",
 	skills: "技能",
+	prompts: "提示词",
 	push: "推送",
 	voice: "语音",
 	plugins: "插件",
 	mcp: "MCP",
 	agents: "子代理",
 	cron: "定时任务",
+	remote: "远程",
 	bug: "提 Bug",
 	settings: "设置",
 };
@@ -191,12 +195,14 @@ export const APPBAR_ITEM_LABEL: Record<AppbarToggle, string> = {
 export const APPBAR_ITEM_LABEL_EN: Record<AppbarToggle, string> = {
 	models: "Models",
 	skills: "Skills",
+	prompts: "Prompts",
 	push: "Push",
 	voice: "Voice",
 	plugins: "Plugins",
 	mcp: "MCP",
 	agents: "Subagents",
 	cron: "Cron",
+	remote: "Remote",
 	bug: "Report a bug",
 	settings: "Settings",
 };

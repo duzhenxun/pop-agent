@@ -7,12 +7,13 @@
  * 引擎清单来自快照（`snapshot.engines`，快照是唯一事实源）；「装没装」快照里没有，
  * 走既有的 `/api/engines`（和 EnginePicker 同一条路）。查不到就按已装处理，不挡人往下走。
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { startNewSession, useAppSelector } from "../store.ts";
 import { setEngine, setModel, upsertProvider } from "../ws.ts";
 import type { EngineOption } from "../types.ts";
 import { useT } from "../use-language.ts";
 import { useBrandName } from "../use-brand-name.ts";
+import { EngineInstallDialog } from "./EngineInstallDialog.tsx";
 
 type PresetId = "deepseek" | "openai" | "anthropic" | "custom";
 
@@ -118,41 +119,41 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 	const [error, setError] = useState<string | null>(null);
 	/** null = 还在查；查失败给空表（全部按已装，不挡人） */
 	const [engineStatus, setEngineStatus] = useState<Record<string, EngineInstallState> | null>(null);
+	/** 第 1 步选中未安装引擎时先弹出安装引导 */
+	const [installFor, setInstallFor] = useState<EngineOption | null>(null);
 
-	useEffect(() => {
-		let cancelled = false;
-		void fetch("/api/engines")
-			.then(async (response) =>
-				response.ok
-					? ((await response.json()) as {
-							engines: { name: string; installed: boolean; installable?: boolean }[];
-						})
-					: null,
-			)
-			.then((body) => {
-				if (cancelled) return;
-				const next: Record<string, EngineInstallState> = {};
-				for (const engine of body?.engines ?? []) {
-					next[engine.name] = { installed: engine.installed, installable: engine.installable !== false };
-				}
-				setEngineStatus(next);
-			})
-			.catch(() => {
-				if (!cancelled) setEngineStatus({});
-			});
-		return () => {
-			cancelled = true;
-		};
+	const loadEngineStatus = useCallback(async (): Promise<Record<string, EngineInstallState>> => {
+		try {
+			const response = await fetch("/api/engines");
+			const body = response.ok
+				? ((await response.json()) as {
+						engines: { name: string; installed: boolean; installable?: boolean }[];
+					})
+				: null;
+			const next: Record<string, EngineInstallState> = {};
+			for (const engine of body?.engines ?? []) {
+				next[engine.name] = { installed: engine.installed, installable: engine.installable !== false };
+			}
+			setEngineStatus(next);
+			return next;
+		} catch {
+			setEngineStatus({});
+			return {};
+		}
 	}, []);
 
-	// Esc = 跳过：向导不是必须走完的流程，关闭和「跳过」应当是同一件事
+	useEffect(() => {
+		void loadEngineStatus();
+	}, [loadEngineStatus]);
+
+	// Esc = 跳过：向导不是必须走完的流程，关闭和「跳过」应当是同一件事（子弹窗打开时由子弹窗处理 Esc）
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") onDone();
+			if (event.key === "Escape" && !installFor) onDone();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [onDone]);
+	}, [onDone, installFor]);
 
 	const stepLabels = [
 		t("选择引擎", "Choose engine"),
@@ -171,11 +172,28 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 						? t("未安装", "Not installed")
 						: t("需要安装", "Needs install");
 
-	const goToProvider = () => {
+	const advanceFromEngine = (targetName: string) => {
 		setError(null);
 		// 照约发一次：服务端对「已经是这个引擎」直接返回，不会白重连一遍
-		setEngine(engineName);
-		setStep(2);
+		setEngine(targetName);
+		// 非 pi 引擎自己管理模型和凭据：跳过只属于 pi 的 Provider 配置步骤，避免把 pi 模型错写过去
+		setStep(targetName === "pi" ? 2 : 3);
+	};
+
+	const goToProvider = async () => {
+		setError(null);
+		if (engineName !== "pi") {
+			const status = engineStatus ?? (await loadEngineStatus());
+			const entry = status[engineName];
+			if (entry && !entry.installed) {
+				const selected = engines.find((item) => item.name === engineName);
+				if (selected) {
+					setInstallFor(selected);
+					return;
+				}
+			}
+		}
+		advanceFromEngine(engineName);
 	};
 
 	const selectPreset = (id: PresetId) => {
@@ -248,7 +266,8 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 	const apiKind = preset?.api ?? "openai-completions";
 
 	return (
-		<div className="first-run-backdrop" role="dialog" aria-modal="true" aria-labelledby="first-run-title">
+		<>
+			<div className="first-run-backdrop" role="dialog" aria-modal="true" aria-labelledby="first-run-title">
 			<div className="first-run-card">
 				<div className="first-run-head">
 					<div>
@@ -452,7 +471,10 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 						disabled={step === 1}
 						onClick={() => {
 							setError(null);
-							setStep((current) => (current > 1 ? ((current - 1) as 1 | 2 | 3) : current));
+							setStep((current) => {
+								if (current === 3 && engineName !== "pi") return 1;
+								return current > 1 ? ((current - 1) as 1 | 2 | 3) : current;
+							});
 						}}
 					>
 						{t("上一步", "Back")}
@@ -466,7 +488,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 						<button
 							type="button"
 							className="btn first-run-primary"
-							onClick={step === 1 ? goToProvider : submitProvider}
+							onClick={step === 1 ? () => void goToProvider() : submitProvider}
 						>
 							{t("下一步", "Next")}
 						</button>
@@ -474,5 +496,19 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
 				</div>
 			</div>
 		</div>
+			{installFor ? (
+				<EngineInstallDialog
+					engine={{ name: installFor.name, label: installFor.label }}
+					onClose={() => setInstallFor(null)}
+					onInstalled={() => void loadEngineStatus()}
+					onSwitch={() => {
+						const target = installFor.name;
+						setInstallFor(null);
+						void loadEngineStatus();
+						advanceFromEngine(target);
+					}}
+				/>
+			) : null}
+		</>
 	);
 }

@@ -395,7 +395,8 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
+			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
+			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
 			const created = await client
 				.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/new", {
 					cwd: sessionOptions.workspace,

@@ -109,16 +109,16 @@ export function createBusyHandler(deps: {
 			// 引擎没有「插进正在跑的这一轮」这个语义时（codex / dsh / opencode 的底层协议都没有），
 			// 硬发第二条 `sendMessage` 会覆盖引擎自己的活跃回合：codex 是第一条回合的 promise 永不 resolve
 			// （该会话永久 busy），dsh/opencode 是整轮输出被路由到只收 error 的监听器（ADR-0043）。
-			// 所以在这里就降级成排队，并且**说出来**，不要让它变一个看不见的坑。
+			// 降级成排队时给出告警；正常插队不再弹常规 info 提示横幅。
 			const steerable = deps.supportsSteer?.() ?? true;
 			const depth = deps.queue(conversationId, text, attachments, steerable ? "steer" : "queue");
-			deps.notice(
-				steerable
-					? "已插队：等当前这一步结束插进去（还没插进去，可以撤回）"
-					: `这个引擎不支持插队，已改为排队（第 ${depth} 条）：这一轮结束后自动发送`,
-				steerable ? "info" : "warn",
-				conversationId,
-			);
+			if (!steerable) {
+				deps.notice(
+					`这个引擎不支持插队，已改为排队（第 ${depth} 条）：这一轮结束后自动发送`,
+					"warn",
+					conversationId,
+				);
+			}
 			deps.pushSnapshot();
 			return { ok: true };
 		}
@@ -302,16 +302,12 @@ export function createTurnPlumbing(options: {
 	 */
 	const interruptForSteer = (conversationId: string): void => {
 		if (interrupting.has(conversationId)) return;
-		// 先记「这次打断是插队造成的」，再动手：提示语不能是「回合已中断」
+		// 先记「这次打断是插队造成的」，再动手
 		options.onInterruptForSteer?.(conversationId);
-		options.notice("已插队：正在打断当前步骤，接着按你这句话继续", "info", conversationId);
-		const task = (async () => {
-			const settled = await settleInterrupt(conversationId).catch(() => false);
-			// 打断指令已发出且条目仍保留在插队位（steer）：超时只代表引擎收尾偏慢，并没有撤销打断或退回普通排队
-			if (!settled && (options.isTurnRunning?.(conversationId) ?? true)) {
-				options.notice("引擎收尾较慢：已发出打断指令，等当前步骤停下后将立即优先发送", "warn", conversationId);
-			}
-		})();
+		const task = settleInterrupt(conversationId).then(
+			() => undefined,
+			() => undefined,
+		);
 		interrupting.set(conversationId, task);
 		void task.finally(() => interrupting.delete(conversationId));
 	};
@@ -394,7 +390,6 @@ export function createTurnPlumbing(options: {
 				const message = error instanceof Error ? error.message : String(error);
 				options.notice(`插队失败：${message}；这条消息还在对话里，可以再发一次`, "warn", held.conversationId);
 			});
-		options.notice("已插队：插进当前这一轮", "info", held.conversationId);
 		// 还挂着别的话继续等下一个边界（一次只插一条，和队列语义一致）
 		if (queue.hasSteer(conversationId)) scheduleSteerFlush(conversationId);
 	};
@@ -465,6 +460,6 @@ export function cancelQueuedWith(
 	const kind = queue.cancel(queueId);
 	if (!kind)
 		return { ok: false, error: { code: "queue.not_found", message: "这条待发消息已经不在了（可能已插进去/已发出）" } };
-	notice(kind === "steer" ? "已取消插队：不会插进去了" : "已取消排队", "info", conversationId ?? undefined);
+	if (kind !== "steer") notice("已取消排队", "info", conversationId ?? undefined);
 	return { ok: true };
 }

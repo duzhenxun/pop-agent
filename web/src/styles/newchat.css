@@ -118,11 +118,11 @@
 	opacity: 0.85;
 }
 
-/* 招呼语：跟在抬头下面，字大一点 */
+/* 招呼语：一个模板都没勾（或模板库是空的）时，替代卡片墙的那一句大字（放在抬头 / logo 下面） */
 .newchat-hello {
 	margin: 0;
-	color: var(--text-dim);
-	font-size: 24px;
+	color: var(--text);
+	font-size: 26px;
 	font-weight: 600;
 	line-height: 1.4;
 	text-align: center;
@@ -134,7 +134,22 @@
 }
 
 .is-mobile-shell .newchat-hello {
-	font-size: 21px;
+	font-size: 22px;
+}
+
+/* 卡片墙在旁边时的摆法（`.newchat-tpls` 之后）：
+   上留白把这一句推进卡片与输入框之间那块空白里（用户 2026-12-05 圈的位置），
+   字号降一档、字重回到常规：卡片才是主角，这句是把它交回给输入框的那一问。 */
+.newchat-hello-under {
+	margin-top: clamp(24px, 6vh, 72px);
+	font-size: 22px;
+	font-weight: 500;
+	color: var(--text-dim);
+}
+
+.is-mobile-shell .newchat-hello-under {
+	margin-top: 18px;
+	font-size: 17px;
 }
 
 /* 空会话的提示词列表：居中的卡片网格，每张卡就是一个模板，点击即编辑 */
@@ -152,15 +167,23 @@
 	grid-template-columns: 24px minmax(0, 1fr);
 	align-content: start;
 	align-items: center;
-	column-gap: 6px;
-	row-gap: 4px;
-	min-height: 72px;
-	padding: 10px 12px;
-	background: var(--bg-elev);
+	column-gap: 7px;
+	row-gap: 5px;
+	min-height: 74px;
+	padding: 11px 13px;
+	border-radius: 11px;
+	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg-elev) 62%, var(--bg));
+	box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
 	color: var(--text);
 	font: inherit;
 	text-align: left;
 	cursor: pointer;
+	transition:
+		background 0.15s ease,
+		border-color 0.15s ease,
+		box-shadow 0.15s ease,
+		transform 0.15s ease;
 }
 
 .newchat-tpl > .tpl-icon {
@@ -181,7 +204,12 @@
 }
 
 .newchat-tpl:hover {
-	border-color: var(--accent-dim);
+	background: var(--bg);
+	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+	box-shadow:
+		0 6px 16px -4px rgb(15 23 42 / 7%),
+		0 2px 4px rgb(15 23 42 / 4%);
+	transform: translateY(-1px);
 }
 
 .newchat-tpl.tpl-card-new {

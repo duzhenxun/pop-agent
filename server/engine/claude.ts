@@ -230,7 +230,18 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	 * `session/load` 是备用路径：老版本适配器只注册了 load，它会**重放历史** ——
 	 * 重放发生在 request 返回之前，此时该会话还没有 active turn，事件会被丢掉（不会串到界面里）。
 	 */
-	const buildSessionMeta = (hasMcp: boolean): Record<string, unknown> | undefined => {
+	const buildSessionMeta = (
+		hasMcp: boolean,
+		flags: { ephemeral?: boolean; readOnly?: boolean } = {},
+	): Record<string, unknown> | undefined => {
+		if (flags.ephemeral || flags.readOnly) {
+			// 无会话 / 只读交叉验证：显式关闭会话落盘，并在只读模式下禁用写文件与 Bash 执行类工具
+			const opts: Record<string, unknown> = {
+				...(flags.ephemeral ? { persistSession: false } : {}),
+				...(flags.readOnly ? { disallowedTools: ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"] } : {}),
+			};
+			return { claudeCode: { options: opts } };
+		}
 		const plan = currentPolicy();
 		const appendPrompt = [
 			suggestionGuidance(options.thinkCount?.() ?? null),
@@ -378,8 +389,10 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
-			const meta = buildSessionMeta(mcpServers.length > 0);
+			const ephemeral = sessionOptions.ephemeral === true;
+			const readOnly = sessionOptions.readOnly === true;
+			const mcpServers = ephemeral || readOnly ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+			const meta = buildSessionMeta(mcpServers.length > 0, { ephemeral, readOnly });
 			const created = await client
 				.request<ClaudeSessionResult>(
 					"session/new",

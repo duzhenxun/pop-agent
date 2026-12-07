@@ -61,14 +61,6 @@ function createTurnFinisher(deps: {
 		if (turn) deps.settle({ conversationId, messageId: turn.messageId, rawText: turn.rawText, reason });
 		deps.touchConversation(conversationId);
 		deps.refreshProjects();
-		if (reason === "interrupted") {
-			/**
-			 * 插队打断不能说成「回合已中断」：那句在用户眼里等于「出错了 / 被砍了」，
-			 * 而他刚刚做的是「停下，先听我说」—— 下面紧接着就会开始跑他那句话。
-			 */
-			const steered = deps.interruptReasonOf?.(conversationId) === "steer";
-			deps.notice(steered ? "已插队：当前步骤停了，接着处理你刚发的那句" : "回合已中断", "info", conversationId);
-		}
 		deps.pushSnapshot();
 	};
 }

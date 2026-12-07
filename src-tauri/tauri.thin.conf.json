@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../dist": "dist",
+      "../web/dist": "web/dist",
+      "../.pkg/node_modules": "node_modules"
+    }
+  }
+}

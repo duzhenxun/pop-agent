@@ -4,6 +4,17 @@
  * 左边只放 provider，右边放这个 provider 的表单与模型表 —— 别再把「引擎可用模型」
  * 平铺进来：那是运行时清单，与「我配了什么」不是一回事。
  */
+.prov-page {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	flex: 1 1 auto;
+	min-height: 0;
+	width: 100%;
+	max-width: 1360px;
+	margin: 0 auto;
+}
+
 .prov-shell {
 	display: grid;
 	/* 列宽由组件写入 --prov-list-width（可拖）；手机断点会覆盖成单列 */
@@ -12,7 +23,7 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	border: 1px solid var(--border);
-	border-radius: 10px;
+	border-radius: 12px;
 	overflow: hidden;
 	background: var(--bg);
 }
@@ -888,13 +899,27 @@
 .engine-quota-bar {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 8px;
 }
 
 .engine-quota-bar-desc {
 	font-size: 12px;
+	line-height: 1.5;
 	color: var(--text-dim);
 	min-width: 0;
+}
+
+.engine-quota-bar-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	flex: none;
+	white-space: nowrap;
+}
+
+.engine-quota-updated {
+	white-space: nowrap;
 }
 
 .engine-quota-bar-title {

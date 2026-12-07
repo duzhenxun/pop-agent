@@ -13,6 +13,8 @@
  * 所以调用方的解析代码一份就够（见 ws.ts / side-chat.ts / TerminalPanel.tsx）。
  */
 
+import { reloadOnExpiredLogin } from "./auth-expiry.ts";
+
 export type StreamHandlers = {
 	/** 连上了（每次重连都会再调一次：调用方在这里要一次权威快照） */
 	onOpen: () => void;
@@ -72,8 +74,13 @@ export function openStream(input: { wsPath: string; sseUrl: string; handlers: St
 			if (typeof event.data === "string") handlers.onMessage(event.data);
 		};
 		socket.onerror = () => handlers.onError?.();
-		socket.onclose = () => {
+		socket.onclose = (event) => {
 			if (disposed) return;
+			// 4001 / 4401 / 4403：服务端踢下线或会话失效，立刻探活并跳回登录页
+			if (event.code === 4001 || event.code === 4401 || event.code === 4403) {
+				void reloadOnExpiredLogin();
+				return;
+			}
 			if (!opened) {
 				// 握手就没成：代理 / 网关没放行 Upgrade，或鉴权没过 —— 换成 SSE 再试一次
 				preferSse = true;

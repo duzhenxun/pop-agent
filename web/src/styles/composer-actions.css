@@ -47,14 +47,14 @@
 	right: 0;
 	bottom: 100%;
 	z-index: 40;
-	margin-bottom: 6px;
+	margin-bottom: 8px;
 	display: flex;
 	flex-direction: column;
 	max-height: min(52vh, 420px);
 	border: 1px solid var(--border);
 	border-radius: 12px;
-	background: var(--bg-elev);
-	box-shadow: 0 10px 30px rgb(0 0 0 / 12%);
+	background: var(--popover-bg, var(--bg-elev));
+	box-shadow: var(--popover-shadow);
 	overflow: hidden;
 }
 
@@ -200,6 +200,21 @@
 	white-space: nowrap;
 	color: var(--text-faint);
 	font-size: 13px;
+}
+
+.mention-engine-icon {
+	color: var(--accent);
+}
+
+.mention-engine-tag {
+	padding: 1px 6px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+	color: var(--accent);
+	font-size: 11px;
+	line-height: 1.4;
+	white-space: nowrap;
 }
 
 /* 行尾「在右侧打开」：常驻但淡一档（不然没人知道有这个功能），悬停/键盘高亮时变实 */

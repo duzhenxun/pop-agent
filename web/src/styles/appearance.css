@@ -368,6 +368,11 @@ html.is-tab-sort-dragging * {
 	flex-wrap: wrap;
 }
 
+.brand-logo-row .settings-toggle {
+	flex: none;
+	white-space: nowrap;
+}
+
 .brand-logo-preview {
 	width: 24px;
 	height: 24px;
@@ -384,7 +389,7 @@ html.is-tab-sort-dragging * {
 	display: none;
 }
 
-/* 顶栏名称：「在顶栏显示名称」+ 名字输入框 + 「恢复默认」放一行（窄到放不下时才换行） */
+/* 顶栏名称：「在顶栏显示名称」+ 紧凑分段切换 + 名字输入框 + 「恢复默认」放一行（窄屏自动换行） */
 .brand-name-row {
 	display: flex;
 	flex-wrap: wrap;
@@ -397,9 +402,53 @@ html.is-tab-sort-dragging * {
 	white-space: nowrap;
 }
 
-.brand-name-row .settings-input {
-	flex: 1 1 160px;
-	min-width: 0;
+.brand-mode-seg {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	gap: 2px;
+}
+
+.brand-mode-opt {
+	display: inline-flex;
+	align-items: center;
+	padding: 3px 10px;
+	border-radius: 6px;
+	font-size: 13px;
+	line-height: 1.4;
+	color: var(--text-dim);
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+	transition:
+		background 0.14s ease,
+		color 0.14s ease;
+}
+
+.brand-mode-opt input {
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.brand-mode-opt:hover {
+	color: var(--text);
+}
+
+.brand-mode-opt-on {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.brand-name-row .brand-name-input {
+	flex: 1 1 180px;
+	max-width: 260px;
+	min-width: 120px;
 }
 
 .brand-name-row .settings-actions {

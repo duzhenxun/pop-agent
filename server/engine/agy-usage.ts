@@ -5,10 +5,16 @@
  *   `command.data.groups[]` → `{ name, description, buckets: [{ id, name, description, window, remaining_fraction, reset_time }] }`
  *   当某个窗口 100% 未用时，`reset_time` 为 `"1970-01-01T00:00:00Z"`，这里归一化成 `resetAt: null`。
  *
- * 为避免切面板反复拉起子进程，结果在进程内缓存 30 秒并合并并发请求；
- * 用户点「刷新」传 `force: true` 可立即重拉。
+ * 秒出策略（避免每次点开都要等 `agy usage --json` 冷启动 3–4 秒）：
+ *   1. **本地磁盘缓存**：上次成功拉到的结果落到 `<dataDir>/agy-usage-cache.json`，重启后首屏也能立刻展示；
+ *   2. **后台预热（`.warm()`）**：服务启动、切到 `agy` 引擎、每轮 `agy` 对话结束后静默拉新（带节流与并发去重）；
+ *   3. **SWR（Stale-While-Revalidate）**：30 秒内直接秒返；超过 30 秒但非强制刷新时，先立刻秒返旧缓存
+ *      （带 `stale: true, refreshing: true`），同时后台异步更新，前端无缝刷新到最新数据；
+ *      用户手动点「刷新」传 `force: true` 时等待最新结果（若后台已在拉则复用同一个进程，不重复冷启）。
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readJsonObject, writeJsonObject } from "../util/json-file.js";
 import { killTree, resolveCli } from "../util/spawn-cli.js";
 import { friendlyAgyError } from "./agy-map.js";
 
@@ -36,10 +42,18 @@ export type EngineQuotaView = {
 	fetchedAt: number;
 	description?: string;
 	groups: EngineQuotaGroup[];
+	/** 本次返回的是过保鲜期的旧缓存（SWR 秒出） */
+	stale?: boolean;
+	/** 服务端后台正在拉取最新额度 */
+	refreshing?: boolean;
 };
 
 const USAGE_TIMEOUT_MS = 20_000;
-const CACHE_TTL_MS = 30_000;
+const FRESH_TTL_MS = 30_000;
+/** 磁盘缓存有效期（24 小时）：过期则丢弃，避免展示太久以前的旧数 */
+const DISK_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
+/** 后台预热默认最小间隔（15 秒）：连续快速多轮对话不反复冷启 CLI */
+const DEFAULT_WARM_MIN_INTERVAL_MS = 15_000;
 /** 1970-01-01/02 视为「尚未开始计时的空置窗口」 */
 const EPOCH_FLOOR_MS = 86_400_000;
 
@@ -181,28 +195,75 @@ function runAgyUsageCli(bin: string, timeoutMs: number): Promise<string> {
 	});
 }
 
-export type AgyUsageFetcher = (options?: { force?: boolean }) => Promise<EngineQuotaView>;
+function readDiskQuotaCache(file: string | undefined, now: number): EngineQuotaView | null {
+	if (!file || !existsSync(file)) return null;
+	const loaded = readJsonObject(file);
+	if (!("json" in loaded)) return null;
+	const root = loaded.json;
+	const fetchedAt = typeof root.fetchedAt === "number" && Number.isFinite(root.fetchedAt) ? root.fetchedAt : 0;
+	if (fetchedAt <= 0 || now - fetchedAt > DISK_CACHE_MAX_AGE_MS) return null;
+	if (root.engine !== "agy" || !Array.isArray(root.groups) || root.groups.length === 0) return null;
+	const parsed = parseAgyUsageOutput(JSON.stringify({ data: root }), fetchedAt);
+	return parsed;
+}
 
-/** 创建带 30 秒缓存与并发去重的 Antigravity 额度查询器 */
-export function createAgyUsageFetcher(options: { bin?: string; timeoutMs?: number } = {}): AgyUsageFetcher {
+function writeDiskQuotaCache(file: string | undefined, view: EngineQuotaView): void {
+	if (!file) return;
+	try {
+		writeJsonObject(file, {
+			engine: view.engine,
+			fetchedAt: view.fetchedAt,
+			...(view.description ? { description: view.description } : {}),
+			groups: view.groups,
+		});
+	} catch {
+		// 磁盘缓存写失败不影响主流程
+	}
+}
+
+export type AgyUsageFetcher = ((options?: { force?: boolean }) => Promise<EngineQuotaView>) & {
+	/** 非阻塞后台预热（启动 / 切引擎 / 回合结束后调用），失败静默吞掉 */
+	warm: (options?: { minIntervalMs?: number }) => void;
+	/** 同步读取当前缓存（无缓存返回 null） */
+	peek: () => EngineQuotaView | null;
+};
+
+/** 创建带磁盘缓存、后台预热与 SWR 秒出策略的 Antigravity 额度查询器 */
+export function createAgyUsageFetcher(
+	options: {
+		bin?: string;
+		timeoutMs?: number;
+		/** 可选磁盘缓存文件（重启后首屏秒出旧缓存，同时后台刷新） */
+		cacheFile?: string;
+		/** 覆盖保鲜时长（毫秒，默认 30 秒，便于测试） */
+		freshTtlMs?: number;
+		/** 注入时钟（便于测试） */
+		now?: () => number;
+		/** 注入 CLI 执行器（便于测试） */
+		runCli?: (bin: string, timeoutMs: number) => Promise<string>;
+	} = {},
+): AgyUsageFetcher {
 	const bin = options.bin ?? "agy";
 	const timeoutMs = options.timeoutMs ?? USAGE_TIMEOUT_MS;
-	let cached: EngineQuotaView | null = null;
-	let inflight: Promise<EngineQuotaView> | null = null;
+	const freshTtlMs = options.freshTtlMs ?? FRESH_TTL_MS;
+	const clock = options.now ?? (() => Date.now());
+	const runCli = options.runCli ?? runAgyUsageCli;
 
-	return async (callOptions) => {
-		const force = callOptions?.force === true;
-		if (!force && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-			return cached;
-		}
+	let cached: EngineQuotaView | null = readDiskQuotaCache(options.cacheFile, clock());
+	let inflight: Promise<EngineQuotaView> | null = null;
+	let lastRefreshStartedAt = 0;
+
+	const startRefresh = (): Promise<EngineQuotaView> => {
 		if (inflight) return inflight;
+		lastRefreshStartedAt = clock();
 		inflight = (async () => {
 			try {
-				const stdout = await runAgyUsageCli(bin, timeoutMs);
-				const parsed = parseAgyUsageOutput(stdout, Date.now());
+				const stdout = await runCli(bin, timeoutMs);
+				const parsed = parseAgyUsageOutput(stdout, clock());
 				if (!parsed) throw new Error("agy usage 返回格式无法解析");
 				cached = parsed;
-				return parsed;
+				writeDiskQuotaCache(options.cacheFile, parsed);
+				return { ...parsed, stale: false, refreshing: false };
 			} catch (error) {
 				throw new Error(friendlyAgyError(error));
 			} finally {
@@ -211,4 +272,45 @@ export function createAgyUsageFetcher(options: { bin?: string; timeoutMs?: numbe
 		})();
 		return inflight;
 	};
+
+	const triggerBackgroundRefresh = (): void => {
+		void startRefresh().catch(() => undefined);
+	};
+
+	const fetchQuota = (async (callOptions?: { force?: boolean }): Promise<EngineQuotaView> => {
+		const force = callOptions?.force === true;
+		const now = clock();
+
+		// 1. 强制刷新：若后台已在拉直接复用同一个进程，否则立刻重拉
+		if (force) {
+			return startRefresh();
+		}
+
+		// 2. 保鲜期内（默认 30 秒）：直接秒返
+		if (cached && now - cached.fetchedAt < freshTtlMs) {
+			return { ...cached, stale: false, refreshing: inflight !== null };
+		}
+
+		// 3. SWR 秒出：有旧缓存先立刻返回，同时后台静默拉取最新数据
+		if (cached) {
+			triggerBackgroundRefresh();
+			return { ...cached, stale: true, refreshing: true };
+		}
+
+		// 4. 首次冷启动（内存和磁盘都没有缓存）：等待本次拉取结果
+		return startRefresh();
+	}) as AgyUsageFetcher;
+
+	fetchQuota.warm = (warmOptions) => {
+		const minIntervalMs = warmOptions?.minIntervalMs ?? DEFAULT_WARM_MIN_INTERVAL_MS;
+		const now = clock();
+		if (inflight) return;
+		if (lastRefreshStartedAt > 0 && now - lastRefreshStartedAt < minIntervalMs) return;
+		if (cached && now - cached.fetchedAt < minIntervalMs) return;
+		triggerBackgroundRefresh();
+	};
+
+	fetchQuota.peek = () => (cached ? { ...cached } : null);
+
+	return fetchQuota;
 }

@@ -1,0 +1,103 @@
+name: desktop-tauri
+
+on:
+  workflow_dispatch:
+    inputs:
+      thin:
+        description: "同时构建不带内置 Node 的瘦身版（thin）"
+        type: boolean
+        default: false
+      release_tag:
+        description: "可选：把打包产物追加上传到指定 GitHub Release（例如 v0.3.1）"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS-arm64
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            node_platform: darwin
+            pkg_platform: darwin
+            arch: arm64
+          - name: macOS-x64
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            node_platform: darwin
+            pkg_platform: darwin
+            arch: x64
+          - name: Windows-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            node_platform: win
+            pkg_platform: win32
+            arch: x64
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建服务端与前端
+        run: npm run build
+
+      - name: 下载目标平台 Node 运行时
+        run: node scripts/fetch-node-runtime.mjs --platform ${{ matrix.node_platform }} --arch ${{ matrix.arch }}
+
+      - name: 准备精简生产依赖
+        run: node scripts/prepare-package.mjs --platform ${{ matrix.pkg_platform }} --arch ${{ matrix.arch }}
+
+      - name: 构建 Tauri 桌面安装包（含内置 Node）
+        run: node scripts/tauri-run.mjs build --skip-prepare --target ${{ matrix.rust_target }}
+
+      - name: 构建 Tauri 瘦身安装包（可选）
+        if: ${{ inputs.thin }}
+        run: node scripts/tauri-run.mjs build --skip-prepare --thin --target ${{ matrix.rust_target }}
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: PopAgent-${{ matrix.name }}
+          path: |
+            release/PopAgent-v*.dmg
+            release/PopAgent-v*.exe
+          if-no-files-found: error
+
+      - name: 追加上传到指定 GitHub Release（可选）
+        if: ${{ inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=(release/PopAgent-v*.dmg release/PopAgent-v*.exe)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "未找到可上传的产物"
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber

@@ -63,9 +63,29 @@ type StopOrigin = "none" | "manual" | "auto" | "internal";
 
 type LogListener = (event: { type: "chunk"; text: string } | { type: "state"; task: BackgroundTaskView }) => void;
 
+export type RegisterVirtualTaskInput = {
+	conversationId: string;
+	workspace: string;
+	label: string;
+	command: string;
+	/** true = 不走默认 onSettled/failed 通知（由上层协调器按批次汇总后统一回流） */
+	silentSettle?: boolean;
+	/** 用户点击停止 / 服务关闭时的中止回调 */
+	onStop?: (reason?: string) => void | Promise<void>;
+};
+
+export type VirtualTaskHandle = {
+	readonly view: BackgroundTaskView;
+	appendLog: (text: string) => void;
+	finish: (status: Exclude<BackgroundTaskStatus, "running">, reason?: string) => void;
+};
+
 type ManagedTask = {
 	view: BackgroundTaskView;
 	child: ChildProcess | null;
+	virtual?: boolean;
+	silentSettle?: boolean;
+	onStop?: (reason?: string) => void | Promise<void>;
 	lines: string[];
 	bytes: number;
 	truncated: boolean;
@@ -80,6 +100,8 @@ type ManagedTask = {
 
 export type BackgroundTaskPort = {
 	start(input: StartBackgroundTaskInput): BackgroundTaskView;
+	/** 注册一个进程内异步任务（例如跨引擎交叉验证），复用后台任务面板的状态、实时日志与停止控制 */
+	registerTask(input: RegisterVirtualTaskInput): VirtualTaskHandle;
 	list(conversationId: string): BackgroundTaskView[];
 	runningCounts(): Record<string, number>;
 	get(taskId: string): BackgroundTaskView | null;
@@ -280,14 +302,14 @@ export function createBackgroundTaskManager(options: {
 		const snapshot = cloneView(task.view);
 		emitLogEvent(task, { type: "state", task: snapshot });
 		notifyChanged(true);
-		if (status === "failed") {
+		if (status === "failed" && !task.silentSettle) {
 			options.onNotice?.(
 				`后台任务「${task.view.label}」异常退出（exit ${exitCode ?? "?"}）`,
 				"warn",
 				task.view.conversationId,
 			);
 		}
-		if (options.onSettled) {
+		if (options.onSettled && !task.silentSettle) {
 			const auto = status === "exited" || status === "failed" || (status === "stopped" && stopOrigin === "auto");
 			const ids = byConversation.get(task.view.conversationId) ?? [];
 			let remainingRunning = 0;
@@ -367,7 +389,25 @@ export function createBackgroundTaskManager(options: {
 		origin: Exclude<StopOrigin, "none"> = "manual",
 	): Promise<BackgroundTaskView> => {
 		clearTimers(task);
-		if (task.view.status !== "running" || !task.child) {
+		if (task.view.status !== "running") {
+			return cloneView(task.view);
+		}
+		if (task.virtual) {
+			task.stopping = true;
+			task.stopOrigin = origin;
+			task.view.stopReason = reason;
+			appendOutput(task, `\n[pop-agent] 正在停止任务：${reason}\n`);
+			try {
+				await task.onStop?.(reason);
+			} catch {
+				// 停止回调异常不影响状态收尾
+			}
+			if (task.view.status === "running") {
+				settleTask(task, "stopped", null, reason);
+			}
+			return cloneView(task.view);
+		}
+		if (!task.child) {
 			return cloneView(task.view);
 		}
 		task.stopping = true;
@@ -472,7 +512,7 @@ export function createBackgroundTaskManager(options: {
 			let existingTask: ManagedTask | null = null;
 			for (const existingId of existingIds) {
 				const candidate = tasks.get(existingId);
-				if (!candidate) continue;
+				if (!candidate || candidate.virtual) continue;
 				const matched =
 					explicitLabel !== ""
 						? candidate.view.label.trim() === explicitLabel
@@ -559,6 +599,58 @@ export function createBackgroundTaskManager(options: {
 			return cloneView(managed.view);
 		},
 
+		registerTask(input) {
+			const conversationId = input.conversationId.trim();
+			if (conversationId === "") throw new Error("缺少会话 id，无法挂载后台任务");
+			const id = `bg-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+			const cwd = resolveTaskCwd(undefined, input.workspace);
+			const view: BackgroundTaskView = {
+				id,
+				conversationId,
+				label: input.label.trim() || "后台任务",
+				command: input.command.trim() || input.label.trim() || "cross-engine-verify",
+				cwd,
+				mode: "job",
+				status: "running",
+				startedAt: now(),
+				logLines: 0,
+			};
+			const managed: ManagedTask = {
+				view,
+				child: null,
+				virtual: true,
+				silentSettle: input.silentSettle === true,
+				onStop: input.onStop,
+				lines: [],
+				bytes: 0,
+				truncated: false,
+				remainder: "",
+				listeners: new Set(),
+				timeoutTimer: null,
+				matchRegex: null,
+				notifyRegex: null,
+				stopping: false,
+				stopOrigin: "none",
+			};
+			tasks.set(id, managed);
+			const list = byConversation.get(conversationId) ?? [];
+			list.unshift(id);
+			byConversation.set(conversationId, list);
+			trimConversation(conversationId);
+			emitLogEvent(managed, { type: "state", task: cloneView(managed.view) });
+			notifyChanged(true);
+			return {
+				get view() {
+					return cloneView(managed.view);
+				},
+				appendLog: (text) => appendOutput(managed, text),
+				finish: (status, reason) => {
+					const exitCode = status === "exited" ? 0 : status === "failed" ? 1 : null;
+					settleTask(managed, status, exitCode, reason);
+				},
+			};
+		},
+
 		list(conversationId) {
 			const ids = byConversation.get(conversationId) ?? [];
 			const out: BackgroundTaskView[] = [];
@@ -627,6 +719,9 @@ export function createBackgroundTaskManager(options: {
 		async restart(taskId) {
 			const item = tasks.get(taskId);
 			if (!item) return null;
+			if (item.virtual) {
+				throw new Error("该跨引擎验证任务不支持重启，请在对话中重新 @ 引擎发起");
+			}
 			if (item.view.status === "running") {
 				await stopTask(item, "重启前停止", "internal");
 			}
@@ -817,12 +912,16 @@ export function registerBackgroundTaskRoutes(
 	});
 
 	app.post("/api/background-tasks/:id/restart", async (req, res) => {
-		const task = await manager.restart(req.params.id);
-		if (!task) {
-			res.status(404).json({ ok: false, error: "后台任务不存在" });
-			return;
+		try {
+			const task = await manager.restart(req.params.id);
+			if (!task) {
+				res.status(404).json({ ok: false, error: "后台任务不存在" });
+				return;
+			}
+			res.json({ ok: true, task });
+		} catch (error) {
+			res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
 		}
-		res.json({ ok: true, task });
 	});
 
 	app.post("/api/background-tasks/:id/clear-logs", (req, res) => {

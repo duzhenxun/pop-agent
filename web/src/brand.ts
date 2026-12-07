@@ -8,41 +8,51 @@
 export const BRAND_NAME = "PopAgent";
 
 /**
- * 默认自称跟着**当前引擎**走（用户 2026-11-24：「我用 Pi 就显示 PiAgent」）。
- *
- * 「哪个引擎」默认用的是引擎选择器里那个**蓝色短标签**（badge：PI / CODEX / DSH / OC），
- * 所以名字从 badge 派生（OC → OcAgent），跟面板里看到的字母一致。
- *
- * 但 **claude 是例外**（用户 2026-11-24：「里面的 cc 改成 Claude」）：
- * 它的 badge 是 CC，而 CC 本身不是任何一个字（只是首字母），顶栏写 CcAgent 没人看得懂 ——
- * 所以这张表**优先于 badge**：表里有的按表，表里没有的才用 badge 派生。
+ * 兜底表：仅在快照尚未带上引擎 `label` 时按引擎 key 补齐显示名。
+ * 正常运行时由 `App.tsx` 直接传当前引擎的 `label`（与引擎选择器弹窗完全一致，
+ * 不再单独维护简写或拼 `Agent` 后缀）。
  */
 const ENGINE_BRAND_NAMES: Record<string, string> = {
-	pi: "PiAgent",
-	codex: "CodexAgent",
-	opencode: "OcAgent",
-	dsh: "DshAgent",
-	claude: "ClaudeAgent",
-	agy: "AgyAgent",
+	pi: "Pi",
+	codex: "Codex",
+	opencode: "Opencode",
+	dsh: "DeepSeek",
+	claude: "Claude Code",
+	agy: "Antigravity",
 };
 
-/** `CODEX` → `Codex`、`OC` → `Oc`（其余字母小写，避免 OCAgent 这种全大写的怪名字） */
-function titleCaseBadge(badge: string): string {
-	const lower = badge.trim().toLowerCase();
-	return lower.charAt(0).toUpperCase() + lower.slice(1);
+/** 顶栏默认产品 logo（没切到引擎模式且未自定义时使用） */
+export const DEFAULT_BRAND_LOGO = "/favicon.svg?v=9";
+
+/**
+ * 各引擎统一尺寸（64×64 圆角方块）的矢量 Logo（放 `web/public/icons/engines/`）。
+ * 复用在 `@` 交叉验证面板、子代理卡片、底部状态栏、顶栏「引擎名」模式及浏览器标签页图标。
+ * 图案有改动时递增 `?v=`，防止浏览器命中旧缓存。
+ */
+const ENGINE_BRAND_LOGOS: Record<string, string> = {
+	pi: "/icons/engines/pi.svg?v=2",
+	codex: "/icons/engines/codex.svg?v=2",
+	claude: "/icons/engines/claude.svg?v=2",
+	agy: "/icons/engines/agy.svg?v=2",
+	dsh: "/icons/engines/dsh.svg?v=2",
+	opencode: "/icons/engines/opencode.svg?v=2",
+};
+
+/** 引擎 → 统一图标路径（未收录的新引擎返回 null，由调用方回落首字母徽标或默认产品 logo） */
+export function engineLogoSrc(engine: string | null | undefined): string | null {
+	if (!engine) return null;
+	return ENGINE_BRAND_LOGOS[engine.trim().toLowerCase()] ?? null;
 }
 
 /**
- * 引擎 → 默认自称：**先查表**（claude 这种 badge 不够用的在这里写全名），
- * 表里没有的新引擎才用快照里的 badge 派生（OC → OcAgent），都没有就回落产品名。
+ * 引擎 → 顶栏显示名：优先直接用引擎清单里的 `label`（Pi / Codex / Antigravity / DeepSeek / Opencode / Claude Code），
+ * 与引擎选择器完全同一份；没拿到 `label` 时再按内置表或回落产品名。
  */
-export function engineBrandName(engine: string | null | undefined, badge?: string | null): string {
+export function engineBrandName(engine: string | null | undefined, label?: string | null): string {
+	const trimmed = label?.trim();
+	if (trimmed) return trimmed;
 	if (!engine) return BRAND_NAME;
-	const known = ENGINE_BRAND_NAMES[engine];
-	if (known) return known;
-	const trimmed = badge?.trim();
-	if (trimmed) return `${titleCaseBadge(trimmed)}Agent`;
-	return BRAND_NAME;
+	return ENGINE_BRAND_NAMES[engine.trim().toLowerCase()] ?? BRAND_NAME;
 }
 
 /**
@@ -63,11 +73,9 @@ export const REPO_URL = "https://github.com/duzhenxun/pop-agent";
 export const UPGRADE_COMMAND = "npm -g install pop-agent@latest";
 
 /**
- * 跑在桌面壳（Electron）里。
+ * 跑在桌面壳（Tauri WebView）里。
  *
- * 用途：Web Speech（`webkitSpeechRecognition`）在 Chrome 官方版能用，是因为 Google
- * 在 Chrome 里内置了**私有 API key 与服务端点**；Electron 用的是开源 Chromium 构建，
- * 不带那套东西 —— 哪怕网络能直连 Google，App 里调它也是必死（network 错误）。
- * 所以桌面壳里直接不给这个选项，默认走本地识别。
+ * 用途：桌面壳内置 WebView（WKWebView / WebView2）不具备 Chrome 官方版内置的
+ * Google Web Speech 私有服务，所以桌面壳里直接不给浏览器识别选项，默认走本地识别。
  */
-export const IS_DESKTOP_SHELL = typeof navigator !== "undefined" && /Electron/i.test(navigator.userAgent);
+export const IS_DESKTOP_SHELL = typeof navigator !== "undefined" && /PopAgentDesktop\//i.test(navigator.userAgent);

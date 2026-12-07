@@ -30,20 +30,22 @@ import { clampModalPos } from "./use-modal-move.ts";
 /**
  * 尺寸的存储键。**带版本号**：默认尺寸一改，老用户 localStorage 里那份旧值会把新默认盖掉，
  * 界面上看就是「改了没生效」。
- * v4 = 默认改成**跟随视口铺满**，而且**只在手动拖过之后才存**（v3 会在 resize 时把夹小的尺寸写回去，
- * 于是窗口再放大也还是那个小弹窗）；v3 是满宽满高但无脑持久化，v2 是宽 1120 封顶、v1 是写死 760px。
+ * v5 = 桌面大弹窗默认**上下几乎铺满视口**（上下仅留 4px、左右留 12px），同时清掉 v4 旧缓存尺寸；
+ * v4 = 默认跟随视口铺满（四周留 16px）；v3 是满宽满高但无脑持久化，v2 是宽 1120 封顶、v1 是写死 760px。
  */
-const MODAL_SIZE_KEY = "pop-agent:big-modal-size:v4";
+const MODAL_SIZE_KEY = "pop-agent:big-modal-size:v5";
 /** 旧键：只在第一次打开时清掉，免得老尺寸（尤其是拖小的、或被 resize 夹小的那份）继续生效 */
 const LEGACY_MODAL_SIZE_KEYS = [
 	"pop-agent:big-modal-size",
 	"pop-agent:big-modal-size:v2",
 	"pop-agent:big-modal-size:v3",
+	"pop-agent:big-modal-size:v4",
 ];
 const MIN_MODAL_WIDTH = 620;
 const MIN_MODAL_HEIGHT = 340;
-/** 与 CSS 的 --gap 对齐：四周留一圈，别贴着视口边缘 */
-const VIEWPORT_MARGIN = 16;
+/** 桌面大弹窗边距：左右留 12px，上下仅留 4px 让弹窗默认上下布满视口 */
+const VIEWPORT_MARGIN_X = 12;
+const VIEWPORT_MARGIN_Y = 4;
 
 export type ModalSize = { width: number; height: number };
 export type Viewport = { width: number; height: number };
@@ -72,8 +74,8 @@ function modalSizeBounds(view: Viewport) {
 	return {
 		minWidth: MIN_MODAL_WIDTH,
 		minHeight: MIN_MODAL_HEIGHT,
-		maxWidth: Math.max(MIN_MODAL_WIDTH, view.width - VIEWPORT_MARGIN * 2),
-		maxHeight: Math.max(MIN_MODAL_HEIGHT, view.height - VIEWPORT_MARGIN * 2),
+		maxWidth: Math.max(MIN_MODAL_WIDTH, view.width - VIEWPORT_MARGIN_X * 2),
+		maxHeight: Math.max(MIN_MODAL_HEIGHT, view.height - VIEWPORT_MARGIN_Y * 2),
 	};
 }
 

@@ -68,7 +68,13 @@ import { suggestionGuidance } from "./suggestion-guidance.js";
 import { agySubagentGuidance, type SubagentPolicy } from "../subagents/policy.js";
 import { createAgySubagents } from "./agy-subagents.js";
 
-type Binding = { engineSessionId: string; cwd: string; live: boolean; config: AgyConfigOption[] };
+type Binding = {
+	engineSessionId: string;
+	cwd: string;
+	live: boolean;
+	ephemeral?: boolean;
+	config: AgyConfigOption[];
+};
 
 type ActiveTurn = {
 	onEvent: (event: EngineEvent) => void;
@@ -376,8 +382,9 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
-			const appendPrompt = buildAppendPrompt(mcpServers.length > 0);
+			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
+			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+			const appendPrompt = isolated ? "" : buildAppendPrompt(mcpServers.length > 0);
 			const created = await client
 				.request<{ sessionId?: string; configOptions?: AgyConfigOption[] }>(
 					"session/new",
@@ -393,16 +400,37 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 				});
 			const engineSessionId = created?.sessionId;
 			if (!engineSessionId) throw new Error("Antigravity 没有返回 sessionId");
-			options.aliasSession?.(sessionOptions.sessionId, engineSessionId);
+			if (!isolated) options.aliasSession?.(sessionOptions.sessionId, engineSessionId);
 			const binding: Binding = {
 				engineSessionId,
 				cwd: sessionOptions.workspace,
 				live: true,
+				...(sessionOptions.ephemeral ? { ephemeral: true } : {}),
 				config: created.configOptions ?? [],
 			};
 			bindings.set(engineSessionId, binding);
 			byEngineSession.set(engineSessionId, engineSessionId);
 			applyConfig(binding, created.configOptions);
+
+			// 只读交叉验证：如 ACP 暴露了 mode=plan 选项，切到 plan 模式从引擎侧禁止编辑/写操作
+			if (sessionOptions.readOnly === true) {
+				const modeOpt = binding.config.find((item) => item.category === "mode" || item.id === "mode");
+				const modeChoices = (modeOpt?.options ?? []).flatMap((entry) => ("options" in entry ? entry.options : [entry]));
+				const planChoice = modeChoices.find((choice) => choice.value.toLowerCase() === "plan");
+				if (modeOpt && planChoice && modeOpt.currentValue !== planChoice.value) {
+					await setOption(engineSessionId, modeOpt.id, planChoice.value).catch(() => undefined);
+				}
+			}
+
+			// 一次性交叉验证提速：若默认思考档为 high/xhigh/max 且模型支持 medium，降一档到 medium 减少每轮工具前等待
+			if (sessionOptions.ephemeral === true) {
+				const levels = thinkingLevels(binding.config);
+				const currentLevel = (currentThinkingLevel(binding.config) ?? "").toLowerCase();
+				const medium = levels.find((level) => level.toLowerCase() === "medium");
+				if (medium && (currentLevel === "high" || currentLevel === "xhigh" || currentLevel === "max")) {
+					await setOption(engineSessionId, thinkingConfigId(binding.config), medium).catch(() => undefined);
+				}
+			}
 
 			const wanted = options.model?.trim();
 			if (wanted) {
@@ -413,7 +441,9 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 					options.log?.(`agy：默认模型不在可选列表里，已忽略：${wanted}`);
 				}
 			}
-			await syncProject(engineSessionId, engineSessionId, sessionOptions.workspace, false);
+			if (!binding.ephemeral) {
+				await syncProject(engineSessionId, engineSessionId, sessionOptions.workspace, false);
+			}
 			return { sessionPath: null, engineSessionId, sessionId: engineSessionId };
 		},
 
@@ -479,7 +509,9 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 				turn.ended = true;
 				finish();
 				active.delete(sessionId);
-				await syncProject(sessionId, binding.engineSessionId, binding.cwd, true);
+				if (!binding.ephemeral) {
+					await syncProject(sessionId, binding.engineSessionId, binding.cwd, true);
+				}
 			}
 		},
 
@@ -508,7 +540,9 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 			if (!binding || !binding.live) return;
 			binding.live = false;
 			await client.request("session/close", { sessionId: binding.engineSessionId }).catch(() => undefined);
-			await syncProject(sessionId, binding.engineSessionId, binding.cwd, false);
+			if (!binding.ephemeral) {
+				await syncProject(sessionId, binding.engineSessionId, binding.cwd, false);
+			}
 		},
 
 		async closeSession(sessionId) {

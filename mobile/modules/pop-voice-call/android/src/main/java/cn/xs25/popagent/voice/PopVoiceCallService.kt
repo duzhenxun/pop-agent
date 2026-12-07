@@ -1,5 +1,6 @@
 package cn.xs25.popagent.voice
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -14,6 +16,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.IBinder
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /**
@@ -34,7 +37,7 @@ class PopVoiceCallService : Service() {
       }
       ACTION_INTERRUPT -> {
         onNotificationAction?.invoke("toggle")
-        return START_STICKY
+        return START_NOT_STICKY
       }
     }
 
@@ -44,16 +47,30 @@ class PopVoiceCallService : Service() {
     val artworkUri = intent?.getStringExtra(EXTRA_ARTWORK_URI)
     ensureChannel()
     val notification = buildNotification(title, subtitle, appName, artworkUri)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    val hasMicPermission = ContextCompat.checkSelfPermission(
+      this,
+      Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val fgTypes = if (hasMicPermission) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        }
+        startForeground(NOTIFICATION_ID, notification, fgTypes)
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (_: SecurityException) {
+      // Android 14+ 在后台或未授权状态启动 microphone FGS 可能抛 SecurityException：安全停止而非崩溃循环
+      stopSelf()
+      return START_NOT_STICKY
+    } catch (_: IllegalStateException) {
+      stopSelf()
+      return START_NOT_STICKY
     }
-    return START_STICKY
+    return START_NOT_STICKY
   }
 
   private fun ensureChannel() {
@@ -177,10 +194,14 @@ class PopVoiceCallService : Service() {
         putExtra(EXTRA_APP_NAME, appName)
         if (!artworkUri.isNullOrBlank()) putExtra(EXTRA_ARTWORK_URI, artworkUri)
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (_: Exception) {
+        // 后台拉起受限机型降级忽略，不中断当前语音会话
       }
     }
 

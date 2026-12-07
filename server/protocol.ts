@@ -972,8 +972,25 @@ export type CanvasRedoRequest = {
 	payload: { conversationId: string };
 };
 
+/**
+ * 跨引擎并行交叉验证：在后台以无会话只读模式调用一个或多个其他引擎评审当前会话上一轮问答，
+ * 全部完成后聚合结果回流到当前会话。
+ */
+export type VerifyWithEnginesRequest = {
+	id: string;
+	type: "verify_with_engines";
+	payload: {
+		engines: string[];
+		instruction?: string;
+		rawText?: string;
+		conversationId?: string;
+		attachments?: AttachmentRef[];
+	};
+};
+
 export type ClientRequest =
 	| SetEngineRequest
+	| VerifyWithEnginesRequest
 	| RefreshResourcesRequest
 	| RefreshActionsRequest
 	| SendMessageRequest

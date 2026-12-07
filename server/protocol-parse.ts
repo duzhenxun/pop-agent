@@ -14,6 +14,7 @@ export function isKnownRequestType(type: unknown): type is ClientRequestType {
 
 export const REQUEST_TYPES = [
 	"set_engine",
+	"verify_with_engines",
 	"refresh_resources",
 	"refresh_actions",
 	"send_message",
@@ -218,6 +219,32 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			payload: {
 				text: String(payload.text ?? ""),
 				...(payload.mode === "queue" || payload.mode === "steer" ? { mode: payload.mode } : {}),
+				...(attachments?.length ? { attachments } : {}),
+			},
+		};
+	}
+
+	if (type === "verify_with_engines") {
+		if (!Array.isArray(payload.engines)) return null;
+		const engines = payload.engines
+			.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+			.map((item) => item.trim())
+			.slice(0, 8);
+		if (engines.length === 0) return null;
+		const instruction = typeof payload.instruction === "string" ? payload.instruction : undefined;
+		const rawText = typeof payload.rawText === "string" ? payload.rawText : undefined;
+		const conversationId = nonEmptyString(payload.conversationId) ? payload.conversationId.trim() : undefined;
+		const attachments = Array.isArray(payload.attachments)
+			? payload.attachments.filter(isAttachmentRef).slice(0, 5)
+			: undefined;
+		return {
+			id,
+			type: "verify_with_engines",
+			payload: {
+				engines,
+				...(instruction !== undefined ? { instruction } : {}),
+				...(rawText !== undefined ? { rawText } : {}),
+				...(conversationId ? { conversationId } : {}),
 				...(attachments?.length ? { attachments } : {}),
 			},
 		};

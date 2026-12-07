@@ -11,7 +11,11 @@
 	min-height: 0;
 	height: 100%;
 	overflow: auto;
-	padding: 4px 2px 12px;
+	padding: 0;
+}
+
+.engine-panel-card-head {
+	flex-wrap: wrap;
 }
 
 .engine-panel-head {
@@ -78,37 +82,32 @@
 .engine-panel-add {
 	display: flex;
 	gap: 8px;
-	align-items: flex-start;
+	align-items: center;
 }
 
 .engine-panel-add textarea,
 .engine-panel-add input {
 	flex: 1;
 	min-width: 0;
-	padding: 7px 9px;
-	border-radius: 8px;
-	border: 1px solid var(--border);
-	background: var(--bg);
-	color: var(--text);
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: 12.5px;
 	resize: vertical;
 }
 
 .engine-panel-list {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 8px;
 }
 
 .engine-panel-row {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	padding: 9px 11px;
-	border-radius: 9px;
+	padding: 10px 12px;
+	border-radius: 10px;
 	border: 1px solid var(--border);
-	background: var(--bg-soft);
+	background: var(--bg);
 }
 
 .engine-panel-row-main {
@@ -177,5 +176,8 @@
  * 外层因此**不能**再滚动，否则两个滚动条打架、右栏还会被裁掉。
  */
 .engine-panel.engine-panel-mcp {
+	width: 100%;
+	max-width: 1360px;
+	margin: 0 auto;
 	overflow: hidden;
 }
