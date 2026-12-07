@@ -52,7 +52,7 @@
   "isAccessibleForFree": true,
   "license": "https://opensource.org/license/mit",
   "codeRepository": "https://github.com/duzhenxun/pop-agent",
-  "downloadUrl": "https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg",
+  "downloadUrl": "https://github.com/duzhenxun/pop-agent/releases",
   "installUrl": "https://www.npmjs.com/package/pop-agent",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
   "author": { "@type": "Person", "name": "duzhenxun", "url": "https://github.com/duzhenxun" },
@@ -155,10 +155,8 @@ var _hmt = _hmt || [];
           <a href="#specials"><i>⑥</i><b>远程控制</b></a>
         </div>
         <div class="hero-actions">
-          <!-- 直链对齐 electron-builder.yml 的固定产物名（PopAgent-macOS-arm64.dmg），
-               走 releases/latest/download/，发 0.1.10 及后续版本无需再手改直链。
-               Apple Silicon only，所以 title 里写清楚。 -->
-          <a class="btn btn-primary" href="https://github.com/duzhenxun/pop-agent/releases/latest/download/PopAgent-macOS-arm64.dmg" title="Apple Silicon · .dmg · 约 160 MB" data-cta="download-mac" target="_blank" rel="noreferrer">下载 macOS App（.dmg）</a>
+          <!-- 直接跳转 GitHub Releases，统一提供 macOS / iOS / Android 等各端安装包 -->
+          <a class="btn btn-primary" href="https://github.com/duzhenxun/pop-agent/releases" title="前往 GitHub Releases 下载 macOS / iOS / Android 安装包" data-cta="download-mac" target="_blank" rel="noreferrer">下载客户端（Releases）</a>
           <div class="install-pill">
             <code>npm -g install pop-agent</code>
             <button class="icon-btn" data-copy="npm -g install pop-agent" data-cta="copy-install-command" title="复制安装命令" aria-label="复制安装命令">⧉</button>
