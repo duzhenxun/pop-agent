@@ -142,7 +142,21 @@ function parseBlocks(raw: string): Block[] {
 const INLINE_RE =
 	/(`[^`\n]+`)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+|file:\/\/[^)\s]+)\))|(\*\*([^*\n]+)\*\*)|(__([^_\n]+)__)|(~~([^~\n]+)~~)|(\*([^*\n]+)\*)/g;
 
-function renderInline(text: string, theme: AppTheme, baseColor: string, keyPrefix: string): ReactNode[] {
+function isPlainInlineCode(raw: string): boolean {
+	const s = raw.trim();
+	if (s === "" || s.length > 36) return true;
+	if (/[\u4e00-\u9fff]/.test(s)) return true;
+	if (/^[A-Za-z0-9]+$/.test(s)) return true;
+	return false;
+}
+
+function renderInline(
+	text: string,
+	theme: AppTheme,
+	baseColor: string,
+	keyPrefix: string,
+	inTable = false,
+): ReactNode[] {
 	const nodes: ReactNode[] = [];
 	let lastIndex = 0;
 	let seq = 0;
@@ -156,12 +170,17 @@ function renderInline(text: string, theme: AppTheme, baseColor: string, keyPrefi
 		const key = `${keyPrefix}-${seq++}`;
 		if (match[1]) {
 			const code = match[1].slice(1, -1);
+			const plain = inTable || isPlainInlineCode(code);
 			nodes.push(
 				<Text
 					key={key}
-					style={[styles.inlineCode, { backgroundColor: theme.inlineCodeBg, color: theme.inlineCodeText }]}
+					style={
+						plain
+							? [styles.inlineCode, { color: baseColor }]
+							: [styles.inlineCode, { backgroundColor: theme.inlineCodeBg, color: theme.inlineCodeText }]
+					}
 				>
-					{`\u2009${code}\u2009`}
+					{plain ? code : `\u2009${code}\u2009`}
 				</Text>,
 			);
 		} else if (match[2]) {
@@ -278,7 +297,7 @@ export function MarkdownText({ text, theme, color }: { text: string; theme: AppT
 								<View style={[styles.tableRow, { backgroundColor: theme.bgElev, borderBottomColor: theme.border }]}>
 									{block.headers.map((h, ci) => (
 										<Text key={`${key}-th-${ci}`} style={[styles.tableCell, styles.tableHeader, { color: baseColor }]}>
-											{renderInline(h, theme, baseColor, `${key}-th-${ci}`)}
+											{renderInline(h, theme, baseColor, `${key}-th-${ci}`, true)}
 										</Text>
 									))}
 								</View>
@@ -292,7 +311,7 @@ export function MarkdownText({ text, theme, color }: { text: string; theme: AppT
 									>
 										{block.headers.map((_, ci) => (
 											<Text key={`${key}-td-${ri}-${ci}`} style={[styles.tableCell, { color: baseColor }]}>
-												{renderInline(row[ci] ?? "", theme, baseColor, `${key}-td-${ri}-${ci}`)}
+												{renderInline(row[ci] ?? "", theme, baseColor, `${key}-td-${ri}-${ci}`, true)}
 											</Text>
 										))}
 									</View>

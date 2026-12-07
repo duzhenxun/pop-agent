@@ -133,10 +133,15 @@
 	box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
 }
 
-/* 用户气泡本身已带淡主色底，内部行内代码用半透亮白衬底保持清晰层次 */
-.msg-user > .msg-bubble .md code {
-	background: color-mix(in srgb, var(--bg) 76%, transparent);
-	border-color: color-mix(in srgb, var(--border) 68%, transparent);
+/* 用户气泡本身已带淡主色底，内部带底色的行内代码用极轻半透白衬底保持清晰层次 */
+.msg-user > .msg-bubble .md code:not(.md-code-plain) {
+	background: color-mix(in srgb, var(--bg) 55%, transparent);
+	border-color: transparent;
+}
+
+.msg-user > .msg-bubble .md td code,
+.msg-user > .msg-bubble .md th code {
+	background: none;
 }
 
 /* 插队那条的抬头（我 + 插队 + ↩/▾）已经在气泡里占了一行，**不需要**再给顶部留白：

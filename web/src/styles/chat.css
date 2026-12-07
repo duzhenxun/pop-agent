@@ -179,19 +179,29 @@
 	overscroll-behavior-x: contain;
 }
 
-/* 行内代码胶囊：柔和浅灰底 + 沉稳字色，0.88em 对齐汉字与正文字高 */
+/* 行内代码：轻量化等宽标注，仅短代码片段带极浅底色，避免满屏灰块像「划重点」 */
 .md code {
 	font-family: var(--mono);
-	font-size: 0.88em;
+	font-size: 0.9em;
 	font-weight: 400;
 	color: var(--inline-code-fg);
-	background: var(--inline-code-bg);
-	border: 1px solid var(--inline-code-border);
-	border-radius: 5px;
-	padding: 0.12em 0.42em;
-	margin: 0 0.06em;
+	background: color-mix(in srgb, var(--inline-code-bg) 62%, transparent);
+	border: none;
+	border-radius: 4px;
+	padding: 0.04em 0.28em;
+	margin: 0;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;
+}
+
+/* 普通词 / 含中文 / 长串反引号内容：仅用等宽字体区分，不铺灰底 */
+.md code.md-code-plain {
+	background: none;
+	border: none;
+	padding: 0;
+	margin: 0;
+	border-radius: 0;
+	color: inherit;
 }
 
 .md pre code {
@@ -216,11 +226,13 @@
 	text-decoration-thickness: 1.5px;
 }
 
-/* 可点击链接里包裹的行内代码：文字略深，底色微提一层以区分普通静态代码 */
+/* 可点击链接里包裹的行内代码：链接本身已有色值与下划线，不再叠加灰底 */
 .md-link code,
 .md-path code {
 	color: var(--md-link-fg, var(--accent));
-	background: color-mix(in srgb, var(--md-link-fg, var(--accent)) 8%, var(--inline-code-bg));
+	background: none;
+	border: none;
+	padding: 0;
 }
 
 /* ---- 工具卡（流内元素：**不要**加 overscroll-behavior: contain，否则滚轮会被黑洞锁死）---- */
