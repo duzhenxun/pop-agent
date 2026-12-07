@@ -2366,7 +2366,6 @@ export function App() {
 													<NewChatQuickBar
 														workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
 														projects={snapshot.piProjects ?? []}
-														projectPrefs={snapshot.settings.projectPrefs}
 														archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
 														activeConversationId={newSession ? null : snapshot.active.conversationId}
 														ephemeral={newSession?.ephemeral === true || ephemeralActive}
@@ -2577,7 +2576,6 @@ export function App() {
 										<NewChatQuickBar
 											workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
 											projects={snapshot.piProjects ?? []}
-											projectPrefs={snapshot.settings.projectPrefs}
 											archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
 											activeConversationId={newSession ? null : snapshot.active.conversationId}
 											ephemeral={newSession?.ephemeral === true || ephemeralActive}

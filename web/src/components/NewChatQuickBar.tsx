@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { basename, normalizeCwd } from "../path-utils.ts";
+import { normalizeCwd } from "../path-utils.ts";
 import type { Skill } from "../skills-view.ts";
-import type { PiProject, ProjectPrefs } from "../types.ts";
-import { useGitBranch } from "../use-git-branch.ts";
+import type { PiProject } from "../types.ts";
 import { useGitStatus } from "../use-git-status.ts";
 import { useT } from "../use-language.ts";
-import { BranchIcon } from "./BranchIcon.tsx";
-import { FolderIcon } from "./FolderIcon.tsx";
 
 type SkillEntry = Pick<Skill, "id" | "name" | "description" | "enabled">;
 
@@ -48,17 +45,14 @@ function loadEnabledSkills(): Promise<SkillEntry[]> {
 }
 
 /**
- * 新会话页底部的「当前项目实用快捷入口」（方案 B）：
- *   1. 当前项目上下文条（项目名 · git 分支 · 未提交改动数）；
- *   2. 一行居中的轻量快捷胶囊：
- *      - Git 快捷动作（有未提交改动 → 审查改动 / 生成提交说明；干净仓库 → 梳理最近提交）；
- *      - 本项目最近会话（最多 2 条，点一下直接续聊）；
- *      - 高频已启用技能（最多 2 个，点一下往输入框填 `/skill:<name> `；没有技能时兜底给「梳理项目结构」）。
+ * 新会话页输入框下方的「当前项目实用快捷入口」（一行居中胶囊）：
+ *   - Git 快捷动作（有未提交改动 → 审查改动 / 整理提交说明；干净仓库 → 梳理最近提交）；
+ *   - 本项目最近会话（最多 2 条，点一下直接续聊）；
+ *   - 高频已启用技能（最多 2 个，点一下往输入框填 `/skill:<name> `；无可用项时兜底给「梳理项目结构」）。
  */
 export function NewChatQuickBar({
 	workspace,
 	projects,
-	projectPrefs,
 	archivedSessionIds,
 	activeConversationId,
 	ephemeral = false,
@@ -67,7 +61,6 @@ export function NewChatQuickBar({
 }: {
 	workspace: string | null;
 	projects: PiProject[];
-	projectPrefs?: ProjectPrefs;
 	archivedSessionIds: readonly string[];
 	activeConversationId: string | null;
 	ephemeral?: boolean;
@@ -76,7 +69,6 @@ export function NewChatQuickBar({
 }) {
 	const t = useT();
 	const effectiveRoot = ephemeral ? null : workspace;
-	const gitBranch = useGitBranch(effectiveRoot);
 	const gitStatus = useGitStatus(effectiveRoot, effectiveRoot ?? "", false, Boolean(effectiveRoot));
 	const [skills, setSkills] = useState<SkillEntry[]>(() => cachedSkills ?? []);
 
@@ -91,18 +83,6 @@ export function NewChatQuickBar({
 	}, []);
 
 	const changedCount = useMemo(() => Object.keys(gitStatus.entries).length, [gitStatus.entries]);
-
-	const projectLabel = useMemo(() => {
-		if (!effectiveRoot) return null;
-		const key = normalizeCwd(effectiveRoot);
-		const matched = projects.find((project) => normalizeCwd(project.cwd) === key);
-		return (
-			projectPrefs?.aliases[effectiveRoot] ||
-			(matched ? projectPrefs?.aliases[matched.cwd] || matched.name : "") ||
-			basename(effectiveRoot) ||
-			effectiveRoot
-		);
-	}, [effectiveRoot, projects, projectPrefs]);
 
 	const recentSessions = useMemo(() => {
 		if (!effectiveRoot) return [];
@@ -162,31 +142,12 @@ export function NewChatQuickBar({
 		];
 	}, [gitStatus.isRepo, changedCount, t]);
 
-	const hasAnyChip = gitActions.length > 0 || recentSessions.length > 0 || quickSkills.length > 0 || Boolean(effectiveRoot);
+	const hasAnyChip =
+		gitActions.length > 0 || recentSessions.length > 0 || quickSkills.length > 0 || Boolean(effectiveRoot);
 	if (!hasAnyChip) return null;
 
 	return (
 		<section className="newchat-quick" aria-label={t("当前项目快捷入口", "Workspace quick actions")}>
-			{projectLabel ? (
-				<div className="newchat-quick-head">
-					<span className="newchat-quick-ctx">
-						<FolderIcon open={false} className="newchat-quick-ctx-icon" />
-						<span className="newchat-quick-project">{projectLabel}</span>
-						{gitBranch.isRepo && gitBranch.branch ? (
-							<span className="newchat-quick-branch mono">
-								<BranchIcon className="newchat-quick-branch-icon" />
-								{gitBranch.branch}
-							</span>
-						) : null}
-						{gitStatus.isRepo && changedCount > 0 ? (
-							<span className="newchat-quick-dirty">
-								{t(`${changedCount} 处未提交`, `${changedCount} dirty`)}
-							</span>
-						) : null}
-					</span>
-				</div>
-			) : null}
-
 			<div className="newchat-quick-row">
 				{gitActions.map((action) => (
 					<button
