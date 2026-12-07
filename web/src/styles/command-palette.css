@@ -26,6 +26,7 @@
 }
 
 .cmdp-head {
+	flex: none;
 	display: flex;
 	align-items: center;
 	gap: 10px;
@@ -87,10 +88,11 @@
 }
 
 .cmdp-scopes {
+	flex: none;
 	display: flex;
 	align-items: center;
 	gap: 6px;
-	padding: 8px 12px;
+	padding: 10px 14px;
 	border-bottom: 1px solid var(--border);
 	overflow-x: auto;
 	scrollbar-width: none;
@@ -102,14 +104,14 @@
 
 .cmdp-scope {
 	flex: none;
-	padding: 3px 10px;
+	padding: 4px 11px;
 	border: 1px solid transparent;
 	border-radius: 999px;
 	background: transparent;
 	color: var(--text-dim);
 	font: inherit;
-	font-size: 12px;
-	line-height: 1.4;
+	font-size: 12.5px;
+	line-height: 1.35;
 	cursor: pointer;
 	transition:
 		background 0.12s ease,
@@ -131,7 +133,7 @@
 
 .cmdp-list {
 	flex: 1 1 auto;
-	min-height: 120px;
+	min-height: 0;
 	overflow-y: auto;
 	padding: 6px;
 }
@@ -293,11 +295,12 @@
 }
 
 .cmdp-foot {
+	flex: none;
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 10px;
-	padding: 7px 14px;
+	padding: 8px 14px;
 	border-top: 1px solid var(--border);
 	background: var(--bg);
 	color: var(--text-faint);
