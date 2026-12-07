@@ -6,7 +6,7 @@
  *
  * 恢复什么、不恢复什么（这几条是刻意的）：
  *   - **文件**（`path + root`）与**网页**（`url`）：恢复 —— 纯读，最值钱的一类；
- *   - **文件树（files）**：恢复（只是个工具标签，没有正文）；
+ *   - **文件树（files）与画布（canvas）**：恢复 —— 画布数据落盘在服务端，刷新后直接回到刚才在看的画布；
  *   - **终端：不恢复**。刷新后 PTY 已经随页面结束了，恢复出来的是「同目录的一个新 shell」——
  *     看着像原来那个、其实不是，而且刷几次就攒一堆孤儿 shell；
  *   - **临时聊天：不恢复**。它本来就不落盘，重连旧通道会拿回一条「上一页的」会话，
@@ -22,7 +22,11 @@ export const PANEL_STATE_KEY = "pop-agent.preview.tabs.v1";
 /** 最多恢复这么多标签：手滑开二十个也不该在刷新后原样铺回来 */
 export const MAX_RESTORED_TABS = 10;
 
-type StoredTab = { kind: "file"; path: string; root: string } | { kind: "web"; url: string } | { kind: "files" };
+type StoredTab =
+	| { kind: "file"; path: string; root: string }
+	| { kind: "web"; url: string }
+	| { kind: "files" }
+	| { kind: "canvas" };
 
 type StoredPanelState = {
 	tabs: StoredTab[];
@@ -45,18 +49,26 @@ function toStoredTab(item: AnyItem): StoredTab | null {
 	}
 	if (item.kind === "web") return { kind: "web", url: item.url ?? "" };
 	if (item.kind === "files") return { kind: "files" };
+	if (item.kind === "canvas") return { kind: "canvas" };
 	return null;
 }
 
 /** 存的东西 → 面板条目（id 按当前状态重新生成；坏条目直接跳过，不整个放弃） */
 export function restorePanelItems(tabs: readonly StoredTab[]): PanelItem[] {
 	const items: PanelItem[] = [];
+	let hasCanvas = false;
 	tabs.slice(0, MAX_RESTORED_TABS).forEach((tab, index) => {
 		if (tab.kind === "file") {
 			// 跟 `openFileInPanel` 同一个 id 规则：同一条会话里不会出现两份同一个文件
 			items.push({ id: `file:${tab.root}:${tab.path}`, kind: "file", path: tab.path, root: tab.root });
 		} else if (tab.kind === "web") {
 			items.push({ id: `web:restored:${index}`, kind: "web", url: tab.url });
+		} else if (tab.kind === "canvas") {
+			// 画布全局只开一张，保持与 openTool/openCanvasPanel 一致的确定性 id="canvas"
+			if (!hasCanvas) {
+				hasCanvas = true;
+				items.push({ id: "canvas", kind: "canvas" });
+			}
 		} else {
 			items.push({ id: `files:restored:${index}`, kind: "files" });
 		}
@@ -88,7 +100,7 @@ function isStoredTab(value: unknown): value is StoredTab {
 	const tab = value as Record<string, unknown>;
 	if (tab.kind === "file") return typeof tab.path === "string" && tab.path !== "" && typeof tab.root === "string";
 	if (tab.kind === "web") return typeof tab.url === "string";
-	return tab.kind === "files";
+	return tab.kind === "files" || tab.kind === "canvas";
 }
 
 /**

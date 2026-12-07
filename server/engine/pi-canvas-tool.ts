@@ -52,6 +52,44 @@ export function makeCanvasToolExtension(options: CanvasToolOptions): InlineExten
 							Type.Literal("sub_plan"),
 						]),
 						goal: Type.Optional(Type.String({ description: "这张图要达成什么（用户那句话的浓缩）" })),
+						layout: Type.Optional(
+							Type.Union(
+								[
+									Type.Literal("card"),
+									Type.Literal("flowchart"),
+									Type.Literal("arch"),
+									Type.Literal("radial"),
+									Type.Literal("mindmap"),
+									Type.Literal("swimlane"),
+									Type.Literal("gantt"),
+									Type.Literal("timeline"),
+									Type.Literal("kanban"),
+									Type.Literal("matrix"),
+									Type.Literal("grouped"),
+									Type.Literal("checklist"),
+								],
+								{ description: "plan 可选：建议的默认展示视图（不传则按内容自动推断，低于用户手动选择）" },
+							),
+						),
+						style: Type.Optional(
+							Type.Union(
+								[
+									Type.Literal("card"),
+									Type.Literal("flowchart"),
+									Type.Literal("arch"),
+									Type.Literal("radial"),
+									Type.Literal("mindmap"),
+									Type.Literal("swimlane"),
+									Type.Literal("gantt"),
+									Type.Literal("timeline"),
+									Type.Literal("kanban"),
+									Type.Literal("matrix"),
+									Type.Literal("grouped"),
+									Type.Literal("checklist"),
+								],
+								{ description: "layout 的兼容别名，plan 时建议默认展示视图" },
+							),
+						),
 						nodes: Type.Optional(
 							Type.Array(
 								Type.Object({

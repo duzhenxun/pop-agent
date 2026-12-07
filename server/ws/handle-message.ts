@@ -31,6 +31,8 @@ type HandleDeps = {
 			instruction?: string;
 			rawText?: string;
 			conversationId?: string;
+			workspace?: string;
+			mode?: "verify" | "pk";
 			attachments?: AttachmentRef[];
 		},
 		clientId?: string,

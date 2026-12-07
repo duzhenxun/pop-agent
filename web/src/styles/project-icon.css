@@ -451,12 +451,13 @@
 
 /* 手机端：收起与展开统一为贴边磨砂 D 形耳柄（44px 高方便拇指点按，18px 窄不挡字）
  *   - 收起态（`.side-expand`）：紧贴屏幕左边缘（`left: 0`）；
- *   - 全屏展开态（`.side-collapse`）：紧贴屏幕右内缘（`right: 0`）。
- * 均使用 `position: fixed` + `--vvtop / --vvh` 垂直居中，滚消息或滑列表都不跑位。 */
+ *   - 展开态（`.side-collapse`）：紧贴抽屉右外缘（`left: var(--drawer-w)`）。
+ * 均使用 `position: fixed` + `--vvtop / --vvh` 落在视口偏上位置（约 24%，并避开顶栏），
+ * 滚消息或滑列表都不跑位，也不遮挡新会话居中的输入框与卡片。 */
 .is-mobile-shell .side-collapse,
 .is-mobile-shell .side-expand {
 	position: fixed;
-	top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh) / 2);
+	top: calc(var(--vvtop, 0px) + max(calc(var(--appbar-h, 46px) + 48px), calc(var(--vvh, 100dvh) * 0.24)));
 	right: auto;
 	transform: translateY(-50%);
 	width: 18px;

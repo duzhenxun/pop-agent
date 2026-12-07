@@ -101,8 +101,7 @@ export function installClientFetchHeader(): void {
 	const nativeFetch = window.fetch.bind(window);
 	window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 		try {
-			const rawUrl =
-				typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 			const resolved = new URL(rawUrl, window.location.origin);
 			if (resolved.origin === window.location.origin && resolved.pathname.startsWith("/api/")) {
 				const baseHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
@@ -749,6 +748,8 @@ export function verifyWithEngines(payload: {
 	instruction?: string;
 	rawText?: string;
 	conversationId?: string;
+	workspace?: string;
+	mode?: "verify" | "pk";
 	attachments?: AttachmentRef[];
 }): Promise<{ ok: boolean; message?: string }> {
 	return send({ id: `req-${++seq}`, type: "verify_with_engines", payload });
@@ -904,9 +905,7 @@ export function canvasLink(
 			...(sides.fromOffset === undefined ? {} : { fromOffset: sides.fromOffset }),
 			...(sides.toOffset === undefined ? {} : { toOffset: sides.toOffset }),
 			...(sides.resetCurve === undefined ? {} : { resetCurve: sides.resetCurve }),
-			...(sides.replaceFrom === undefined
-				? {}
-				: { replaceFrom: sides.replaceFrom, replaceTo: sides.replaceTo }),
+			...(sides.replaceFrom === undefined ? {} : { replaceFrom: sides.replaceFrom, replaceTo: sides.replaceTo }),
 			...(parent === undefined ? {} : { parent }),
 		},
 	});
@@ -982,6 +981,42 @@ export async function generateTemplatePrompt(input: {
 		return { ok: false, message: body.message ?? `HTTP ${response.status}` };
 	} catch (cause) {
 		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+	}
+}
+
+/**
+ * 新会话页的「AI 推荐开场」（`POST /api/newchat/suggestions`）：
+ * 由服务端跑一次一次性问答，按工作区与用户习惯现给几条胶囊。
+ *
+ * 失败时 `items` 为空数组 —— 界面那边退回写死那排胶囊（这条永远不能把新会话页卡住）。
+ */
+export async function generateNewChatSuggestions(input: {
+	workspace: string;
+	hints: string[];
+	language: "zh" | "en";
+	count?: number;
+}): Promise<{ ok: boolean; items: { label: string; prompt: string }[]; message?: string }> {
+	try {
+		const response = await fetch("/api/newchat/suggestions", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(input),
+		});
+		const body = (await response.json()) as {
+			ok?: boolean;
+			items?: { label?: unknown; prompt?: unknown }[];
+			message?: string;
+		};
+		const items: { label: string; prompt: string }[] = [];
+		for (const raw of body.items ?? []) {
+			const label = typeof raw.label === "string" ? raw.label.trim() : "";
+			const prompt = typeof raw.prompt === "string" ? raw.prompt.trim() : "";
+			if (label !== "" && prompt !== "") items.push({ label, prompt });
+		}
+		if (body.ok === true && items.length > 0) return { ok: true, items };
+		return { ok: false, items: [], message: body.message ?? `HTTP ${response.status}` };
+	} catch (cause) {
+		return { ok: false, items: [], message: cause instanceof Error ? cause.message : String(cause) };
 	}
 }
 
@@ -1404,9 +1439,13 @@ function handle(message: ServerMessage): void {
 			...(newChatLanded ? { pendingNewChat: false } : {}),
 			...(engineChanged || closesNewSessionScreen ? { newSession: null } : {}),
 			// 切引擎或服务端已经切过去了 → 乐观值可以退休
-			...(engineChanged || (pending && message.snapshot.active.conversationId === pending) ? { pendingActive: null } : {}),
+			...(engineChanged || (pending && message.snapshot.active.conversationId === pending)
+				? { pendingActive: null }
+				: {}),
 			// 切引擎或权威快照到了 → 缓存副本不用再顶着了
-			...(engineChanged || (preview && preview.conversationId === message.snapshot.active.conversationId) ? { preview: null } : {}),
+			...(engineChanged || (preview && preview.conversationId === message.snapshot.active.conversationId)
+				? { preview: null }
+				: {}),
 		});
 		// 顺手把这份正文写进本地缓存（节流）：下次点开就能立刻铺上
 		const activeConversation = message.snapshot.active.conversationId;

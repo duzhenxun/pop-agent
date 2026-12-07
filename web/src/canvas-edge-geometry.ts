@@ -10,6 +10,7 @@
  *      继续沿边滑可在 12%~88% 自由错开，按住 Shift 锁定边中点。
  */
 import type { CanvasEdgeSide } from "./types.ts";
+import { shapeInsetAtEdge, type CanvasNodeShapeKind } from "./canvas-node-shapes.ts";
 
 export type EdgeRect = { left: number; top: number; right: number; bottom: number };
 export type EdgeBox = EdgeRect & { id: string };
@@ -43,20 +44,27 @@ export function sideNormal(side: CanvasEdgeSide): EdgePoint {
 	}
 }
 
-/** 计算卡片某条边上指定偏移处的世界坐标（可选沿外法线外推 `gap`，给箭头留微距） */
-export function anchorPoint(rect: EdgeRect, side: CanvasEdgeSide, offset = 0.5, gap = 0): EdgePoint {
+/** 计算卡片某条边上指定偏移处的世界坐标（支持异形轮廓内缩与沿外法线外推 `gap`） */
+export function anchorPoint(
+	rect: EdgeRect,
+	side: CanvasEdgeSide,
+	offset = 0.5,
+	gap = 0,
+	shapeKind?: CanvasNodeShapeKind,
+): EdgePoint {
 	const t = normalizeOffset(offset);
 	const w = rect.right - rect.left;
 	const h = rect.bottom - rect.top;
+	const inset = shapeKind ? shapeInsetAtEdge(shapeKind, w, h, side, t) : 0;
 	switch (side) {
 		case "top":
-			return { x: rect.left + w * t, y: rect.top - gap };
+			return { x: rect.left + w * t, y: rect.top + inset - gap };
 		case "bottom":
-			return { x: rect.left + w * t, y: rect.bottom + gap };
+			return { x: rect.left + w * t, y: rect.bottom - inset + gap };
 		case "left":
-			return { x: rect.left - gap, y: rect.top + h * t };
+			return { x: rect.left + inset - gap, y: rect.top + h * t };
 		case "right":
-			return { x: rect.right + gap, y: rect.top + h * t };
+			return { x: rect.right - inset + gap, y: rect.top + h * t };
 	}
 }
 
@@ -200,7 +208,7 @@ export type SnappedEdgeAnchor = {
 export function snapPointToRectEdge(
 	point: EdgePoint,
 	rect: EdgeRect,
-	options: { lockMidpoint?: boolean; midSnapWorld?: number } = {},
+	options: { lockMidpoint?: boolean; midSnapWorld?: number; shapeKind?: CanvasNodeShapeKind } = {},
 ): SnappedEdgeAnchor {
 	const w = Math.max(1, rect.right - rect.left);
 	const h = Math.max(1, rect.bottom - rect.top);
@@ -222,7 +230,7 @@ export function snapPointToRectEdge(
 			offset = Math.round(rawOffset * 1000) / 1000;
 		}
 
-		const candidatePoint = anchorPoint(rect, side, offset, 0);
+		const candidatePoint = anchorPoint(rect, side, offset, 0, options.shapeKind);
 		// 判定哪条边最近时用整条真实边段（0~1）的垂足距离，避免宽/扁卡片在圆角附近受 12% 边距偏移影响
 		const projPoint: EdgePoint =
 			side === "top"
@@ -277,6 +285,8 @@ export function computeEdgeGeometry(input: {
 	toSide?: CanvasEdgeSide;
 	fromOffset?: number;
 	toOffset?: number;
+	fromShapeKind?: CanvasNodeShapeKind;
+	toShapeKind?: CanvasNodeShapeKind;
 	curve?: { dx: number; dy: number };
 	preferVertical?: boolean;
 	arrowGap?: number;
@@ -294,9 +304,9 @@ export function computeEdgeGeometry(input: {
 		toOffset,
 	});
 
-	const s = anchorPoint(input.fromRect, fromSide, fromOffset, 0);
-	const jointPt = anchorPoint(input.toRect, toSide, toOffset, 0);
-	const tip = anchorPoint(input.toRect, toSide, toOffset, arrowGap);
+	const s = anchorPoint(input.fromRect, fromSide, fromOffset, 0, input.fromShapeKind);
+	const jointPt = anchorPoint(input.toRect, toSide, toOffset, 0, input.toShapeKind);
+	const tip = anchorPoint(input.toRect, toSide, toOffset, arrowGap, input.toShapeKind);
 	const n1 = sideNormal(fromSide);
 	const n2 = sideNormal(toSide);
 
@@ -438,10 +448,11 @@ export function computeTempLinkPath(input: {
 	fromRect: EdgeRect;
 	fromSide: CanvasEdgeSide;
 	fromOffset?: number;
+	fromShapeKind?: CanvasNodeShapeKind;
 	cursor: EdgePoint;
 	targetSnap?: { side: CanvasEdgeSide; point: EdgePoint } | null;
 }): string {
-	const s = anchorPoint(input.fromRect, input.fromSide, input.fromOffset ?? 0.5, 0);
+	const s = anchorPoint(input.fromRect, input.fromSide, input.fromOffset ?? 0.5, 0, input.fromShapeKind);
 	const end = input.targetSnap ? input.targetSnap.point : input.cursor;
 	const n1 = sideNormal(input.fromSide);
 	const dx = end.x - s.x;

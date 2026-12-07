@@ -26,9 +26,11 @@ import type { PushStore } from "../push/push.js";
 import type { MobilePushStore } from "../push/mobile-push.js";
 import { registerPushRoutes } from "../push/push-routes.js";
 import { registerTemplatePromptRoutes } from "../session/template-prompt-routes.js";
+import { registerNewChatSuggestRoutes } from "../session/newchat-suggest-routes.js";
 import type { GenerateTemplatePromptResult, TemplatePromptInput } from "../session/template-prompt.js";
 import { registerCronPromptRoutes } from "../session/cron-prompt-routes.js";
 import type { GenerateCronPromptResult } from "../session/cron-prompt.js";
+import type { NewChatSuggestInput, NewChatSuggestResult } from "../session/newchat-suggestions.js";
 
 export function registerAuxRoutes(
 	app: Express,
@@ -80,6 +82,10 @@ export function registerAuxRoutes(
 		) => Promise<GenerateTemplatePromptResult>;
 		/** 定时任务的「AI 生成」：按任务标题写一段任务描述（交给运行时的一次性问答） */
 		generateCronPrompt?: (name: unknown, conversationId: string | null) => Promise<GenerateCronPromptResult>;
+		/** 新会话页的「AI 推荐开场」：按工作区与用户习惯现生成几条胶囊（交给运行时的一次性问答） */
+		generateNewChatSuggestions?: (
+			input: Partial<Record<keyof NewChatSuggestInput, unknown>>,
+		) => Promise<NewChatSuggestResult>;
 		/**
 		 * 引擎**当前**报上来的模型 id（`provider/model`）。
 		 *
@@ -125,6 +131,9 @@ export function registerAuxRoutes(
 	}
 	if (options.generateCronPrompt) {
 		registerCronPromptRoutes(app, { generate: options.generateCronPrompt, log: options.log });
+	}
+	if (options.generateNewChatSuggestions) {
+		registerNewChatSuggestRoutes(app, { suggest: options.generateNewChatSuggestions, log: options.log });
 	}
 	registerFileRoutes(app, { workspaceOf: options.workspaceOf });
 	const terminal = registerTerminalRoutes(app, { workspaceOf: options.workspaceOf });

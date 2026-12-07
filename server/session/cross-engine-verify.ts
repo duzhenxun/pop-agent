@@ -64,6 +64,8 @@ export type CrossEngineVerifyInput = {
 	instruction?: string;
 	/** 用户原始输入文本 */
 	rawText?: string;
+	/** 模式：`verify` = 交叉验证上一轮回答（默认）；`pk` = 新问题多引擎独立作答并汇总对比 */
+	mode?: "verify" | "pk";
 	/** 用户本次随消息附带的图片/文件附件 */
 	attachments?: AttachmentRef[];
 };
@@ -282,6 +284,68 @@ export function formatAggregatedVerifyMessage(options: {
 		"1. 禁止客套、互相吹捧或无原则附和（不要说「审得很到位/很扎实」之类的话）；",
 		"2. 只按独立逻辑与可复核证据/实测数据逐条判断：哪些指正有硬证据支持必须修正、哪些对方也有偏差或分歧并给出你的依据；",
 		"3. 直接输出修正后的最终结论或方案。",
+	].join("\n");
+}
+
+/** 构造「多引擎同题对比（PK）」提示词：每个引擎独立作答，不做互相吹捧 */
+export function buildPkPrompt(options: {
+	workspace: string;
+	question: string;
+	imageCount?: number;
+}): string {
+	const questionBlock = truncateText(options.question.trim() || "请结合附带文件回答用户问题。", MAX_QUESTION_CHARS);
+	const imageNote =
+		options.imageCount && options.imageCount > 0
+			? `\n- 本次提问附带了 ${options.imageCount} 张图片，请结合附图作答。`
+			: "";
+	return [
+		"你正在参与一次「多引擎同题独立作答（PK）」，请完全独立、直接、高质量地回答下方问题。",
+		"",
+		"【工作准则】",
+		`- 工作区目录：${options.workspace}（仅当问题涉及该目录的代码或文件时才读取；严禁修改用户项目源码）${imageNote}`,
+		"- 先给清晰结论，再给关键依据、可执行方案或取舍利弊，避免空泛套话；",
+		"- 严禁派生子代理，不要输出任何 `[[action:suggest:...]]` 标记。",
+		"",
+		"【用户问题】",
+		questionBlock,
+	].join("\n");
+}
+
+/** 把同题 PK 各引擎的独立回答聚合成结构化对比消息回流给主会话 */
+export function formatAggregatedPkMessage(options: {
+	outcomes: readonly EngineVerifyOutcome[];
+	question?: string;
+}): string {
+	const labels = options.outcomes.map((item) => item.engineLabel).join("、");
+	const headerLines = [`[多引擎同题对比 PK] 已并行完成 ${options.outcomes.length} 个引擎（${labels}）的独立作答。`];
+	if (options.question?.trim()) {
+		headerLines.push(`原问题：${truncateText(options.question.trim(), 1200)}`);
+	}
+	const sections = options.outcomes.map((outcome) => {
+		const metaParts = [formatDuration(outcome.durationMs)];
+		if (outcome.model) metaParts.unshift(outcome.model);
+		const meta = `（${metaParts.join(" · ")}）`;
+		const warnings = outcome.cleanupWarning ? `\n\n> ⚠️ ${outcome.cleanupWarning}` : "";
+		if (outcome.status === "ok") {
+			const body =
+				outcome.text.trim() !== ""
+					? truncateText(outcome.text.trim(), MAX_ENGINE_OUTPUT_CHARS)
+					: "（该引擎未返回正文内容）";
+			return `### ${outcome.engineLabel} 独立回答 ${meta}\n${body}${warnings}`;
+		}
+		if (outcome.status === "stopped") {
+			return `### ${outcome.engineLabel} 已停止 ${meta}\n${outcome.error || "该引擎的 PK 任务已被手动停止。"}${warnings}`;
+		}
+		return `### ${outcome.engineLabel} 执行失败 ${meta}\n原因：${outcome.error || "未知错误"}${warnings}`;
+	});
+	return [
+		headerLines.join("\n"),
+		"",
+		...sections.flatMap((section) => [section, ""]),
+		"---",
+		"请你基于以上各引擎的独立回答，直接为我做一次客观对比总结：",
+		"1. 用简明要点或对比表列出各家核心结论与差异（优缺点、盲区或明显错误）；",
+		"2. 指出哪一版方案最推荐，或取长补短给出综合后的最优落地答案。",
 	].join("\n");
 }
 
@@ -714,13 +778,24 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 		): Promise<
 			{ ok: true; result: CrossEngineVerifyStarted; done: Promise<EngineVerifyOutcome[]> } | { ok: false; error: ProtocolError }
 		> {
-			const exchange = extractLastExchange(input.messages);
-			if (!exchange) {
+			const isPk = input.mode === "pk";
+			const exchange = isPk ? null : extractLastExchange(input.messages);
+			if (!isPk && !exchange) {
 				return {
 					ok: false,
 					error: {
 						code: "verify.no_context",
 						message: "当前会话还没有上一轮回答可供其他引擎对比验证",
+					},
+				};
+			}
+			const pkQuestion = (input.instruction ?? input.rawText ?? "").trim();
+			if (isPk && pkQuestion === "" && !(input.attachments && input.attachments.length > 0)) {
+				return {
+					ok: false,
+					error: {
+						code: "verify.empty_question",
+						message: "请输入要让多引擎对比的问题",
 					},
 				};
 			}
@@ -786,14 +861,20 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 				images = resolved.images;
 			}
 
-			const batchId = `xverify-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-			const prompt = buildVerifyPrompt({
-				workspace: input.workspace,
-				sourceEngineLabel: input.sourceEngineLabel,
-				exchange,
-				instruction: resolvedInstruction,
-				imageCount: images.length,
-			});
+			const batchId = `${isPk ? "xpk" : "xverify"}-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+			const prompt = isPk
+				? buildPkPrompt({
+						workspace: input.workspace,
+						question: resolvedInstruction || pkQuestion,
+						imageCount: images.length,
+					})
+				: buildVerifyPrompt({
+						workspace: input.workspace,
+						sourceEngineLabel: input.sourceEngineLabel,
+						exchange: exchange!,
+						instruction: resolvedInstruction,
+						imageCount: images.length,
+					});
 
 			const batchStartedAt = now();
 			const launched = targets.map((target, index) => {
@@ -853,7 +934,9 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 			const skipNote = alreadyRunning.length > 0 ? `（已跳过运行中的 ${alreadyRunning.join("、")}）` : "";
 			const imgNote = images.length > 0 ? `，已附带 ${images.length} 张图片` : "";
 			deps.notify(
-				`已启动交叉验证子代理（${labelList}，${sessionTip}${imgNote}）${skipNote}，完成后自动汇总回流`,
+				isPk
+					? `已启动多引擎同题 PK（${labelList}，${sessionTip}${imgNote}）${skipNote}，完成后自动汇总对比`
+					: `已启动交叉验证子代理（${labelList}，${sessionTip}${imgNote}）${skipNote}，完成后自动汇总回流`,
 				"info",
 				input.conversationId,
 			);
@@ -879,14 +962,23 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 					return outcomes;
 				}
 				if (outcomes.every((item) => item.status === "stopped")) {
-					deps.notify(`交叉验证子代理（${labelList}）已全部取消`, "info", input.conversationId);
+					deps.notify(
+						isPk ? `多引擎 PK（${labelList}）已全部取消` : `交叉验证子代理（${labelList}）已全部取消`,
+						"info",
+						input.conversationId,
+					);
 					return outcomes;
 				}
-				const summary = formatAggregatedVerifyMessage({
-					outcomes,
-					instruction: input.instruction,
-					rawText: input.rawText,
-				});
+				const summary = isPk
+					? formatAggregatedPkMessage({
+							outcomes,
+							question: pkQuestion,
+						})
+					: formatAggregatedVerifyMessage({
+							outcomes,
+							instruction: input.instruction,
+							rawText: input.rawText,
+						});
 				try {
 					await deps.deliverResult(input.conversationId, summary);
 				} catch (error) {

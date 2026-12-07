@@ -160,6 +160,7 @@ html.is-mobile-shell body {
 .is-mobile-shell .composer-topbar {
 	flex-wrap: wrap;
 	gap: 4px 6px;
+	padding-top: 0;
 }
 
 .is-mobile-shell .composer-topbar > .composer-tools,
@@ -264,13 +265,13 @@ html.is-mobile-shell body {
 	.composer-tools .tool-chip,
 	.composer-tools .new-scope-chip,
 	.quick-chip {
-		font-size: 14px;
-		padding: 3px 8px;
+		font-size: 12px;
+		padding: 2px 5px;
 	}
 
 	/* 胶囊高度是锁死的（跟 .tool-chip 对齐），上下 3px padding 会把文字挤扁，这里只留横向 */
 	.quick-chip {
-		padding: 0 8px;
+		padding: 1px 5px;
 	}
 
 	/* 项目名再长也别把一屏占满：这条是横向可滑的，留半屏给后面的模型/模板 */
@@ -532,13 +533,59 @@ html.is-mobile-shell body {
 
 /* 输入框与消息的左右内边距再收一档（单栏时才收，跳过零高度的回到底部锚行） */
 .is-mobile-shell .composer-wrap:not(.jump-bottom-host) {
-	padding: 2px 10px 4px;
+	padding: 0 10px 4px;
 	gap: 4px;
 }
 
 /* 输入框离底部再收一点：桌面端 4px（app-bar.css），手机端同样 4px；加上下内边距 4px 合计约 8px */
 .is-mobile-shell .workspace > .composer-wrap {
 	margin-bottom: 4px;
+}
+
+/* 新建空白会话：手机端与桌面端保持一致的垂直居中落地页
+ * （Logo + 招呼语 → 居中输入框 → 模式条 / 提示词卡片 / 快捷入口）。
+ * 软键盘弹起视口变矮时，.main 与 .newchat-below 的 auto 外边距自然退回 0，
+ * 由 .workspace.workspace-newchat 自身顺滑竖向滚动，不裁切顶部 Logo 也不遮挡输入。 */
+.is-mobile-shell .workspace.workspace-newchat {
+	overflow-y: auto;
+	overflow-x: hidden;
+	overscroll-behavior-y: contain;
+	touch-action: pan-y;
+	-webkit-overflow-scrolling: touch;
+	gap: 8px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .main {
+	flex: 0 0 auto;
+	margin-top: auto;
+	overflow: visible;
+	padding: 14px 12px 4px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat .newchat-hero-top {
+	min-height: 0;
+	padding: 0;
+	gap: 8px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .composer-wrap:not(.jump-bottom-host),
+.is-mobile-shell .workspace.workspace-newchat > .notices,
+.is-mobile-shell .workspace.workspace-newchat > .error-bar,
+.is-mobile-shell .workspace.workspace-newchat > .ephemeral-banner {
+	width: min(820px, 100%);
+	margin-left: auto;
+	margin-right: auto;
+	padding: 0 12px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .composer-wrap:not(.jump-bottom-host) {
+	margin-bottom: 0;
+}
+
+.is-mobile-shell .workspace.workspace-newchat .newchat-below {
+	margin: 2px auto auto;
+	padding: 2px 12px clamp(16px, 4vh, 36px);
+	gap: 10px;
 }
 
 /* 文件管理区在手机上默认折叠（它太占地，需要时再点开）；展开后一撑到底，见下面那段 */
@@ -552,11 +599,11 @@ html.is-mobile-shell body {
 .is-mobile-shell .composer-input {
 	/* 右侧按按钮组实测宽度让位（变量由 Composer 实测写进 .composer）；
 	 * 左边那颗麦克风由 `.composer-row` 占位（见 base.css），这里只留常规内边距。 */
-	padding: 10px calc(var(--composer-actions-w, 72px) + 12px) 10px 12px;
-	/* 16px 是 iOS 不触发「聚焦自动放大」的精确底线；行高 1.45 下单行约 44px */
+	padding: 14px calc(var(--composer-actions-w, 72px) + 12px) 14px 12px;
+	/* 16px 是 iOS 不触发「聚焦自动放大」的精确底线；行高 1.45 下单行约 52px */
 	font-size: 16px;
 	line-height: 1.45;
-	min-height: max(46px, calc(var(--composer-actions-h, 34px) + 12px));
+	min-height: max(54px, calc(var(--composer-actions-h, 34px) + 20px));
 }
 
 /* 单按钮态（发送 / 停止）：保持绝对定位贴在输入框内部右下角（省出整行高度）。
@@ -566,12 +613,12 @@ html.is-mobile-shell body {
 	position: static;
 	flex-direction: row;
 	justify-content: flex-end;
-	padding: 0 8px 7px;
+	padding: 0 8px 8px;
 }
 
 .is-mobile-shell .composer.composer-has-multi-actions .composer-input {
 	padding-right: 12px;
-	min-height: 44px;
+	min-height: 50px;
 }
 
 /* 手机按钮收小一档：三个按钮并排时，否则光按钮就是近 230px，
@@ -585,8 +632,8 @@ html.is-mobile-shell body {
 	min-height: 34px;
 }
 
-/* 建议按钮：手机上竖着一列（一行一个，手指粗挤两列容易点错），
-   排列方向的覆盖在 action-suggestions.css，这里只管间距 */
+/* 建议按钮：手机与桌面统一为**一条横滑行**（不换行、装不下就左右滑），
+   排列与滚动都在 chat.css 的 .action-row 里统一处理，这里只管间距 */
 .is-mobile-shell .action-row {
 	gap: 6px;
 }

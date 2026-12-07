@@ -15,6 +15,7 @@ import type {
 	CanvasDoc,
 	CanvasEdge,
 	CanvasEdgeSide,
+	CanvasLayoutStyle,
 	CanvasNode,
 	CanvasNodeKind,
 	CanvasNodeStatus,
@@ -450,23 +451,49 @@ export function layout(nodes: readonly CanvasNode[], edges: readonly CanvasEdge[
 		});
 }
 
+export const CANVAS_LAYOUT_STYLES: readonly CanvasLayoutStyle[] = [
+	"card",
+	"flowchart",
+	"arch",
+	"radial",
+	"mindmap",
+	"swimlane",
+	"gantt",
+	"timeline",
+	"kanban",
+	"matrix",
+	"grouped",
+	"checklist",
+];
+
+const VALID_LAYOUTS: ReadonlySet<string> = new Set(CANVAS_LAYOUT_STYLES);
+
+export function normalizeCanvasLayout(raw: unknown): CanvasLayoutStyle | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	return VALID_LAYOUTS.has(trimmed) ? (trimmed as CanvasLayoutStyle) : undefined;
+}
+
 function nextRev(previous: CanvasDoc | null): number {
 	return (previous?.rev ?? 0) + 1;
 }
 
-/** 一份新画布（整体替换）：给目标 + 节点 + 连线，坐标由 `layout` 算 */
+/** 一份新画布（整体替换）：给目标 + 节点 + 连线，可选建议默认视图 `preferredLayout`，坐标由 `layout()` 算 */
 export function planDoc(
 	previous: CanvasDoc | null,
 	goal: unknown,
 	nodes: readonly NodeInput[],
 	edges: readonly EdgeInput[],
+	preferredLayout?: unknown,
 ): CanvasDoc {
 	const normalized = normalizeNodes(nodes);
 	const normalizedEdges = normalizeEdges(edges, normalized);
+	const resolvedLayout = normalizeCanvasLayout(preferredLayout);
 	return {
 		goal: text(goal, GOAL_MAX),
 		nodes: layout(normalized, normalizedEdges),
 		edges: normalizedEdges,
+		...(resolvedLayout !== undefined ? { layout: resolvedLayout } : {}),
 		rev: nextRev(previous),
 		updatedAt: Date.now(),
 	};
@@ -944,6 +971,7 @@ export function describe(doc: CanvasDoc | null, parent: string | null = null): s
 	}
 	const lines = [
 		`画布目标：${canvas.goal || "（没写）"}`,
+		...(canvas.layout ? [`建议视图：${canvas.layout}`] : []),
 		`节点 ${canvas.nodes.length} 个，依赖 ${canvas.edges.length} 条：`,
 	];
 	for (const node of canvas.nodes) {

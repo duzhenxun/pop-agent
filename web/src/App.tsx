@@ -93,8 +93,13 @@ import { ApprovalDialog, NoticeBar } from "./components/ApprovalDialog.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { MessageList } from "./components/MessageList.tsx";
 import { NewChatMeta } from "./components/NewChatMeta.tsx";
+import { NewChatModeBar } from "./components/NewChatModeBar.tsx";
 import { NewChatQuickBar } from "./components/NewChatQuickBar.tsx";
 import { NewChatTemplates } from "./components/NewChatTemplates.tsx";
+import { type DroppedFileHint } from "./file-drop-actions.ts";
+import { forwardDropToComposer } from "./newchat-drop.ts";
+import { mergeFileActionWithDraft, pickDefaultPkEngines, type BackgroundTaskPreset } from "./newchat-modes.ts";
+import { recordSkillUsage } from "./skill-usage.ts";
 import { ConversationOutline } from "./components/ConversationOutline.tsx";
 import { SidebarMenu, type Panel as MenuPanel } from "./components/SidebarMenu.tsx";
 import type { FilesToolProps } from "./components/FilesTool.tsx";
@@ -875,26 +880,45 @@ export function App() {
 	const bgFailed = bgTasks.filter((task) => task.status === "failed").length;
 	const activeConvId = snapshot?.active.conversationId ?? null;
 	const prevBgRef = useRef<{ convId: string | null; running: number }>({ convId: null, running: 0 });
+	/** 用户刚通过「后台任务」模式发起新会话时保留右侧 tasks 页签，避免首包 bgTotal=0 时被立即回收 */
+	const pendingBgTaskTabRef = useRef(false);
 
 	const bgTasksOpen = previewVisible && !panelLanding && activeItem === "tasks";
 
-	const toggleBackgroundTasks = useCallback(() => {
-		if (bgTasksOpen) {
-			setPreviewVisible(false);
-			setPreviewWide(false);
-			return;
-		}
+	const openBackgroundTasksPanel = useCallback(() => {
+		pendingBgTaskTabRef.current = true;
 		setPreviewVisible(true);
 		setPanelLanding(false);
 		setPanelItems((current) =>
 			current.some((item) => item.id === "tasks") ? current : [...current, { id: "tasks", kind: "tasks" }],
 		);
 		setActiveItem("tasks");
-	}, [bgTasksOpen]);
+	}, []);
+
+	const toggleBackgroundTasks = useCallback(() => {
+		if (bgTasksOpen) {
+			pendingBgTaskTabRef.current = false;
+			setPreviewVisible(false);
+			setPreviewWide(false);
+			return;
+		}
+		openBackgroundTasksPanel();
+	}, [bgTasksOpen, openBackgroundTasksPanel]);
 
 	useEffect(() => {
 		const prev = prevBgRef.current;
 		prevBgRef.current = { convId: activeConvId, running: bgRunning };
+		if (bgTotal > 0) {
+			pendingBgTaskTabRef.current = false;
+		} else if (pendingBgTaskTabRef.current) {
+			// 新会话刚创建（prev.convId === null → activeConvId）或尚未建会话：保留「后台任务」页签等待任务启动；
+			// 若用户主动切去另一条已有会话则释放保护
+			if (prev.convId !== null && prev.convId !== activeConvId) {
+				pendingBgTaskTabRef.current = false;
+			} else {
+				return;
+			}
+		}
 		// 无任何任务，或切换到仅剩已完成任务的会话：收起按需页签，避免已完成记录占位
 		if (bgTotal === 0 || (bgRunning === 0 && prev.convId !== activeConvId)) {
 			setPanelItems((current) =>
@@ -1252,8 +1276,97 @@ export function App() {
 		};
 	})();
 	const isNewChatLanding = Boolean(snapshot && messages.length === 0);
-	/** 桌面端空会话采用「方案 C + B」：Logo+招呼语 → 居中输入框 → 提示词与项目快捷入口；移动端保持输入框贴底 */
-	const isCenteredNewChat = isNewChatLanding && !mobileShell;
+	/** 空会话统一采用居中落地页（桌面端与手机端一致）：Logo+招呼语 → 居中输入框 → 模式条、提示词与项目快捷入口 */
+	const isCenteredNewChat = isNewChatLanding;
+	const [planWithCanvas, setPlanWithCanvas] = useState(false);
+	const [bgTaskMode, setBgTaskMode] = useState(false);
+	const [bgTaskPreset, setBgTaskPreset] = useState<BackgroundTaskPreset>("auto");
+	const [pkMode, setPkMode] = useState(false);
+	const [pkEngines, setPkEngines] = useState<string[]>([]);
+	const [droppedFiles, setDroppedFiles] = useState<DroppedFileHint[]>([]);
+	const [newChatDropActive, setNewChatDropActive] = useState(false);
+
+	const visiblePkEngines = useMemo(() => {
+		const engines = snapshot?.engines ?? [];
+		const allow = snapshot?.settings.enabledEngines ?? [];
+		if (allow.length === 0) return engines;
+		const allowSet = new Set(allow);
+		return engines.filter((engine) => allowSet.has(engine.name) || engine.name === snapshot?.engine);
+	}, [snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine]);
+
+	useEffect(() => {
+		if (!isNewChatLanding) {
+			setPlanWithCanvas(false);
+			setBgTaskMode(false);
+			setPkMode(false);
+			setDroppedFiles([]);
+			setNewChatDropActive(false);
+		}
+	}, [isNewChatLanding]);
+
+	const openCanvasPanel = useCallback(() => {
+		setPreviewVisible(true);
+		setPanelLanding(false);
+		setPanelItems((current) =>
+			current.some((item) => item.id === "canvas") ? current : [...current, { id: "canvas", kind: "canvas" }],
+		);
+		setActiveItem("canvas");
+	}, []);
+
+	const togglePlanWithCanvas = useCallback(() => {
+		setPlanWithCanvas((prev) => {
+			const next = !prev;
+			if (next) {
+				setBgTaskMode(false);
+				setPkMode(false);
+			}
+			return next;
+		});
+	}, []);
+
+	const toggleBgTaskMode = useCallback(() => {
+		setBgTaskMode((prev) => {
+			const next = !prev;
+			if (next) {
+				setPlanWithCanvas(false);
+				setPkMode(false);
+			}
+			return next;
+		});
+	}, []);
+
+	const togglePkMode = useCallback(() => {
+		setPkMode((prev) => {
+			const next = !prev;
+			if (next) {
+				setPlanWithCanvas(false);
+				setBgTaskMode(false);
+				setPkEngines((existing) => {
+					const valid = existing.filter((name) => visiblePkEngines.some((item) => item.name === name));
+					return valid.length >= 2 ? valid : pickDefaultPkEngines(visiblePkEngines, snapshot?.engine);
+				});
+			}
+			return next;
+		});
+	}, [visiblePkEngines, snapshot?.engine]);
+
+	const togglePkEngine = useCallback((engineName: string) => {
+		setPkEngines((current) => {
+			if (current.includes(engineName)) {
+				if (current.length <= 2) {
+					showToast({ text: t("多引擎对比至少保留 2 个引擎", "Keep at least 2 engines for PK") });
+					return current;
+				}
+				return current.filter((item) => item !== engineName);
+			}
+			if (current.length >= 4) {
+				showToast({ text: t("一次最多同时对比 4 个引擎", "Compare up to 4 engines at once") });
+				return current;
+			}
+			return [...current, engineName];
+		});
+	}, [t]);
+
 	const fillNewChatDraft = useCallback((text: string) => {
 		setDraft(text);
 		requestAnimationFrame(() => {
@@ -1264,6 +1377,14 @@ export function App() {
 			input.setSelectionRange(end, end);
 		});
 	}, []);
+
+	const selectDroppedFileAction = useCallback(
+		(prompt: string) => {
+			const merged = mergeFileActionWithDraft(getAppState().draft, prompt);
+			fillNewChatDraft(merged);
+		},
+		[fillNewChatDraft],
+	);
 	/** 顶栏标题上右键：弹的是**跟侧栏那一行同一张菜单**（`SessionMenu`），动的是当前这条会话 */
 	/** 顶栏标题那张菜单开着没有（位置与尾巴都由锚点元素自己算，不需要鼠标点） */
 	const [headingMenu, setHeadingMenu] = useState(false);
@@ -2348,11 +2469,46 @@ export function App() {
 						className={`right-upper${previewWide ? " right-upper-wide" : ""}${chatSide === "right" ? " right-upper-flip" : ""}`}
 					>
 						{previewWide && panelOpen ? null : (
-							<div className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}`} ref={workspaceRef}>
+							<div
+								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}${isNewChatLanding && newChatDropActive ? " workspace-drop-active" : ""}`}
+								ref={workspaceRef}
+								onDragOver={(event) => {
+									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									event.preventDefault();
+									event.dataTransfer.dropEffect = "copy";
+									if (!newChatDropActive) setNewChatDropActive(true);
+								}}
+								onDragLeave={(event) => {
+									if (!newChatDropActive) return;
+									if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+									setNewChatDropActive(false);
+								}}
+								onDrop={(event) => {
+									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									event.preventDefault();
+									setNewChatDropActive(false);
+									forwardDropToComposer(event.dataTransfer);
+								}}
+							>
+								{isNewChatLanding && newChatDropActive ? (
+									<div className="newchat-drop-overlay" aria-hidden="true">
+										<div className="newchat-drop-box">
+											<span className="newchat-drop-box-title">
+												{t("松手放入文件或截图", "Drop files or screenshots here")}
+											</span>
+											<span className="newchat-drop-box-sub">
+												{t(
+													"自动挂载并推荐贴合文件类型的快捷分析动作",
+													"Automatically attaches and suggests tailored quick actions",
+												)}
+											</span>
+										</div>
+									</div>
+								) : null}
 								<main className="main" ref={scroll.ref}>
 									{isNewChatLanding && snapshot ? (
-										// 桌面端（方案 C + B）：Logo + 招呼语在输入框正上方；移动端保持全部留在滚动区里、输入框贴底
-										<div className={`newchat-hero${isCenteredNewChat ? " newchat-hero-top" : ""}`}>
+										// 桌面端与手机端统一：Logo + 招呼语在输入框正上方，模式条/提示词/快捷入口跟在输入框下方
+										<div className="newchat-hero newchat-hero-top">
 											<NewChatMeta
 												webVersion={snapshot.versions.web}
 												latestVersion={snapshot.versions.latest}
@@ -2361,25 +2517,7 @@ export function App() {
 												// （用户 2026-11-26：网页里点时直接用 npm 升）
 												onUpgrade={() => upgradeInTerminal(UPGRADE_COMMAND)}
 											/>
-											{isCenteredNewChat ? (
-												<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
-											) : (
-												<>
-													<NewChatTemplates
-														templates={snapshot.settings.templates ?? []}
-														onFillDraft={fillNewChatDraft}
-													/>
-													<NewChatQuickBar
-														workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
-														projects={snapshot.piProjects ?? []}
-														archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
-														activeConversationId={newSession ? null : snapshot.active.conversationId}
-														ephemeral={newSession?.ephemeral === true || ephemeralActive}
-														onFillDraft={fillNewChatDraft}
-														onOpenSession={(sessionId) => switchConversation(sessionId)}
-													/>
-												</>
-											)}
+											<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
 										</div>
 									) : snapshot ? (
 										<MessageList
@@ -2570,9 +2708,47 @@ export function App() {
 												}
 											: null
 									}
+									onFilesDropped={
+										isNewChatLanding
+											? (files) => setDroppedFiles((prev) => [...prev, ...files].slice(-5))
+											: undefined
+									}
+									planWithCanvas={isNewChatLanding && planWithCanvas}
+									onPlanConsumed={() => {
+										setPlanWithCanvas(false);
+										setDroppedFiles([]);
+										openCanvasPanel();
+									}}
+									backgroundTaskMode={isNewChatLanding && bgTaskMode ? bgTaskPreset : null}
+									onBackgroundTaskConsumed={() => {
+										setBgTaskMode(false);
+										setDroppedFiles([]);
+										openBackgroundTasksPanel();
+									}}
+									pkEngines={isNewChatLanding && pkMode ? pkEngines : undefined}
+									onPkDispatched={() => {
+										setPkMode(false);
+										setDroppedFiles([]);
+									}}
 								/>
 								{isCenteredNewChat && snapshot ? (
 									<div className="newchat-below">
+										<NewChatModeBar
+											engines={visiblePkEngines}
+											planWithCanvas={planWithCanvas}
+											onTogglePlanWithCanvas={togglePlanWithCanvas}
+											bgTaskMode={bgTaskMode}
+											bgTaskPreset={bgTaskPreset}
+											onToggleBgTaskMode={toggleBgTaskMode}
+											onChangeBgTaskPreset={setBgTaskPreset}
+											pkMode={pkMode}
+											pkEngines={pkEngines}
+											onTogglePkMode={togglePkMode}
+											onTogglePkEngine={togglePkEngine}
+											droppedFiles={droppedFiles}
+											onSelectFileAction={selectDroppedFileAction}
+											onDismissDroppedFiles={() => setDroppedFiles([])}
+										/>
 										<NewChatTemplates
 											hideGreeting
 											templates={snapshot.settings.templates ?? []}
@@ -2584,6 +2760,8 @@ export function App() {
 											archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
 											activeConversationId={newSession ? null : snapshot.active.conversationId}
 											ephemeral={newSession?.ephemeral === true || ephemeralActive}
+											backgroundTasks={bgTasks}
+											onOpenBackgroundTasks={toggleBackgroundTasks}
 											onFillDraft={fillNewChatDraft}
 											onOpenSession={(sessionId) => switchConversation(sessionId)}
 										/>
@@ -2697,7 +2875,10 @@ export function App() {
 				onSwitchModel={(modelId) => {
 					void setModel(modelId, newSession ? null : (snapshot?.active.conversationId ?? null));
 				}}
-				onInsertSkill={(skillName) => fillNewChatDraft(`/skill:${skillName} `)}
+				onInsertSkill={(skillName) => {
+					recordSkillUsage(skillName);
+					fillNewChatDraft(`/skill:${skillName} `);
+				}}
 				onNewChat={() => startNewSession()}
 				onNewProject={() => setNewProjectOpen(true)}
 				onOpenTempChat={() => openTool("side")}

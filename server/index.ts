@@ -686,8 +686,13 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 		},
 		verifyWithEngines: async (payload, requester) => {
 			const state = targetRuntime.state();
-			const conversationId =
+			let conversationId =
 				payload.conversationId ?? targetRuntime.clientView.activeFor(requester, state.activeId) ?? null;
+			if (payload.mode === "pk" && !payload.conversationId) {
+				const created = await targetRuntime.newConversation(payload.workspace, requester);
+				if (!created.ok) return created;
+				conversationId = created.conversationId;
+			}
 			if (!conversationId) {
 				return { ok: false, error: { code: "verify.no_conversation", message: "当前还没有活动会话可供对比验证" } };
 			}
@@ -695,7 +700,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			const messages = state.messages[conversationId] ?? [];
 			const started = await crossEngineVerifier.start({
 				conversationId,
-				workspace: workspaceOfConversation(conversationId),
+				workspace: payload.workspace?.trim() || workspaceOfConversation(conversationId),
 				sourceEngineName: state.engine,
 				sourceEngineLabel: sourceEntry?.descriptor.label ?? state.engine,
 				messages,
@@ -703,6 +708,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 				engines: payload.engines,
 				instruction: payload.instruction,
 				rawText: payload.rawText,
+				...(payload.mode ? { mode: payload.mode } : {}),
 				...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
 			});
 			return started.ok ? { ok: true, result: started.result } : started;
@@ -973,7 +979,14 @@ function shownHostOf(host: string): string {
 app.use(compressText());
 app.use(immutableAssets());
 const uploadStore = createUploadStore({ dataDir: config.dataDir });
-registerUploadRoutes(app, { uploadStore, logger }); // 附件（ADR-0020 §P3）
+registerUploadRoutes(app, { uploadStore, logger, dataDir: config.dataDir }); // 附件（ADR-0020 §P3）
+// 仅保留最近 7 天上传：服务启动时清理一次，平时由 uploadStore.save() 顺手清理（不额外开定时器）
+void uploadStore.cleanup().then(
+	(removed) => {
+		if (removed > 0) logger.info("已清理超过 7 天的过期上传文件", { removed });
+	},
+	() => {},
+);
 // 本地语音识别（macOS 原生、离线）：桥由 `open` 拉起，首次会弹一次系统授权。
 // .app 的路径不在这里定死 —— 桥每次启动时现找，用户刚点完「安装」就能直接用
 const asrService = new AsrService({ log: logger, dataDir: config.dataDir });
@@ -1071,6 +1084,8 @@ const auxRoutes = registerAuxRoutes(app, {
 		const rt = activeRuntime();
 		return rt.generateCronPrompt(name, conversationId ?? rt.state().activeId);
 	},
+	// 新会话页的「AI 推荐开场」：没有会话，模型按当前引擎/workbench 的默认挑
+	generateNewChatSuggestions: (input) => activeRuntime().generateNewChatSuggestions(input),
 	// 引擎当前报上来的模型：逐模型测试碰到「工作台没凭证」时靠它判断能不能交给引擎自己跑
 	engineModels: () => activeRuntime().state().models,
 	// 插件 / MCP：按当前请求对应引擎分发

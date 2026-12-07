@@ -1,95 +1,69 @@
-import { useState } from "react";
 import type { PromptTemplate } from "../types.ts";
 import { localizeTemplate, newChatTemplates } from "../templates-lib.ts";
 import { useLanguage, useT } from "../use-language.ts";
-import { TemplateEditor } from "./TemplateModals.tsx";
 
 /**
- * 新会话空白页的招呼语 + 提示词卡片区（方案 B）：
- *  1. 招呼语「有什么我能帮你的吗？」紧跟在 Logo 下方居中，形成稳固的视觉锚点；
- *  2. 只画勾了「新会话显示」的模板，并按数量自适应居中（1 张单卡居中、2 张双卡对称、
- *     3 张及以上居中折行），彻底消除 1–2 张卡孤零零偏左的问题；
- *  3. 点击卡片直接填入输入框（与模板库一致），悬停右上角 ✏️ 进入编辑。
+ * 新会话空白页的招呼语 + 提示词长方形卡片（图标块 + 标题 + 单行说明预览）。
+ *
+ * 与上下两排模式/快捷圆胶囊明确区分视觉层次，更好点击、一眼读清用途：
+ *  - 点卡片 = 把模板正文填进输入框（`onFillDraft`，跟模板库一致）；
+ *  - 悬停给 `title`（完整说明），编辑统一走输入框上方的「✏️ 提示词」弹窗；
+ *  - 只画勾了「新会话显示」的模板；一个都没勾时只留招呼语。
  */
 export function NewChatTemplates({
 	templates,
-	conversationId,
 	onFillDraft,
 	hideGreeting = false,
 }: {
 	templates: PromptTemplate[];
-	conversationId?: string | null;
+	/** 命中后把正文填进输入框（App 传进来的 `fillNewChatDraft`） */
 	onFillDraft?: (text: string) => void;
-	/** 桌面端「方案 C + B」居中布局里，招呼语画在输入框上方，这里只画输入框下方的模板卡片 */
+	/** 桌面端居中布局里招呼语画在输入框上方，这里只画输入框下方那排卡片 */
 	hideGreeting?: boolean;
 }) {
 	const t = useT();
-	// 内置模板存了两份（中文原文 + 英文副本）：界面是英文就画英文那份（见 templates-lib）
+	// 内置模板存了两份（中文原文 + 英文副本）：界面是英文就取英文那份（见 templates-lib）
 	const { language } = useLanguage();
-	const [editing, setEditing] = useState<PromptTemplate | null>(null);
 	const shown = newChatTemplates(templates);
-	const countMode = shown.length === 1 ? "single" : shown.length === 2 ? "pair" : "many";
 
 	return (
 		<>
-			{hideGreeting ? null : (
-				<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
-			)}
+			{hideGreeting ? null : <p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>}
 			{shown.length > 0 ? (
-				<div
-					className="newchat-tpls"
-					data-count={countMode}
-					role="list"
-					aria-label={t("提示词列表", "Prompt list")}
-				>
+				<div className="newchat-tpls" role="list" aria-label={t("提示词列表", "Prompt list")}>
 					{shown.map((template) => {
-						// 卡片上画的是**当前语言**那一份，但点进去编辑的仍是原始对象（编辑器自己再取一次）
+						// 卡片上画的是**当前语言**那份，填进输入框的也是同一份
 						const localized = localizeTemplate(template, language);
+						const firstLine =
+							localized.text
+								.split(/\r?\n/)
+								.map((line) => line.trim())
+								.find((line) => line !== "") ?? "";
+						const desc = localized.description.trim() || firstLine;
 						return (
-							<div className="tpl-card newchat-tpl" role="listitem" key={template.id}>
-								<button
-									type="button"
-									className="newchat-tpl-main"
-									onClick={() => {
-										if (onFillDraft) onFillDraft(localized.text);
-										else setEditing(template);
-									}}
-									title={
-										onFillDraft
-											? t("点击填入输入框", "Click to fill input")
-											: t("点击编辑", "Click to edit")
-									}
-								>
-									<span className="tpl-icon" aria-hidden="true">
+							<button
+								type="button"
+								role="listitem"
+								className="newchat-tpl-card"
+								key={template.id}
+								onClick={() => onFillDraft?.(localized.text)}
+								title={
+									desc
+										? `${desc} · ${t("点击填入输入框", "Click to fill the input")}`
+										: t("点击填入输入框", "Click to fill the input")
+								}
+							>
+								<span className="newchat-tpl-card-head">
+									<span className="newchat-tpl-card-icon" aria-hidden="true">
 										{template.icon}
 									</span>
-									<span className="tpl-name">{localized.name}</span>
-									<span className="tpl-desc">{localized.description}</span>
-								</button>
-								<button
-									type="button"
-									className="newchat-tpl-edit"
-									onClick={(event) => {
-										event.stopPropagation();
-										setEditing(template);
-									}}
-									title={t("编辑模板", "Edit template")}
-									aria-label={t(`编辑模板：${localized.name}`, `Edit template: ${localized.name}`)}
-								>
-									✏️
-								</button>
-							</div>
+									<span className="newchat-tpl-card-title">{localized.name}</span>
+								</span>
+								{desc ? <span className="newchat-tpl-card-desc">{desc}</span> : null}
+							</button>
 						);
 					})}
 				</div>
-			) : null}
-			{editing ? (
-				<TemplateEditor
-					template={editing}
-					library={templates}
-					conversationId={conversationId ?? null}
-					onClose={() => setEditing(null)}
-				/>
 			) : null}
 		</>
 	);

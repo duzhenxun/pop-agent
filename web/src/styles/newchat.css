@@ -85,28 +85,6 @@
 	gap: 14px;
 }
 
-.newchat-below .newchat-tpls {
-	width: 100%;
-}
-
-.newchat-below .newchat-tpls[data-count="single"] {
-	width: min(380px, 100%);
-}
-
-.newchat-below .newchat-tpls[data-count="pair"] {
-	width: min(620px, 100%);
-}
-
-.newchat-below .tpl-card.newchat-tpl {
-	min-height: 62px;
-	border-radius: 10px;
-}
-
-.newchat-below .newchat-tpl-main {
-	padding: 9px 28px 9px 12px;
-	row-gap: 3px;
-}
-
 .newchat-below .newchat-quick {
 	width: 100%;
 	margin-top: 2px;
@@ -237,133 +215,94 @@
 	font-size: 20px;
 }
 
-/* 空会话的提示词列表：按数量自适应居中（1 张居中单卡 / 2 张对称双卡 / 多张居中折行） */
+/* 空会话的提示词模板：更大方的圆角长方形卡片（图标块 + 标题 + 单行说明），与上下两排胶囊形成视觉主次 */
 .newchat-tpls {
-	width: min(860px, 100%);
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
 	gap: 10px;
+	width: 100%;
+	max-width: 788px;
 }
 
-.newchat-tpls[data-count="single"] {
-	width: min(380px, 100%);
-}
-
-.newchat-tpls[data-count="pair"] {
-	width: min(640px, 100%);
-}
-
-/* 卡片容器：相对定位以承载右上角悬停编辑按钮；带上 .tpl-card 覆盖 templates.css 默认样式 */
-.tpl-card.newchat-tpl {
-	position: relative;
-	display: block;
-	flex: 1 1 210px;
-	max-width: 268px;
-	min-width: 196px;
-	min-height: 74px;
-	padding: 0;
-	border-radius: 11px;
+.newchat-tpl-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 70px;
+	padding: 12px 14px;
+	text-align: left;
+	border-radius: 12px;
 	border: 1px solid var(--border);
 	background: color-mix(in srgb, var(--bg-elev) 62%, var(--bg));
-	box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
 	color: var(--text);
-	transition:
-		background 0.15s ease,
-		border-color 0.15s ease,
-		box-shadow 0.15s ease,
-		transform 0.15s ease;
-}
-
-.newchat-tpls[data-count="single"] .tpl-card.newchat-tpl {
-	flex: 1 1 320px;
-	max-width: 380px;
-}
-
-.newchat-tpls[data-count="pair"] .tpl-card.newchat-tpl {
-	flex: 1 1 260px;
-	max-width: 310px;
-}
-
-.newchat-tpl-main {
-	width: 100%;
-	height: 100%;
-	display: grid;
-	grid-template-columns: 24px minmax(0, 1fr);
-	align-content: start;
-	align-items: center;
-	column-gap: 7px;
-	row-gap: 5px;
-	padding: 11px 30px 11px 13px;
-	border: 0;
-	border-radius: inherit;
-	background: transparent;
-	color: inherit;
 	font: inherit;
-	text-align: left;
 	cursor: pointer;
-}
-
-.newchat-tpl-main > .tpl-icon {
-	grid-column: 1;
-	grid-row: 1;
-}
-
-.newchat-tpl-main > .tpl-name {
-	grid-column: 2;
-	grid-row: 1;
-	min-width: 0;
-	line-height: 1.3;
-}
-
-.newchat-tpl-main > .tpl-desc {
-	grid-column: 1 / -1;
-	grid-row: 2;
-}
-
-.newchat-tpl-edit {
-	position: absolute;
-	top: 7px;
-	right: 7px;
-	width: 22px;
-	height: 22px;
-	display: grid;
-	place-items: center;
-	border: 0;
-	border-radius: 6px;
-	background: transparent;
-	font-size: 11px;
-	line-height: 1;
-	cursor: pointer;
-	opacity: 0;
+	box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
 	transition:
-		opacity 0.15s ease,
-		background 0.15s ease;
+		background-color 0.16s ease,
+		border-color 0.16s ease,
+		box-shadow 0.16s ease,
+		transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.tpl-card.newchat-tpl:hover .newchat-tpl-edit,
-.tpl-card.newchat-tpl:focus-within .newchat-tpl-edit {
-	opacity: 0.72;
-}
-
-.newchat-tpl-edit:hover {
-	opacity: 1 !important;
-	background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-
-.tpl-card.newchat-tpl:hover {
+.newchat-tpl-card:hover {
 	background: var(--bg);
-	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+	border-color: color-mix(in srgb, var(--accent) 44%, var(--border-strong));
 	box-shadow:
-		0 6px 16px -4px rgb(15 23 42 / 7%),
-		0 2px 4px rgb(15 23 42 / 4%);
-	transform: translateY(-1px);
+		0 6px 18px -6px rgb(15 23 42 / 11%),
+		0 2px 5px -1px rgb(15 23 42 / 5%);
+	transform: translateY(-1.5px);
 }
 
-.newchat-tpl.tpl-card-new {
-	background: none;
-	color: var(--text-dim);
-	border-style: dashed;
+.newchat-tpl-card:focus-visible {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.newchat-tpl-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+.newchat-tpl-card-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--text) 5%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+	flex: none;
+	font-size: 14px;
+	line-height: 1;
+}
+
+.newchat-tpl-card-title {
+	font-size: 13.5px;
+	font-weight: 600;
+	line-height: 1.3;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-tpl-card-desc {
+	width: 100%;
+	font-size: 11.5px;
+	line-height: 1.4;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 /* ---- 当前项目实用快捷入口（Git 动作 / 最近会话 / 高频技能）---- */
@@ -428,6 +367,39 @@
 	background: var(--accent);
 }
 
+.newchat-chip-alert {
+	border-color: color-mix(in srgb, var(--red) 42%, var(--border));
+	background: color-mix(in srgb, var(--red) 7%, var(--bg));
+	color: var(--red);
+}
+
+.newchat-chip-alert:hover {
+	border-color: var(--red);
+	background: color-mix(in srgb, var(--red) 12%, var(--bg));
+	color: var(--red);
+}
+
+.newchat-chip-dot-alert {
+	background: var(--red);
+}
+
+.newchat-chip-running {
+	border-color: color-mix(in srgb, var(--green, #16a34a) 40%, var(--border));
+	background: color-mix(in srgb, var(--green, #16a34a) 7%, var(--bg));
+	color: var(--green, #15803d);
+}
+
+.newchat-chip-running:hover {
+	border-color: var(--green, #16a34a);
+	background: color-mix(in srgb, var(--green, #16a34a) 12%, var(--bg));
+	color: var(--green, #15803d);
+}
+
+.newchat-chip-dot-running {
+	background: var(--green, #16a34a);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--green, #16a34a) 22%, transparent);
+}
+
 .newchat-chip-tag {
 	flex: none;
 	font-size: 10.5px;
@@ -444,26 +416,271 @@
 	font-weight: 500;
 }
 
+/* 手机上胶囊保持单行折行（不再两列排卡片），字号再收半档 */
+/* ---- AI 推荐开场那几颗（2026-12-07）----
+ * 跟写死的兜底胶囊要一眼分开：主色淡底 + 淡主色描边 + ✨。用户看到会明白
+ * 「这排是给我现算的」，点「↻ 换一批」还能再换一组。
+ * 加载态则刻意收淡并轻轻呼吸 —— 它是个占位，不该抢输入框的注意力。 */
+.newchat-chip-ai {
+	color: var(--text);
+	background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+
+.newchat-chip-ai:hover {
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+
+.newchat-chip-spark {
+	flex: none;
+	font-size: 11px;
+	line-height: 1;
+}
+
+.newchat-chip-wait {
+	color: var(--text-faint);
+	cursor: default;
+	animation: newchat-chip-breathe 1.5s ease-in-out infinite;
+}
+
+/* 换一批：小小一颗 ↻，边长按胶囊的内边距收窄，不占整颗胶囊的宽度 */
+.newchat-chip-refresh {
+	padding: 6px 9px;
+	color: var(--text-faint);
+}
+
+.newchat-chip-refresh:hover {
+	color: var(--accent);
+}
+
+@keyframes newchat-chip-breathe {
+	50% {
+		opacity: 0.55;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.newchat-chip-wait {
+		animation: none;
+	}
+}
+
 .is-mobile-shell .newchat-tpls {
-	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
 }
 
-.is-mobile-shell .newchat-tpls[data-count="single"] {
-	grid-template-columns: minmax(0, 1fr);
+.is-mobile-shell .newchat-tpl-card {
+	min-height: 62px;
+	padding: 10px 11px;
 }
 
-.is-mobile-shell .tpl-card.newchat-tpl {
-	max-width: none;
-	min-width: 0;
-}
-
-.is-mobile-shell .newchat-tpl-edit {
-	opacity: 0.65;
+.is-mobile-shell .newchat-tpl-card-title {
+	font-size: 12.5px;
 }
 
 .is-mobile-shell .newchat-chip {
 	max-width: 180px;
 	font-size: 12px;
 	padding: 5px 10px;
+}
+
+/* ---- ③ 全空白页拖放覆盖层 + 文件智能动作条 ---- */
+.workspace-drop-active {
+	position: relative;
+}
+
+.newchat-drop-overlay {
+	position: absolute;
+	inset: 12px;
+	z-index: 30;
+	display: grid;
+	place-items: center;
+	border: 2px dashed var(--accent);
+	border-radius: 16px;
+	background: color-mix(in srgb, var(--bg) 86%, var(--accent) 6%);
+	backdrop-filter: blur(4px);
+	pointer-events: none;
+}
+
+.newchat-drop-box {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 20px 28px;
+	border-radius: 12px;
+	background: var(--bg);
+	border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+	box-shadow: 0 12px 32px -8px rgb(15 23 42 / 14%);
+}
+
+.newchat-drop-box-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--accent);
+}
+
+.newchat-drop-box-sub {
+	font-size: 12.5px;
+	color: var(--text-dim);
+}
+
+/* ---- ④ 先画方案 + ② 多引擎 PK 轻模式条 ---- */
+.newchat-modes-wrap {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+}
+
+.newchat-modes-row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+
+.newchat-mode-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 11px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.4;
+	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.newchat-mode-pill:hover {
+	color: var(--text);
+	border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+	background: color-mix(in srgb, var(--bg-elev) 75%, var(--bg));
+}
+
+.newchat-mode-pill-active {
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+	font-weight: 500;
+}
+
+.newchat-pk-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 7px 12px;
+	border-radius: 12px;
+	border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+	background: color-mix(in srgb, var(--bg-elev) 70%, var(--bg));
+}
+
+.newchat-pk-hint {
+	font-size: 11.5px;
+	color: var(--text-faint);
+	margin-right: 2px;
+}
+
+.newchat-pk-engine {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.35;
+	cursor: pointer;
+	transition:
+		border-color 0.12s ease,
+		background 0.12s ease,
+		color 0.12s ease;
+}
+
+.newchat-pk-engine:hover {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	color: var(--text);
+}
+
+.newchat-pk-engine-on {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 13%, var(--bg));
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.newchat-pk-logo {
+	width: 14px;
+	height: 14px;
+	border-radius: 3px;
+	object-fit: contain;
+}
+
+.newchat-drop-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-radius: 12px;
+	border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
+	background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
+}
+
+.newchat-drop-file-tag {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 150px;
+	font-size: 12px;
+	color: var(--text-dim);
+	font-weight: 500;
+}
+
+.newchat-drop-file-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-chip-file {
+	padding: 4px 10px;
+	font-size: 12px;
+	border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+	background: var(--bg);
+	color: var(--text);
+}
+
+.newchat-drop-dismiss {
+	width: 20px;
+	height: 20px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-faint);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.newchat-drop-dismiss:hover {
+	color: var(--text);
+	background: color-mix(in srgb, var(--text-faint) 15%, transparent);
 }

@@ -19,6 +19,7 @@ export type {
 	CanvasArtifactKind,
 	CanvasDeleteNodesRequest,
 	CanvasDoc,
+	CanvasLayoutStyle,
 	CanvasMoveNodesRequest,
 	CanvasSetStatusRequest,
 	CanvasStartNodeRequest,

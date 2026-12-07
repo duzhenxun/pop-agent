@@ -580,6 +580,9 @@
 	height: 17px;
 }
 
+/* 麦克风现在**永远**在输入行行首（`Composer.tsx` 里已无“桌面版放到底部操作行”那条分支），
+   所以以前给 `.composer-actions` 里那颗收右边距的规则已经没用了。 */
+
 .voice-mic.is-inline .voice-mic-stop {
 	width: 15px;
 	height: 15px;

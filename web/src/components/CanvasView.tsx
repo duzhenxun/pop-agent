@@ -19,7 +19,7 @@
  *
  * 手势：空白左键拖 = 平移；**Shift / Alt + 拖 = 框选**；⌘/Ctrl + 滚轮 = 缩放；拖节点 = 移动。
  */
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasDoc, CanvasEdgeSide, CanvasNode, CanvasNodeStatus } from "../types.ts";
 import {
 	anchorPoint,
@@ -30,6 +30,9 @@ import {
 	snapPointToRectEdge,
 	type EdgeRect,
 } from "../canvas-edge-geometry.ts";
+import type { CanvasNodeShapeKind } from "../canvas-node-shapes.ts";
+import { CanvasNodeShell } from "./CanvasNodeShell.tsx";
+import { CanvasStylePicker, type StylePickerGroupDef, type StylePickerSpec } from "./CanvasStylePicker.tsx";
 import {
 	computeInlineSubLayout,
 	estimateSubNodeHeight,
@@ -38,11 +41,17 @@ import {
 	type InlineSubItem,
 } from "../canvas-inline-subs.ts";
 import {
+	archLayout,
 	checklistLayout,
 	flowchartLayout,
+	ganttLayout,
+	groupedByKindLayout,
 	isLegacyCeilingCardLayout,
 	kanbanLayout,
 	mainNodeWidthOf,
+	matrixLayout,
+	radialLayout,
+	recommendLayoutStyle,
 	tidyCardLayout,
 	timelineLayout,
 	type DiagramBand,
@@ -157,7 +166,7 @@ function trimTail(text: string, tails: string): string {
 function detailLinesOf(detail: string | undefined): string[] {
 	if (!detail) return [];
 	const lines: string[] = [];
-	for (const raw of detail.split(/\r?\n/)) {
+	for (const raw of detail.replace(/\\n/g, "\n").split(/\r?\n/)) {
 		const block = raw.trim();
 		if (block === "") continue;
 		for (const sentence of splitOutsideBrackets(block, SENTENCE_SEPS)) {
@@ -297,58 +306,137 @@ function estimateNodeHeight(node: CanvasNode): number {
 
 const STYLE_KEY = "pop-agent.canvas.style.v1";
 
-/** 7 种场景视图及各自最适合的研发/测试/业务场景说明 */
-const LAYOUT_SPECS: readonly { value: LayoutStyle; zh: string; en: string; hintZh: string; hintEn: string }[] = [
+const LAYOUT_GROUPS: readonly StylePickerGroupDef[] = [
+	{ id: "flow", zh: "流程与架构", en: "Flow & Architecture" },
+	{ id: "schedule", zh: "排期与进度", en: "Schedule & Progress" },
+	{ id: "board", zh: "分类与盘点", en: "Boards & Review" },
+];
+
+/** 12 种常用场景视图及各自最适合的研发/产品/项目场景说明 */
+const LAYOUT_SPECS: readonly StylePickerSpec[] = [
 	{
 		value: "card",
+		group: "flow",
 		zh: "卡片",
 		en: "Cards",
+		shortZh: "自由拖排与曲线",
+		shortEn: "Freeform DAG",
 		hintZh: "自由画布：适合综合规划、架构草图与手工编排",
 		hintEn: "Freeform cards for general planning & architecture",
 	},
 	{
 		value: "flowchart",
+		group: "flow",
 		zh: "流程图",
 		en: "Flowchart",
+		shortZh: "自上而下分支链路",
+		shortEn: "Top-down flow",
 		hintZh: "纵向流程：适合看代码调用链、分支判断与测试链路",
 		hintEn: "Top-down flowchart for call graphs, branches & test flows",
 	},
 	{
-		value: "kanban",
-		zh: "看板",
-		en: "Kanban",
-		hintZh: "状态看板：按待办/进行/卡住/完成四栏推进开发与提测",
-		hintEn: "4-column status board for daily dev & QA tracking",
+		value: "arch",
+		group: "flow",
+		zh: "架构层",
+		en: "Layers",
+		shortZh: "L1/L2 水平分层框",
+		shortEn: "Layered system",
+		hintZh: "分层架构：自上而下水平分层框，适合系统架构与模块分层评审",
+		hintEn: "Horizontal layered architecture bands for system design",
+	},
+	{
+		value: "radial",
+		group: "flow",
+		zh: "辐射图",
+		en: "Radial",
+		shortZh: "同心圆放射星图",
+		shortEn: "Hub & rings",
+		hintZh: "星系辐射：核心居中向外同心圆放射展开，打破横平竖直",
+		hintEn: "Concentric radial map expanding outward from core nodes",
 	},
 	{
 		value: "mindmap",
+		group: "flow",
 		zh: "导图",
 		en: "Mind map",
+		shortZh: "横向发散主题树",
+		shortEn: "Topic tree",
 		hintZh: "思维导图：适合需求拆解、业务脑暴与模块梳理",
 		hintEn: "Topic tree for brainstorming & feature breakdown",
 	},
 	{
+		value: "swimlane",
+		group: "flow",
+		zh: "泳道",
+		en: "Swimlanes",
+		shortZh: "多轨并行分工",
+		shortEn: "Parallel tracks",
+		hintZh: "并行泳道：适合多端联调与前后端/测试分工协作",
+		hintEn: "Parallel lanes for multi-track collaboration",
+	},
+	{
+		value: "gantt",
+		group: "schedule",
+		zh: "甘特图",
+		en: "Gantt",
+		shortZh: "阶梯排期关键路径",
+		shortEn: "Stepped phases",
+		hintZh: "阶梯甘特：每步一行按依赖向右阶梯推进，清晰看关键路径与并行窗口",
+		hintEn: "Stepped Gantt phases showing critical path & parallel spans",
+	},
+	{
 		value: "timeline",
+		group: "schedule",
 		zh: "时间线",
 		en: "Timeline",
+		shortZh: "按阶段竖列推进",
+		shortEn: "Stage columns",
 		hintZh: "阶段时间线：适合排期节奏、里程碑与灰度发布步骤",
 		hintEn: "Staged timeline for schedules & rollout phases",
 	},
 	{
+		value: "kanban",
+		group: "board",
+		zh: "看板",
+		en: "Kanban",
+		shortZh: "按状态四栏推进",
+		shortEn: "Status columns",
+		hintZh: "状态看板：按待办/进行/卡住/完成四栏推进开发与提测",
+		hintEn: "4-column status board for daily dev & QA tracking",
+	},
+	{
+		value: "matrix",
+		group: "board",
+		zh: "四象限",
+		en: "Matrix",
+		shortZh: "2×2 决策风险评估",
+		shortEn: "2x2 priority",
+		hintZh: "决策风险矩阵：2×2 分区归类核心决策、推进任务、风险防线与参考沉淀",
+		hintEn: "2x2 priority & risk matrix for review and triage",
+	},
+	{
+		value: "grouped",
+		group: "board",
+		zh: "按类型",
+		en: "By kind",
+		shortZh: "按语义分栏盘点",
+		shortEn: "Kind columns",
+		hintZh: "语义分类板：按决策/里程碑/风险/任务/参考分栏盘点，与看板互补",
+		hintEn: "Grouped columns by node kind (decision, milestone, risk, task, doc)",
+	},
+	{
 		value: "checklist",
+		group: "board",
 		zh: "清单",
 		en: "Checklist",
+		shortZh: "逐项打勾核对纸",
+		shortEn: "Checkable list",
 		hintZh: "待办核对单：适合自测用例、CR 检查与上线前逐项打勾",
 		hintEn: "Interactive checklist for QA, CR & launch checks",
 	},
-	{
-		value: "swimlane",
-		zh: "泳道",
-		en: "Swimlanes",
-		hintZh: "并行泳道：适合多端联调与前后端/测试分工协作",
-		hintEn: "Parallel lanes for multi-track collaboration",
-	},
 ];
+
+const VALID_STYLES: ReadonlySet<string> = new Set(LAYOUT_SPECS.map((each) => each.value));
 
 /** 节点类型 → 图标 + 中文名。全是 task 的图读起来很闷，所以类型要能看出来 */
 /**
@@ -356,7 +444,7 @@ const LAYOUT_SPECS: readonly { value: LayoutStyle; zh: string; en: string; hintZ
  * 用户让改回来；后来又把 task 的圆点整个去掉（`icon` 为空 = 卡片头部不渲染图标，
  * 把宽度还给标题）——普通待办卡是绝大多数，不该每个都顶着一颗点。
  */
-const KIND_META: Record<string, { icon: string; zh: string; en: string }> = {
+const KIND_META: Record<CanvasNodeShapeKind, { icon: string; zh: string; en: string }> = {
 	task: { icon: "", zh: "待办项", en: "Task" },
 	milestone: { icon: "▲", zh: "里程碑", en: "Milestone" },
 	risk: { icon: "!", zh: "风险", en: "Risk" },
@@ -364,8 +452,9 @@ const KIND_META: Record<string, { icon: string; zh: string; en: string }> = {
 	decision: { icon: "◆", zh: "决策", en: "Decision" },
 };
 
-function kindOf(node: CanvasNode): string {
-	return node.kind && KIND_META[node.kind] ? node.kind : "task";
+function kindOf(node: CanvasNode): CanvasNodeShapeKind {
+	const k = node.kind as CanvasNodeShapeKind | undefined;
+	return k && KIND_META[k] ? k : "task";
 }
 
 /**
@@ -658,31 +747,25 @@ function saveMoves(moves: Record<string, Record<string, Record<string, Pos>>>): 
 	}
 }
 
-function loadStyle(conversationId: string | null): LayoutStyle {
+function loadManualStyle(conversationId: string | null): LayoutStyle | null {
 	try {
 		const raw = localStorage.getItem(STYLE_KEY);
-		if (raw === null || conversationId === null) return "card";
+		if (raw === null || conversationId === null) return null;
 		const value = JSON.parse(raw) as Record<string, unknown> | null;
 		const stored = value?.[conversationId];
-		return stored === "flowchart" ||
-			stored === "kanban" ||
-			stored === "timeline" ||
-			stored === "checklist" ||
-			stored === "mindmap" ||
-			stored === "swimlane"
-			? stored
-			: "card";
+		return typeof stored === "string" && VALID_STYLES.has(stored) ? (stored as LayoutStyle) : null;
 	} catch {
-		return "card";
+		return null;
 	}
 }
 
-function saveStyle(conversationId: string | null, style: LayoutStyle): void {
+function saveManualStyle(conversationId: string | null, style: LayoutStyle | null): void {
 	if (conversationId === null) return;
 	try {
 		const raw = localStorage.getItem(STYLE_KEY);
 		const value = (raw === null ? {} : (JSON.parse(raw) as Record<string, unknown>)) as Record<string, unknown>;
-		value[conversationId] = style;
+		if (style === null) delete value[conversationId];
+		else value[conversationId] = style;
 		localStorage.setItem(STYLE_KEY, JSON.stringify(value));
 	} catch {
 		// 存不进去只影响"下次还是这个风格"
@@ -1128,24 +1211,54 @@ export function CanvasView({
 	const farRef = useRef(false);
 
 	/**
-	 * 布局风格：卡片（自由摆放，服务端坐标） / 时间线（按依赖分栏） / 清单（单列竖排）。
-	 * 后两种是**客户端按依赖重排**的只读视图 —— 那种排法里"拖"没有意义，所以禁拖。
+	 * 布局风格三级优先级：
+	 *   1. 用户手动选择锁定（`manualStyle !== null`，按会话存 localStorage）；
+	 *   2. Agent 在 `plan` 中显式建议的视图（`doc.layout`，仅主图）；
+	 *   3. 前端按画布目标/拓扑/语义分布自动推断（`recommendLayoutStyle`）。
 	 */
-	const [style, setStyle] = useState<LayoutStyle>(() => loadStyle(conversationId));
+	const [manualStyle, setManualStyle] = useState<LayoutStyle | null>(() => loadManualStyle(conversationId));
+	const docSuggestedStyle: LayoutStyle | null =
+		parentId === null && doc?.layout && VALID_STYLES.has(doc.layout) ? doc.layout : null;
+	const autoRec = useMemo(
+		() =>
+			recommendLayoutStyle({
+				goal: parentId === null ? doc?.goal : undefined,
+				nodes: level.nodes,
+				edges: level.edges,
+			}),
+		[doc?.goal, level.edges, level.nodes, parentId],
+	);
+	const effectiveAutoStyle: LayoutStyle = docSuggestedStyle ?? autoRec.style;
+	const style: LayoutStyle = manualStyle ?? effectiveAutoStyle;
 	const mainNodeWidth = mainNodeWidthOf(style);
+	const nodeKindById = useMemo(() => {
+		const map = new Map<string, CanvasNodeShapeKind>();
+		for (const node of level.nodes) map.set(node.id, kindOf(node));
+		return map;
+	}, [level.nodes]);
+	const isBoardLayout = style === "kanban" || style === "checklist" || style === "matrix" || style === "grouped";
+	const useShapeShell = !far && style !== "kanban" && style !== "checklist";
 	const styleRef = useRef(style);
 	const pendingStyleFitRef = useRef(false);
 	useLayoutEffect(() => {
+		if (styleRef.current !== style) {
+			pendingStyleFitRef.current = true;
+		}
 		styleRef.current = style;
 	}, [style]);
-	// 换会话要跟着换回那条会话自己的风格
+	// 换会话要跟着换回那条会话自己的手动锁定（未锁定则自动按内容定位）
 	useEffect(() => {
-		setStyle(loadStyle(conversationId));
+		setManualStyle(loadManualStyle(conversationId));
 	}, [conversationId, parentId]);
 	const changeStyle = useCallback(
-		(next: LayoutStyle) => {
-			setStyle(next);
-			saveStyle(conversationId, next);
+		(next: LayoutStyle | "auto") => {
+			if (next === "auto") {
+				setManualStyle(null);
+				saveManualStyle(conversationId, null);
+			} else {
+				setManualStyle(next);
+				saveManualStyle(conversationId, next);
+			}
 			pendingStyleFitRef.current = true;
 		},
 		[conversationId],
@@ -1176,12 +1289,38 @@ export function CanvasView({
 		if (style === "flowchart") {
 			return flowchartLayout(level.nodes, level.edges, (id) => heights[id] ?? 100);
 		}
+		if (style === "arch") {
+			return archLayout(level.nodes, level.edges, (id) => heights[id] ?? 104, t("层级", "Layer"));
+		}
+		if (style === "radial") {
+			return radialLayout(level.nodes, level.edges, (id) => heights[id] ?? 96, t("环层", "Ring"));
+		}
+		if (style === "gantt") {
+			return ganttLayout(level.nodes, level.edges, (id) => heights[id] ?? 98, t("阶段", "Phase"));
+		}
 		if (style === "kanban") {
 			return kanbanLayout(level.nodes, level.edges, (id) => heights[id] ?? 106, {
 				todo: t("待办", "To do"),
 				doing: t("进行中", "In progress"),
 				blocked: t("卡住", "Blocked"),
 				done: t("已完成", "Done"),
+			});
+		}
+		if (style === "matrix") {
+			return matrixLayout(level.nodes, level.edges, (id) => heights[id] ?? 102, {
+				q1: t("核心决策与里程碑", "Decisions & Milestones"),
+				q2: t("重点推进执行", "Active & Priority"),
+				q3: t("风险与阻塞防线", "Risks & Blockers"),
+				q4: t("参考与沉淀归档", "Docs & Completed"),
+			});
+		}
+		if (style === "grouped") {
+			return groupedByKindLayout(level.nodes, level.edges, (id) => heights[id] ?? 104, {
+				decision: t("拍板决策", "Decisions"),
+				milestone: t("关键里程碑", "Milestones"),
+				risk: t("风险防线", "Risks"),
+				task: t("执行任务", "Tasks"),
+				doc: t("参考资料", "Docs"),
 			});
 		}
 		if (style === "mindmap") {
@@ -1256,10 +1395,9 @@ export function CanvasView({
 	 */
 	const [moves, setMoves] = useState<Record<string, Record<string, Record<string, Pos>>>>(loadMoves);
 	// 看板与核对清单都是结构化列表容器，不用本地自由拖拽偏移锁死（否则容易把某一行拖出外框或留出空洞）
-	const styleMoves =
-		style === "card" || style === "kanban" || style === "checklist" ? undefined : moves[conversationId ?? ""]?.[style];
-	/** 清单与看板视图下，子步骤直接在父卡片内部以缩进子列表展开，不弹外部悬浮框 */
-	const embedSubsInCard = style === "checklist" || style === "kanban";
+	const styleMoves = style === "card" || isBoardLayout ? undefined : moves[conversationId ?? ""]?.[style];
+	/** 分区板与清单视图下，子步骤直接在父卡片内部以缩进子列表展开，不弹外部悬浮框 */
+	const embedSubsInCard = isBoardLayout;
 
 	/** 就地子步骤底框与子卡片的手拖偏移（本机按会话记忆 + 拖拽中实时增量） */
 	const [subOffsets, setSubOffsets] = useState<StoredSubOffsets>(loadSubOffsets);
@@ -1461,12 +1599,18 @@ export function CanvasView({
 	const finalLaneBands = useMemo(() => {
 		if (laneBands.length === 0) return laneBands;
 		return laneBands.map((band) => {
+			if (band.variant === "radial") return band;
 			let maxBottom = band.y + band.h;
 			for (const node of level.nodes) {
 				const p = posOf(node);
 				if (p.x + mainNodeWidth <= band.x + 4 || p.x >= band.x + band.w - 4) continue;
 				if (p.y < band.y - 4) continue;
-				if (band.variant === "swimlane" && p.y > band.y + band.h + 40) continue;
+				if (
+					(band.variant === "swimlane" || band.variant === "arch" || band.variant === "matrix") &&
+					p.y > band.y + band.h + 40
+				) {
+					continue;
+				}
 				const h = far ? FAR_NODE_HEIGHT : (heights[node.id] ?? estimateNodeHeight(node));
 				maxBottom = Math.max(maxBottom, p.y + h + 16);
 			}
@@ -1572,7 +1716,18 @@ export function CanvasView({
 				Object.entries(next).every(([id, h]) => current[id] === h);
 			return same ? current : next;
 		});
-	}, [revision, pending, runningNodeId, run?.status, run?.activeTool?.name, style, parentId, expandedSubs]);
+	}, [
+		revision,
+		pending,
+		runningNodeId,
+		run?.status,
+		run?.activeTool?.name,
+		style,
+		parentId,
+		expandedSubs,
+		editing?.id,
+		editing?.parentId,
+	]);
 
 	/* ── 视口绘制 ─────────────────────────────────────── */
 	const paint = useCallback(() => {
@@ -2030,7 +2185,11 @@ export function CanvasView({
 					if (portSide) return { id, toSide: portSide, toOffset: 0.5 };
 					const rect = rectOfNode(id);
 					if (rect) {
-						const snapped = snapPointToRectEdge(worldPt, rect, { lockMidpoint, midSnapWorld });
+						const snapped = snapPointToRectEdge(worldPt, rect, {
+							lockMidpoint,
+							midSnapWorld,
+							shapeKind: useShapeShell ? nodeKindById.get(id) : undefined,
+						});
 						return { id, toSide: snapped.side, toOffset: snapped.offset };
 					}
 					return { id };
@@ -2049,12 +2208,16 @@ export function CanvasView({
 				}
 			}
 			if (nearest !== null) {
-				const snapped = snapPointToRectEdge(worldPt, nearest.rect, { lockMidpoint, midSnapWorld });
+				const snapped = snapPointToRectEdge(worldPt, nearest.rect, {
+					lockMidpoint,
+					midSnapWorld,
+					shapeKind: useShapeShell ? nodeKindById.get(nearest.id) : undefined,
+				});
 				return { id: nearest.id, toSide: snapped.side, toOffset: snapped.offset };
 			}
 			return null;
 		},
-		[level.nodes, rectOfNode, toWorld],
+		[level.nodes, nodeKindById, rectOfNode, toWorld, useShapeShell],
 	);
 
 	/** 真的把这条线发出去（拖和点两种入口共用；若两卡已有线，按用户新画的起终点直接更新） */
@@ -2226,6 +2389,7 @@ export function CanvasView({
 		const snapped = snapPointToRectEdge(point, rect, {
 			lockMidpoint: event.shiftKey,
 			midSnapWorld: 5 / viewRef.current.k,
+			shapeKind: useShapeShell ? nodeKindById.get(targetNodeId) : undefined,
 		});
 		const next = {
 			origFrom: drag.origFrom,
@@ -3579,10 +3743,10 @@ export function CanvasView({
 		return { left, top, width };
 	}, [hover]);
 
-	/** 连线：看板/清单视图隐藏跨栏杂线；纵向流程图走上下端口；其余横向视图走左右端口 */
+	/** 连线：分区板/清单视图隐藏跨栏杂线；纵向流程图/架构层走上下端口；其余横向视图走左右端口 */
 	const edges = useMemo(() => {
 		if (doc === null || level.edges.length === 0) return [];
-		if (style === "kanban" || style === "checklist") return [];
+		if (isBoardLayout) return [];
 		const posById = new Map(level.nodes.map((node) => [node.id, posOf(node)]));
 		const heightById = new Map(level.nodes.map((node) => [node.id, far ? FAR_NODE_HEIGHT : (heights[node.id] ?? 84)]));
 		const statusById = new Map(level.nodes.map((node) => [node.id, node.status]));
@@ -3658,8 +3822,10 @@ export function CanvasView({
 					toSide: manualToSide,
 					fromOffset: manualFromOffset,
 					toOffset: manualToOffset,
+					fromShapeKind: useShapeShell ? nodeKindById.get(liveFromId) : undefined,
+					toShapeKind: useShapeShell ? nodeKindById.get(liveToId) : undefined,
 					curve,
-					preferVertical: style === "flowchart",
+					preferVertical: style === "flowchart" || style === "arch",
 					arrowGap: ARROW_GAP,
 					boxes,
 					nodeWidth: mainNodeWidth,
@@ -3711,7 +3877,20 @@ export function CanvasView({
 					hasManual: boolean;
 				} => edge !== null,
 			);
-	}, [curveDraft, doc, endpointDraft, far, heights, inlineSubGroups, level, mainNodeWidth, posOf, style]);
+	}, [
+		curveDraft,
+		doc,
+		endpointDraft,
+		far,
+		heights,
+		inlineSubGroups,
+		level,
+		mainNodeWidth,
+		nodeKindById,
+		posOf,
+		style,
+		useShapeShell,
+	]);
 
 	/** 当前聚焦节点（鼠标悬停优先，其次单选中的节点）：用于连线关联高亮与无关线淡化 */
 	const focusNodeId = hoveredNodeId ?? (selected.length === 1 ? (selected[0] ?? null) : null);
@@ -3814,13 +3993,13 @@ export function CanvasView({
 							key={band.key}
 							style={{ left: band.x, top: band.y, width: band.w, height: band.h }}
 						>
-							{band.variant === "kanban" ? (
+							{band.variant === "kanban" || band.variant === "matrix" || band.variant === "grouped" ? (
 								<div className="canvas-kanban-head">
 									<span className={`canvas-kanban-dot is-${band.tone ?? "todo"}`} />
 									<span className="canvas-kanban-title">{band.label}</span>
 									<span className="canvas-kanban-count">{band.count ?? 0}</span>
 								</div>
-							) : band.variant === "timeline" ? (
+							) : band.variant === "timeline" || band.variant === "gantt" ? (
 								<div className="canvas-timeline-head">
 									<span className="canvas-timeline-step">{String(band.stepNum ?? 1).padStart(2, "0")}</span>
 									<span className="canvas-timeline-title">{band.label}</span>
@@ -3830,6 +4009,18 @@ export function CanvasView({
 										</span>
 									) : null}
 								</div>
+							) : band.variant === "arch" ? (
+								<div className="canvas-arch-head">
+									<span className="canvas-arch-badge">L{band.stepNum ?? 1}</span>
+									<span className="canvas-arch-title">{band.label}</span>
+									{band.total !== undefined ? (
+										<span className="canvas-arch-count">
+											{band.count ?? 0}/{band.total}
+										</span>
+									) : null}
+								</div>
+							) : band.variant === "radial" ? (
+								<span className="canvas-radial-label">{band.label}</span>
 							) : band.variant === "checklist" ? (
 								<div className="canvas-checklist-head">
 									<span className="canvas-checklist-title">{band.label}</span>
@@ -3958,13 +4149,29 @@ export function CanvasView({
 										(focusNodeId !== null && (edge.from === focusNodeId || edge.to === focusNodeId));
 									const isDim = hasFocus && !isRelated;
 									const markerTone = isChosen || (edge.tone === "idle" && isRelated) ? "active" : edge.tone;
+									const showFlowPulse = !far && !isDim && (edge.tone === "active" || isRelated || isChosen);
 									return (
-										<path
-											key={edge.key}
-											className={`is-${edge.tone}${isChosen ? " is-chosen" : ""}${isRelated ? " is-related" : ""}${isDim ? " is-dim" : ""}`}
-											d={edge.d}
-											markerEnd={`url(#canvas-arrow-${markerTone})`}
-										/>
+										<g key={edge.key} className="canvas-edge-group">
+											<path
+												className={`is-${edge.tone}${isChosen ? " is-chosen" : ""}${isRelated ? " is-related" : ""}${isDim ? " is-dim" : ""}`}
+												d={edge.d}
+												markerEnd={`url(#canvas-arrow-${markerTone})`}
+											/>
+											{showFlowPulse ? (
+												<>
+													<path
+														className={`canvas-edge-pulse-glow is-${edge.tone}${isChosen ? " is-chosen" : ""}`}
+														d={edge.d}
+														pathLength={100}
+													/>
+													<path
+														className={`canvas-edge-pulse-core is-${edge.tone}${isChosen ? " is-chosen" : ""}`}
+														d={edge.d}
+														pathLength={100}
+													/>
+												</>
+											) : null}
+										</g>
 									);
 								})}
 								{/*
@@ -4009,12 +4216,14 @@ export function CanvasView({
 																linking.targetSide,
 																linking.targetOffset ?? 0.5,
 																0,
+																useShapeShell && linking.target ? nodeKindById.get(linking.target) : undefined,
 															),
 														}
 													: null;
 											const d = computeTempLinkPath({
 												fromRect,
 												fromSide: linking.fromSide,
+												fromShapeKind: useShapeShell ? nodeKindById.get(linking.from) : undefined,
 												cursor: { x: linking.x, y: linking.y },
 												targetSnap,
 											});
@@ -4144,20 +4353,29 @@ export function CanvasView({
 					{nodes.map((node, index) => {
 						const pos = posOf(node);
 						const state = statusOf(node);
+						const nodeKind = kindOf(node);
 						const isSelected = chosen.has(node.id);
+						const isEditingThis = editing !== null && editing.id === node.id && editing.parentId === parentId;
+						const nodeHeight = far ? FAR_NODE_HEIGHT : (heights[node.id] ?? estimateNodeHeight(node));
 						/** 这一轮正在干的就是它：把「跑到哪了」直接写在节点上 */
 						const isLive = runningNodeId === node.id && run !== undefined && run.status !== "idle";
 						const liveText = isLive ? describeRun(run, t) : null;
 						return (
 							<div
-								className={`canvas-node is-${state.tone} kind-${kindOf(node)}${rootNodeIds.has(node.id) ? " is-mind-root" : ""}${isSelected ? " is-selected" : ""}${isLive ? " is-live" : ""}${justDone.has(node.id) ? " is-just-done" : ""}${linking?.from === node.id ? " is-link-source" : ""}${linking?.target === node.id ? " is-link-target" : ""}`}
+								className={`canvas-node${useShapeShell ? " has-shell" : ""} is-${state.tone} kind-${nodeKind}${rootNodeIds.has(node.id) ? " is-mind-root" : ""}${isSelected ? " is-selected" : ""}${isEditingThis ? " is-editing" : ""}${isLive ? " is-live" : ""}${justDone.has(node.id) ? " is-just-done" : ""}${linking?.from === node.id ? " is-link-source" : ""}${linking?.target === node.id ? " is-link-target" : ""}`}
 								key={node.id}
 								data-node-id={node.id}
 								ref={(element) => {
 									if (element) nodeElsRef.current.set(node.id, element);
 									else nodeElsRef.current.delete(node.id);
 								}}
-								style={{ left: pos.x, top: pos.y }}
+								style={
+									{
+										left: pos.x,
+										top: pos.y,
+										"--node-enter-delay": `${Math.min(index, 10) * 34}ms`,
+									} as CSSProperties
+								}
 								onPointerDown={(event) => onNodePointerDown(event, node.id)}
 								onContextMenu={(event) => {
 									event.preventDefault();
@@ -4205,13 +4423,26 @@ export function CanvasView({
 											)
 								}
 							>
+								{/* 异形矢量外壳层（定位在底层，pointer-events: none，不遮挡内容也不裁掉外置连线圆点） */}
+								{useShapeShell ? (
+									<CanvasNodeShell
+										kind={nodeKind}
+										width={mainNodeWidth}
+										height={nodeHeight}
+										isDoing={state.tone === "doing"}
+										isLive={isLive}
+										isSelected={isSelected}
+										isJustDone={justDone.has(node.id)}
+										isLinkTarget={linking?.target === node.id}
+									/>
+								) : null}
 								{/* 缩略时的顺序号：标题也一起留在卡上（见 canvas.css 的 is-far 那一段），编号负责对顺序 */}
 								<span className="canvas-node-index">{index + 1}</span>
 								{/*
 								 * 四边锚点圆点（上 / 右 / 下 / 左）：平时隐藏，悬停卡片或连线时浮现；
 								 * 从哪条边拖出去，线就沿该边外法线干净出射。
 								 */}
-								{canDrag && style !== "kanban" && style !== "checklist" ? (
+								{canDrag && !isBoardLayout ? (
 									<>
 										{(
 											[
@@ -4473,13 +4704,15 @@ export function CanvasView({
 								run !== undefined &&
 								run.status !== "idle";
 							const liveText = isLive ? describeRun(run, t) : null;
+							const subKind = kindOf(subNode);
+							const subHeight = far ? FAR_NODE_HEIGHT : (heights[item.key] ?? item.height);
 							const isEditingThis = editing !== null && editing.id === subNode.id && editing.parentId === item.hostId;
 							const isDraggingItem = liveSubDrag?.kind === "item" && liveSubDrag.targetKey === item.key;
 							return (
 								<div
 									key={item.key}
 									data-sub-node-key={item.key}
-									className={`canvas-node is-sub-node is-${state.tone} kind-${kindOf(subNode)}${isLive ? " is-live" : ""}${isDraggingItem ? " is-dragging" : ""}${justDone.has(item.key) ? " is-just-done" : ""}`}
+									className={`canvas-node is-sub-node${useShapeShell ? " has-shell" : ""} is-${state.tone} kind-${subKind}${isEditingThis ? " is-editing" : ""}${isLive ? " is-live" : ""}${isDraggingItem ? " is-dragging" : ""}${justDone.has(item.key) ? " is-just-done" : ""}`}
 									ref={(element) => {
 										if (element) nodeElsRef.current.set(item.key, element);
 										else nodeElsRef.current.delete(item.key);
@@ -4524,6 +4757,18 @@ export function CanvasView({
 										"Double-click to have the agent start this sub-step (asks first)",
 									)}
 								>
+									{useShapeShell ? (
+										<CanvasNodeShell
+											kind={subKind}
+											width={SUB_NODE_WIDTH}
+											height={subHeight}
+											isDoing={state.tone === "doing"}
+											isLive={isLive}
+											isSelected={false}
+											isJustDone={justDone.has(item.key)}
+											isLinkTarget={false}
+										/>
+									) : null}
 									<span className="canvas-node-index">{item.index + 1}</span>
 									{isEditingThis ? (
 										<div className="canvas-node-edit">
@@ -4647,7 +4892,7 @@ export function CanvasView({
 						};
 						return (
 							<div key={`controls-${edge.key}`} className="canvas-edge-controls-layer">
-								{canDrag && style !== "kanban" && style !== "checklist" ? (
+								{canDrag && !isBoardLayout ? (
 									<>
 										<button
 											type="button"
@@ -4708,7 +4953,7 @@ export function CanvasView({
 										aria-label={t("调整线的弧度", "Bend the line")}
 									/>
 								) : null}
-								{!isDraggingEndpoint && !isDraggingCurve && style !== "kanban" && style !== "checklist" ? (
+								{!isDraggingEndpoint && !isDraggingCurve && !isBoardLayout ? (
 									<div
 										className="canvas-edge-toolbar"
 										style={{ left: edge.mid.x, top: edge.mid.y }}
@@ -5175,11 +5420,32 @@ export function CanvasView({
 								<div className="canvas-menu-sep" />
 								<div className="canvas-menu-label">{t("视图模式", "Diagram view")}</div>
 								<div className="canvas-menu-pills is-4">
+									<button
+										type="button"
+										className={`canvas-menu-pill${manualStyle === null ? " is-on" : ""}`}
+										title={
+											docSuggestedStyle !== null
+												? t(
+														`跟随本次规划建议视图（${LAYOUT_SPECS.find((s) => s.value === docSuggestedStyle)?.zh ?? docSuggestedStyle}）`,
+														`Use planner's suggested view (${LAYOUT_SPECS.find((s) => s.value === docSuggestedStyle)?.en ?? docSuggestedStyle})`,
+													)
+												: t(
+														`按内容自动定位：${autoRec.reasonZh}`,
+														`Auto-selected by content: ${autoRec.reasonEn}`,
+													)
+										}
+										onClick={() => {
+											closeMenu();
+											changeStyle("auto");
+										}}
+									>
+										{t("自动", "Auto")}
+									</button>
 									{LAYOUT_SPECS.map((spec) => (
 										<button
 											type="button"
 											key={spec.value}
-											className={`canvas-menu-pill${style === spec.value ? " is-on" : ""}`}
+											className={`canvas-menu-pill${manualStyle === spec.value ? " is-on" : ""}`}
 											title={t(spec.hintZh, spec.hintEn)}
 											onClick={() => {
 												closeMenu();
@@ -5339,7 +5605,7 @@ export function CanvasView({
 														["risk", t("风险", "Risk")],
 														["doc", t("参考", "Doc")],
 														["decision", t("决策", "Decision")],
-													] as [string, string][]
+													] as [CanvasNodeShapeKind, string][]
 												).map(([value, label]) => (
 													<button
 														type="button"
@@ -5578,22 +5844,24 @@ export function CanvasView({
 					</svg>
 				</button>
 				<span className="canvas-bar-sep" aria-hidden="true" />
-				<select
-					className="canvas-style"
-					value={style}
-					aria-label={t("画布视图", "Canvas view")}
-					title={t(
-						LAYOUT_SPECS.find((s) => s.value === style)?.hintZh ?? "画布视图",
-						LAYOUT_SPECS.find((s) => s.value === style)?.hintEn ?? "Canvas view",
-					)}
-					onChange={(event) => changeStyle(event.target.value as LayoutStyle)}
-				>
-					{LAYOUT_SPECS.map((spec) => (
-						<option key={spec.value} value={spec.value}>
-							{t(spec.zh, spec.en)}
-						</option>
-					))}
-				</select>
+				<CanvasStylePicker
+					style={style}
+					manualStyle={manualStyle}
+					effectiveAutoStyle={effectiveAutoStyle}
+					isPlannerSuggested={docSuggestedStyle !== null}
+					autoReason={
+						docSuggestedStyle !== null
+							? t(
+									"采用本次画图规划建议的展示视图，切到其它视图即可手动锁定",
+									"Using the view suggested by the planner — pick any view below to lock",
+								)
+							: t(autoRec.reasonZh, autoRec.reasonEn)
+					}
+					specs={LAYOUT_SPECS}
+					groups={LAYOUT_GROUPS}
+					onSelect={changeStyle}
+					t={t}
+				/>
 				{/* 缩放胶囊：把 − / 比例读数 / + 收成一组，像 Figma / Miro 一样清爽易读 */}
 				<span className="canvas-zoom">
 					<button

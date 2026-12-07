@@ -362,6 +362,20 @@ export type CanvasEdge = {
 	curve?: { dx: number; dy: number };
 };
 
+export type CanvasLayoutStyle =
+	| "card"
+	| "flowchart"
+	| "arch"
+	| "radial"
+	| "mindmap"
+	| "swimlane"
+	| "gantt"
+	| "timeline"
+	| "kanban"
+	| "matrix"
+	| "grouped"
+	| "checklist";
+
 /**
  * 一条会话对应的一份画布。
  *
@@ -373,6 +387,8 @@ export type CanvasDoc = {
 	goal: string;
 	nodes: CanvasNode[];
 	edges: CanvasEdge[];
+	/** Agent 画图时可选建议的默认展示视图（前端优先尊重用户手动选择，未手动锁定时采纳） */
+	layout?: CanvasLayoutStyle;
 	/** 单调递增：客户端据此判断“这份和上一份不一样” */
 	rev: number;
 	updatedAt: number;
@@ -999,6 +1015,8 @@ export type VerifyWithEnginesRequest = {
 		instruction?: string;
 		rawText?: string;
 		conversationId?: string;
+		workspace?: string;
+		mode?: "verify" | "pk";
 		attachments?: AttachmentRef[];
 	};
 };

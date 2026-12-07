@@ -55,18 +55,16 @@
    `.messages` 是 flex 列，它自然铺满消息栏宽度 —— 与上面那些消息左右对齐，看起来是同一列。 */
 .messages > .action-row {
 	flex: none;
-	/* 与上一条消息之间用 .messages 的 gap 隔开；--gap 归零时这两块会直接贴住，
-	   所以自己再补一点上边距，读起来才是「上一轮结束 → 下一步建议」。 */
-	margin: 4px 0 4px;
+	/* .messages 已有 max(12px, var(--gap)) 的轮次间距、.msg-assistant 另有 4px 下内边距，
+	   联想词紧随本轮回复收尾，用负上边距抵消多余空隙，底部也不再额外垫高。 */
+	margin: -8px 0 0;
 }
 
-/* 手机上建议按钮一行一个更好点（手指粗，挤两列容易点错） */
-.is-mobile-shell .messages > .action-row {
-	align-items: stretch;
-	flex-direction: column;
+/* 有联想词在末尾时去掉 .messages 额外的 4px 底部留白，避免与输入框顶部工具行拉开过大空隙 */
+.messages:has(> .action-row) {
+	padding-bottom: 0;
 }
 
-.is-mobile-shell .messages > .action-row .action-btn {
-	white-space: normal;
-	text-align: left;
-}
+/* 手机上这里**不再改成竖排一列**（早先是「一行一个，手指粗挤两列容易点错」）——
+   但竖排把 5 条建议变成 5 行，整块比正文还高，太长。改成和桌面一致的一条横滑行，
+   排列与滚动都在 chat.css 的 .action-row 里统一处理，这里不再覆盖。 */

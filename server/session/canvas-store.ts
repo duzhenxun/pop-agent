@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CanvasArtifact, CanvasDoc, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasNodeStatus } from "../protocol.js";
+import { normalizeCanvasLayout } from "./canvas.js";
 
 const STATUSES: readonly CanvasNodeStatus[] = ["todo", "doing", "done", "blocked"];
 const KINDS: readonly CanvasNodeKind[] = ["task", "milestone", "risk", "doc", "decision"];
@@ -103,10 +104,12 @@ function parseDoc(raw: string): CanvasDoc | null {
 		const nodes = value.nodes.filter(isNode).map((node) => cleanNode(node, 0));
 		// 一条节点都没有 = 等于没有画布（界面显示空状态，而不是一个空壳抬头）
 		if (nodes.length === 0) return null;
+		const layout = normalizeCanvasLayout(value.layout);
 		return {
 			goal: typeof value.goal === "string" ? value.goal : "",
 			nodes,
 			edges: value.edges.filter(isEdge),
+			...(layout !== undefined ? { layout } : {}),
 			rev: typeof value.rev === "number" && Number.isFinite(value.rev) ? value.rev : 1,
 			updatedAt: typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : Date.now(),
 		};
