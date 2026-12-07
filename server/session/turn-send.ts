@@ -154,6 +154,8 @@ export function createTurnSender(deps: TurnSenderDeps) {
 			// 插队来的消息要带标记：否则 interrupt 档下它从队列里发出去，界面上跟普通排队没有任何区别
 			if (options.steer) userMessage.steer = true;
 			const assistantMessage = createMessage(deps.nextId("msg"), "assistant", ts);
+			const initialModel = state.modelByConversation[conv] ?? state.model ?? null;
+			if (initialModel) assistantMessage.model = initialModel;
 
 			// 隐藏回合（「想一想」）：不落任何消息，只靠 rawText 收标记
 			if (!options.hidden) {

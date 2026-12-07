@@ -25,6 +25,7 @@ export type {
 	CanvasSuggestRequest,
 	CanvasUpdateNodeRequest,
 	CanvasEdge,
+	CanvasEdgeSide,
 	CanvasNode,
 	CanvasNodeKind,
 	CanvasNodeStatus,

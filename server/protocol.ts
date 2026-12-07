@@ -343,16 +343,22 @@ export type CanvasNode = {
  * 存相对偏移而不是绝对坐标，节点挪动时弧线会跟着一起走，而不是留在原地。
  * 没有 `curve` = 用默认的 S 形（见 `CanvasView` 里那段曲线算法）。
  */
+/** 连线端点可停靠的卡片四条边 */
+export type CanvasEdgeSide = "top" | "right" | "bottom" | "left";
+
 export type CanvasEdge = {
 	from: string;
 	to: string;
 	label?: string;
 	/**
-	 * 从卡片哪一侧出线 / 从哪一侧进线（用户手画时指定的）。
-	 * 不写就按几何自动判断（右边出、左边进；目标在左边时整体翻过来）。
+	 * 从卡片哪一条边出线 / 进线（用户手画或拖拽端点指定的）。
+	 * 不写就按两张卡片相对位置自动挑选最短不绕路的边。
 	 */
-	fromSide?: "left" | "right";
-	toSide?: "left" | "right";
+	fromSide?: CanvasEdgeSide;
+	toSide?: CanvasEdgeSide;
+	/** 沿该边的相对位置（0.1~0.9，缺省 0.5 即中点） */
+	fromOffset?: number;
+	toOffset?: number;
 	curve?: { dx: number; dy: number };
 };
 
@@ -882,10 +888,19 @@ export type CanvasLinkRequest = {
 		conversationId: string;
 		from: string;
 		to: string;
-		/** 从源卡的哪一侧出线（默认自动） */
-		fromSide?: "left" | "right";
-		/** 进目标卡的哪一侧（默认自动） */
-		toSide?: "left" | "right";
+		/** 从源卡哪一条边出线（null = 清除手动指定回到自动） */
+		fromSide?: CanvasEdgeSide | null;
+		/** 进目标卡哪一条边（null = 清除手动指定回到自动） */
+		toSide?: CanvasEdgeSide | null;
+		/** 源卡锚点沿边偏移 0.1~0.9（null = 回到中点 0.5） */
+		fromOffset?: number | null;
+		/** 目标卡锚点沿边偏移 0.1~0.9（null = 回到中点 0.5） */
+		toOffset?: number | null;
+		/** true = 同时清除手动拖拽出来的 curve 弧度（一键复位自动路由） */
+		resetCurve?: boolean;
+		/** 拖拽端点换绑到另一张卡片时，原子替换掉原连线并保留其 label */
+		replaceFrom?: string;
+		replaceTo?: string;
 		parent?: string;
 	};
 };

@@ -53,6 +53,7 @@ import {
 	parseModelValue,
 	permissionApprovalRequest,
 	permissionOptionId,
+	resolveOpencodeForkTarget,
 	stopReasonToTurnEnd,
 	textEventOf,
 	thinkingConfigId,
@@ -70,7 +71,7 @@ import {
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
-import { deleteOpencodeSession, readOpencodeExport } from "./opencode-sessions.js";
+import { deleteOpencodeSession, forkOpencodeSession, readOpencodeExport } from "./opencode-sessions.js";
 import { createOpencodeClient, type OpencodeClient } from "./opencode-transport.js";
 
 type Binding = { engineSessionId: string; cwd: string; live: boolean; config: OpencodeConfigOption[] };
@@ -107,6 +108,7 @@ type OpencodeEngineOptions = {
 	deleteSession?: (engineSessionId: string) => Promise<void>;
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 	log?: (text: string) => void;
 };
 
@@ -397,6 +399,55 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		async createSession(sessionOptions: EngineSessionOptions) {
 			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
 			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+
+			// ── 原生分叉：走 `opencode api session.fork`（支持 `before` 排他边界截断；末尾分叉亦可兜底 ACP `session/fork`）──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceEngineId = bindingOf(sourceId)?.engineSessionId ?? sourceId;
+				const exported = await exportOf(sourceId, { fresh: true });
+				const { beforeId, slicedExport } = resolveOpencodeForkTarget(exported, sessionOptions.fork.leafId);
+
+				let forkedEngineId: string;
+				if (beforeId === null) {
+					try {
+						forkedEngineId = await forkOpencodeSession(bin, sourceEngineId, null, {
+							cwd: sessionOptions.workspace,
+						});
+					} catch {
+						const acpForked = await client
+							.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/fork", {
+								sessionId: sourceEngineId,
+								cwd: sessionOptions.workspace,
+								mcpServers,
+							})
+							.catch((error: unknown) => {
+								throw new Error(friendlyOpencodeError(error));
+							});
+						if (!acpForked?.sessionId) throw new Error("opencode session/fork 没有返回新 sessionId");
+						forkedEngineId = acpForked.sessionId;
+					}
+				} else {
+					forkedEngineId = await forkOpencodeSession(bin, sourceEngineId, beforeId, {
+						cwd: sessionOptions.workspace,
+					}).catch((error: unknown) => {
+						throw new Error(friendlyOpencodeError(error));
+					});
+				}
+
+				if (!isolated) options.aliasSession?.(sessionOptions.sessionId, forkedEngineId);
+				// 预填裁剪后的导出缓存：分叉后切过去的第一帧快照无需再额外起一次 CLI export 子进程
+				exportCache.set(forkedEngineId, { at: Date.now(), value: slicedExport });
+				const forkedBinding: Binding = {
+					engineSessionId: forkedEngineId,
+					cwd: sessionOptions.workspace,
+					live: false,
+					config: [],
+				};
+				bindings.set(forkedEngineId, forkedBinding);
+				byEngineSession.set(forkedEngineId, forkedEngineId);
+				return { sessionPath: null, engineSessionId: forkedEngineId, sessionId: forkedEngineId };
+			}
+
 			const created = await client
 				.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/new", {
 					cwd: sessionOptions.workspace,

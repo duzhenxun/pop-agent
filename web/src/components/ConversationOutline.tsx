@@ -2,9 +2,9 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { UiMessage } from "../types.ts";
 import { tNow, useT } from "../use-language.ts";
 
-type Item = { id: string; index: number; question: string; answer: string };
+type Item = { id: string; index: number; question: string };
 
-/** 从消息列表里抽出「问答对」：每条用户消息 + 它后面第一条助手消息 */
+/** 从消息列表里抽出所有用户提问，供右侧大纲快速定位 */
 function buildItems(messages: UiMessage[]): Item[] {
 	const text = (message: UiMessage): string =>
 		message.blocks
@@ -14,16 +14,14 @@ function buildItems(messages: UiMessage[]): Item[] {
 			.replace(/\s+/g, " ")
 			.trim();
 	const items: Item[] = [];
-	messages.forEach((message, index) => {
-		if (message.role !== "user") return;
-		const answer = messages.slice(index + 1).find((next) => next.role === "assistant");
+	for (const message of messages) {
+		if (message.role !== "user") continue;
 		items.push({
 			id: message.id,
 			index: items.length + 1,
 			question: text(message).slice(0, 120) || tNow("（空消息）", "(empty message)"),
-			answer: answer ? text(answer).slice(0, 160) : "",
 		});
-	});
+	}
 	return items;
 }
 
@@ -34,7 +32,13 @@ function buildItems(messages: UiMessage[]): Item[] {
  *
  * 只依赖已有的消息数组，不额外拉数据。
  */
-export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
+export function ConversationOutline({
+	messages,
+	onJump,
+}: {
+	messages: UiMessage[];
+	onJump?: (id: string) => void;
+}) {
 	const t = useT();
 	const [hoverIndex, setHoverIndex] = useState<number | null>(null);
 	/**
@@ -75,7 +79,11 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 		const containerRect = container.getBoundingClientRect();
 		const active = preview.querySelector<HTMLElement>(".outline-entry-on");
 		if (active && preview.scrollHeight > preview.clientHeight) {
-			const targetTop = active.offsetTop - preview.clientHeight / 2 + active.offsetHeight / 2;
+			const activeOffsetTop =
+				active.getBoundingClientRect().top - preview.getBoundingClientRect().top + preview.scrollTop;
+			const headHeight = preview.querySelector<HTMLElement>(".outline-head")?.offsetHeight ?? 0;
+			const visibleHeight = Math.max(0, preview.clientHeight - headHeight);
+			const targetTop = activeOffsetTop - headHeight - visibleHeight / 2 + active.offsetHeight / 2;
 			preview.scrollTop = Math.max(0, targetTop);
 		}
 		const previewRect = preview.getBoundingClientRect();
@@ -87,6 +95,12 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 	if (items.length === 0) return null;
 
 	const jump = (id: string) => {
+		keepOpen();
+		setHoverIndex(null);
+		if (onJump) {
+			onJump(id);
+			return;
+		}
 		document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
 	};
 
@@ -131,12 +145,6 @@ export function ConversationOutline({ messages }: { messages: UiMessage[] }) {
 									<span className="outline-num mono">{String(item.index).padStart(2, "0")}</span>
 									<span className="outline-q">{item.question}</span>
 								</div>
-								{item.answer ? (
-									<div className="outline-item outline-item-answer">
-										<span className="outline-num mono">A</span>
-										<span className="outline-a">{item.answer}</span>
-									</div>
-								) : null}
 							</button>
 						);
 					})}

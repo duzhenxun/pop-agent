@@ -468,7 +468,7 @@ html.is-mobile-shell body {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
 	align-self: stretch;
-	border-radius: 14px;
+	border-radius: 8px;
 	padding: 4px;
 	gap: 4px;
 }

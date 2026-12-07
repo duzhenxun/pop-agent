@@ -242,15 +242,37 @@
 		border-color 0.14s ease;
 }
 
-/* 左边那颗：同样落在左边框外侧，绝不骑在状态竖条上 */
+/* 左 / 右 / 上 / 下四颗锚点：全部落在卡片边框外侧，绝不压断左边框 3.5px 彩色状态条 */
+.canvas-node-port.is-right {
+	inset-inline-end: -9px;
+	inset-inline-start: auto;
+	top: 50%;
+	bottom: auto;
+	margin: -3.5px 0 0 0;
+}
+
 .canvas-node-port.is-left {
 	inset-inline-end: auto;
 	inset-inline-start: -9px;
+	top: 50%;
+	bottom: auto;
+	margin: -3.5px 0 0 0;
 }
 
-/* 正在从左侧拉线时，右边那颗别抢注意力 */
-.canvas-node.is-link-source .canvas-node-port:not(.is-right) {
-	opacity: 1;
+.canvas-node-port.is-top {
+	inset-inline-end: auto;
+	left: 50%;
+	top: -9px;
+	bottom: auto;
+	margin: 0 0 0 -3.5px;
+}
+
+.canvas-node-port.is-bottom {
+	inset-inline-end: auto;
+	left: 50%;
+	top: auto;
+	bottom: -9px;
+	margin: 0 0 0 -3.5px;
 }
 
 .canvas-node-port::before {
@@ -262,12 +284,12 @@
 
 .canvas-node:hover .canvas-node-port,
 .canvas-node.is-link-source .canvas-node-port {
-	opacity: 0.55;
+	opacity: 0.6;
 }
 
 .canvas-node-port:hover {
 	opacity: 1;
-	transform: scale(1.28);
+	transform: scale(1.3);
 	background: var(--accent);
 	border-color: var(--accent);
 }
@@ -311,6 +333,30 @@
 	opacity: 0.9;
 }
 
+/* 拖端点/拉线磁吸到卡片某一条边时的高亮光条与中点刻度 */
+.canvas-edges line.canvas-edge-snap-bar {
+	stroke: var(--accent);
+	stroke-width: 3;
+	stroke-linecap: round;
+	opacity: 0.92;
+	pointer-events: none;
+	filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 55%, transparent));
+}
+
+.canvas-edges circle.canvas-edge-snap-mid {
+	fill: var(--bg-elev);
+	stroke: var(--accent);
+	stroke-width: 1.8;
+	pointer-events: none;
+	transition: r 0.1s ease;
+}
+
+.canvas-edges circle.canvas-edge-snap-mid.is-hit {
+	fill: var(--accent);
+	stroke: var(--bg-elev);
+	stroke-width: 1.8;
+}
+
 /* 线的悬停热区：画成透明的、宽 14px。
  * 只为了鼠标能「碰到线」（线本身只有 1.4px，直接悬停在碰运气），
  * 所以它不能影响看到的样子 —— opacity:0 + 透明笔触；父层 pointer-events:none 不影响子元素自己接事件。 */
@@ -340,6 +386,122 @@
 	white-space: nowrap;
 	pointer-events: none;
 	box-shadow: 0 6px 18px rgb(0 0 0 / 14%);
+}
+
+/* 选中连线的控件容器：display: contents 让子把手/快捷条直接按世界坐标定位 */
+.canvas-edge-controls-layer {
+	display: contents;
+}
+
+/* 选中连线的起点 / 箭头拖拽把手：落在世界层里，拖到卡片四边即可换边或沿边微调 */
+.canvas-edge-endpoint {
+	position: absolute;
+	z-index: 7;
+	width: 12px;
+	height: 12px;
+	margin: -6px 0 0 -6px;
+	padding: 0;
+	border: 2px solid var(--accent);
+	border-radius: 50%;
+	background: var(--bg-elev);
+	cursor: grab;
+	touch-action: none;
+	box-shadow: 0 1px 5px rgb(0 0 0 / 22%);
+	transition:
+		transform 0.12s ease,
+		background-color 0.12s ease,
+		box-shadow 0.12s ease;
+}
+
+.canvas-edge-endpoint::before {
+	content: "";
+	position: absolute;
+	inset: -8px;
+	border-radius: 50%;
+}
+
+/* 箭头端把手用实心主色 + 白边，一眼区分哪头是箭头、哪头是起点 */
+.canvas-edge-endpoint.is-end {
+	background: var(--accent);
+	border-color: var(--bg-elev);
+	box-shadow:
+		0 0 0 1.5px var(--accent),
+		0 2px 6px rgb(0 0 0 / 24%);
+}
+
+.canvas-edge-endpoint:hover {
+	transform: scale(1.22);
+}
+
+.canvas-edge-endpoint.is-dragging,
+.canvas-edge-endpoint:active {
+	cursor: grabbing;
+	transform: scale(1.3);
+	z-index: 9;
+	box-shadow:
+		0 0 0 4px color-mix(in srgb, var(--accent) 24%, transparent),
+		0 2px 8px rgb(0 0 0 / 26%);
+}
+
+/* 选中连线的极简悬浮胶囊：只留「恢复自动（调过才显示）」与「删除」 */
+.canvas-edge-toolbar {
+	position: absolute;
+	z-index: 8;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px 4px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--border-strong) 85%, var(--accent));
+	background: color-mix(in srgb, var(--bg-elev) 96%, transparent);
+	backdrop-filter: blur(8px);
+	box-shadow:
+		0 4px 12px rgb(0 0 0 / 14%),
+		0 1px 3px rgb(0 0 0 / 10%);
+	transform: translate(-50%, calc(-100% - 14px));
+	white-space: nowrap;
+	user-select: none;
+}
+
+.canvas-edge-tb-sep {
+	width: 1px;
+	height: 12px;
+	margin: 0 2px;
+	background: var(--border);
+}
+
+.canvas-edge-tb-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	height: 22px;
+	padding: 0 7px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	transition:
+		background-color 0.12s ease,
+		color 0.12s ease;
+}
+
+.canvas-edge-tb-btn:hover {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--text);
+}
+
+.canvas-edge-tb-btn.is-danger:hover {
+	background: color-mix(in srgb, var(--red) 14%, transparent);
+	color: var(--red);
+}
+
+/* 缩略态不显示端点把手和方向快捷条，保持远景干净 */
+.canvas-view.is-far .canvas-edge-endpoint,
+.canvas-view.is-far .canvas-edge-toolbar {
+	display: none;
 }
 
 /* 线的弧度把手：选中那条线之后出现在线的"肚子"上，拖它任意弯 */
@@ -989,6 +1151,9 @@
 	position: absolute;
 	z-index: 43;
 	width: 288px;
+	max-width: calc(100% - 16px);
+	max-height: calc(100% - 16px);
+	overflow-y: auto;
 	box-sizing: border-box;
 	padding: 8px;
 	border-radius: 10px;
@@ -1000,6 +1165,17 @@
 	gap: 6px;
 }
 
+.canvas-ask.is-draggable {
+	cursor: grab;
+	touch-action: none;
+}
+
+.canvas-ask.is-dragging {
+	cursor: grabbing;
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+	box-shadow: 0 18px 44px rgb(0 0 0 / 28%);
+}
+
 .canvas-ask-head {
 	display: flex;
 	align-items: center;
@@ -1007,6 +1183,28 @@
 	gap: 8px;
 	font-size: 11px;
 	color: var(--text-faint);
+	user-select: none;
+}
+
+.canvas-ask-head-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.canvas-ask-grip {
+	font-size: 11px;
+	letter-spacing: -1px;
+	line-height: 1;
+	opacity: 0.65;
+	color: var(--text-dim);
+}
+
+.canvas-ask.is-draggable:hover .canvas-ask-grip,
+.canvas-ask.is-dragging .canvas-ask-grip {
+	opacity: 1;
+	color: var(--accent);
 }
 
 .canvas-ask-refresh {

@@ -42,6 +42,11 @@ type StickToBottom = {
 	 */
 	anchorTo: (node: HTMLElement | null) => void;
 	/**
+	 * 主动跳转到某条消息（对话大纲 / 标注定位）：
+	 * 先解除粘底与锚点，再平滑滚到目标位置，避免被 `onScroll` 误判回拉到底部。
+	 */
+	jumpTo: (node: HTMLElement | null, options?: { block?: "start" | "center" }) => void;
+	/**
 	 * 锚定期需要在内容末尾补出多少像素的「回答区」（见 `anchorTopRef` 的说明）。
 	 * 调用方把它渲染成滚动容器**内部**末尾的一个空 div —— 注意不能拿容器的 padding 顶替：
 	 * 给滚动容器加 padding-bottom 会同时撑大 clientHeight，两者一抵消，可滚动空间一点没多。
@@ -97,6 +102,8 @@ function topInset(element: HTMLElement): number {
  */
 const USER_INTENT_MS = 500;
 const TOUCH_INERTIA_MS = 1600;
+/** 主动定位平滑滚动起步保护窗口：避免刚离开底部的前几帧仍在阈值内而被重新判成粘底并拽回 */
+const PROGRAMMATIC_JUMP_MS = 1000;
 
 /** 这些键会改滚动位置：按下就当用户接管（不然键盘翻页也会被当成自动跟随） */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
@@ -118,6 +125,8 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 	const lastKey = useRef(resetKey);
 	/** 上一次「我们自己」把 scrollTop 写到的位置；-1 = 没有（或已被用户接管） */
 	const selfScrollTop = useRef(-1);
+	/** 主动定位（大纲 / 标注跳转）的保护截止时间：窗口内不因仍在底部阈值内而重新粘底 */
+	const programmaticJumpUntilRef = useRef(0);
 	/**
 	 * 锚点目标：`anchorTo()` 之后**锁定**的 scrollTop（= 那条消息的顶边离容器顶边的距离）。
 	 *
@@ -260,6 +269,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 			/** 触屏手指正在按着内容滑动 */
 			let touchDown = false;
 			const markUserIntent = (duration = USER_INTENT_MS) => {
+				programmaticJumpUntilRef.current = 0;
 				const until = performance.now() + duration;
 				if (until > userIntentUntil) userIntentUntil = until;
 			};
@@ -300,6 +310,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 			const onScroll = () => {
 				const element = elementRef.current;
 				if (!element) return;
+				if (performance.now() < programmaticJumpUntilRef.current) return;
 				const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
 				// 这一跳是我们自己滚出去的、或纯粹是浏览器在替我们平衡布局（容器变矮 / 滚动锚定）
 				// → 不算用户上翻，继续跟
@@ -370,6 +381,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 	useEffect(() => {
 		if (lastKey.current === resetKey) return;
 		lastKey.current = resetKey;
+		programmaticJumpUntilRef.current = 0;
 		stuckRef.current = true;
 		setStuck(true);
 		clearAnchor();
@@ -392,6 +404,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 	const toBottom = useCallback(() => {
 		const element = elementRef.current;
 		if (!element) return;
+		programmaticJumpUntilRef.current = 0;
 		stuckRef.current = true;
 		anchorTopRef.current = null;
 		setStuck(true);
@@ -410,6 +423,7 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 		(node: HTMLElement | null) => {
 			const element = elementRef.current;
 			if (!element || !node) return;
+			programmaticJumpUntilRef.current = 0;
 			// 量「消息顶边离容器顶边多远」。末尾占位在内容之后，不影响这条消息的坐标，
 			// 所以不用先把它撤掉再量（代价是可能多一次重渲染，但少一次画面闪动）。
 			const offset = node.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
@@ -426,5 +440,31 @@ export function useStickToBottom(signal: string, resetKey?: string | null, activ
 		[applyPad, pin, verifyAnchor],
 	);
 
-	return { ref: setElement, stuck, toBottom, anchorTo, pad };
+	const jumpTo = useCallback(
+		(node: HTMLElement | null, options?: { block?: "start" | "center" }) => {
+			const element = elementRef.current;
+			if (!element || !node) return;
+			if (rafRef.current) {
+				cancelAnimationFrame(rafRef.current);
+				rafRef.current = 0;
+			}
+			const offset = node.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
+			const inset = topInset(element);
+			const maxScroll = Math.max(0, element.scrollHeight - padRef.current - element.clientHeight);
+			const rawTarget =
+				options?.block === "center"
+					? Math.max(0, offset - Math.max(inset + ANCHOR_GAP_PX, (element.clientHeight - node.offsetHeight) / 2))
+					: anchorOffsetFor(offset, inset);
+			const targetTop = Math.min(rawTarget, maxScroll);
+			clearAnchor();
+			selfScrollTop.current = -1;
+			stuckRef.current = false;
+			setStuck(false);
+			programmaticJumpUntilRef.current = performance.now() + PROGRAMMATIC_JUMP_MS;
+			element.scrollTo({ top: targetTop, behavior: "smooth" });
+		},
+		[clearAnchor],
+	);
+
+	return { ref: setElement, stuck, toBottom, anchorTo, jumpTo, pad };
 }

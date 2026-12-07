@@ -1087,6 +1087,7 @@ export function MessageList({
 	messages,
 	hasMoreBefore,
 	modelLabels,
+	activeModel = null,
 	workspaceRoot = null,
 	onOpenFile,
 	onOpenPath,
@@ -1110,6 +1111,8 @@ export function MessageList({
 	subagentRuns?: readonly SubagentRunView[];
 	/** 模型 id → 显示名（取自快照的模型表，和底部选择器同一份数据） */
 	modelLabels?: Record<string, string>;
+	/** 当前会话选中的模型 id（仅用于正在流式生成、且消息自身尚未收到 model 事件时的抬头兜底） */
+	activeModel?: string | null;
 	/** 当前工作区：把「改动过的文件」里的绝对路径折成相对路径 */
 	workspaceRoot?: string | null;
 	/** 点改动过的文件：在右侧面板按文件管理的方式打开它 */
@@ -1150,8 +1153,13 @@ export function MessageList({
 		if (!model) return "";
 		const mapped = modelLabels?.[model];
 		if (mapped) return mapped;
-		// 模型表里没有（旧记录 / 已删除的 provider）：退化成去掉 provider 前缀的 id
-		return model.split("/").slice(1).join("/") || model;
+		const slash = model.indexOf("/");
+		if (slash >= 0) {
+			const bare = model.slice(slash + 1);
+			if (bare && modelLabels?.[bare]) return modelLabels[bare];
+			return bare || model;
+		}
+		return model;
 	};
 	// 记一份「最近看到的正文」：`/copy` 这条斜杠命令够不着组件树，从 store 里取
 	rememberMessages(messages);
@@ -1208,24 +1216,28 @@ export function MessageList({
 					<AgentsRunStrip runs={orphanRunning} />
 				</div>
 			) : null}
-			{shown.map((message) => (
-				<MessageView
-					key={message.id}
-					/* 朗读控制挂**最后一条助手消息**的尾注上（和 in/out/cache/$ 同一行、右端） */
-					// 语音播报没启用就整块不画（用户 2026-11-24：没启动的话就不需要显示）
-					speechOn={speechUiOn}
-					message={message}
-					modelLabel={labelOf(message.model)}
-					live={message.id === liveId}
-					// 只给 live 那条：memo 才能继续跳过其他消息的重渲染
-					activeTool={message.id === liveId ? activeTool : null}
-					retrying={message.id === liveId ? retrying : null}
-					workspaceRoot={workspaceRoot}
-					onOpenFile={onOpenFile}
-					subagentRuns={runsByMessage.get(message.id)}
-					onFork={onFork}
-				/>
-			))}
+			{shown.map((message) => {
+				const isLive = message.id === liveId;
+				const effectiveModel = message.model ?? (isLive ? (activeModel ?? undefined) : undefined);
+				return (
+					<MessageView
+						key={message.id}
+						/* 朗读控制挂**最后一条助手消息**的尾注上（和 in/out/cache/$ 同一行、右端） */
+						// 语音播报没启用就整块不画（用户 2026-11-24：没启动的话就不需要显示）
+						speechOn={speechUiOn}
+						message={message}
+						modelLabel={labelOf(effectiveModel)}
+						live={isLive}
+						// 只给 live 那条：memo 才能继续跳过其他消息的重渲染
+						activeTool={isLive ? activeTool : null}
+						retrying={isLive ? retrying : null}
+						workspaceRoot={workspaceRoot}
+						onOpenFile={onOpenFile}
+						subagentRuns={runsByMessage.get(message.id)}
+						onFork={onFork}
+					/>
+				);
+			})}
 			{/* 建议操作紧跟在最后一条消息之后（ADR-0022）：它是「针对这一轮」的下一步 */}
 			{pending.length > 0 ? (
 				<div className="pending-sends">

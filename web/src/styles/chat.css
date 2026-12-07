@@ -595,7 +595,7 @@
 	flex-direction: column;
 	gap: 10px;
 	border: 1px solid var(--border);
-	border-radius: 12px;
+	border-radius: 10px;
 	background: var(--bg-elev);
 	padding: 14px 16px;
 	min-width: 0;

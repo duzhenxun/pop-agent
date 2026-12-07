@@ -9,9 +9,10 @@
  * 为什么单独一个文件：这些规则又多又碎（item 有 18 种），混进引擎里会很快破 400 行，
  * 也没法测。引擎只负责「收通知 → 按 threadId 分发」。
  */
-import { TOOL_EXCERPT_CHARS, type UiMessage } from "../protocol.js";
+import { TOOL_EXCERPT_CHARS, type SessionStats, type UiMessage } from "../protocol.js";
 import type { ApprovalRequest, EngineEvent, EngineModelInfo, EngineMessage } from "./port.js";
 import { missingEngineMessage } from "./engine-specs.js";
+import { fallbackCost } from "../util/pricing-index.js";
 
 export type CodexItem = {
 	id?: string;
@@ -72,6 +73,23 @@ function toolStatus(status: string | undefined): "running" | "ok" | "failed" {
 	return "failed";
 }
 
+const CODEX_TURN_MSG_PREFIX = "codex-turn:";
+
+/** 从 `itemsToUiMessages` 生成的助手消息 id 中还原 Codex `turn.id` */
+export function parseCodexTurnId(messageId: string | undefined): string | null {
+	if (!messageId || !messageId.startsWith(CODEX_TURN_MSG_PREFIX)) return null;
+	const raw = messageId.slice(CODEX_TURN_MSG_PREFIX.length);
+	const hash = raw.indexOf("#");
+	const turnId = (hash >= 0 ? raw.slice(0, hash) : raw).trim();
+	return turnId !== "" ? turnId : null;
+}
+
+export type CodexTurnMeta = {
+	model?: string;
+	usage?: UiMessage["usage"];
+	endedAt?: number;
+};
+
 /**
  * 一轮 turn 的 items → 界面消息。
  *
@@ -81,13 +99,33 @@ function toolStatus(status: string | undefined): "running" | "ok" | "failed" {
  *   - 工具类（commandExecution / fileChange / mcpToolCall）也接在当前助手消息上，
  *     没有助手消息就先开一条（否则工具卡会丢）。
  */
-export function itemsToUiMessages(items: CodexItem[], ts: number): UiMessage[] {
+export function itemsToUiMessages(
+	items: CodexItem[],
+	ts: number,
+	turnId?: string,
+	meta?: CodexTurnMeta,
+): UiMessage[] {
 	const messages: UiMessage[] = [];
 	let assistant: UiMessage | null = null;
+	let assistantSeq = 0;
 
 	const ensureAssistant = (): UiMessage => {
 		if (assistant) return assistant;
-		assistant = { id: `codex-asst-${ts}-${messages.length}`, role: "assistant", ts, blocks: [] };
+		const id =
+			typeof turnId === "string" && turnId.trim() !== ""
+				? assistantSeq === 0
+					? `${CODEX_TURN_MSG_PREFIX}${turnId.trim()}`
+					: `${CODEX_TURN_MSG_PREFIX}${turnId.trim()}#${assistantSeq}`
+				: `codex-asst-${ts}-${messages.length}`;
+		assistantSeq += 1;
+		assistant = {
+			id,
+			role: "assistant",
+			ts,
+			...(meta?.endedAt !== undefined ? { endedAt: meta.endedAt } : {}),
+			...(meta?.model ? { model: meta.model } : {}),
+			blocks: [],
+		};
 		messages.push(assistant);
 		return assistant;
 	};
@@ -197,7 +235,167 @@ export function itemsToUiMessages(items: CodexItem[], ts: number): UiMessage[] {
 			target.blocks = [...target.blocks, { kind: "text", text }];
 		}
 	}
+	if (meta?.usage) {
+		for (let index = messages.length - 1; index >= 0; index -= 1) {
+			const msg = messages[index];
+			if (msg && msg.role === "assistant") {
+				msg.usage = meta.usage;
+				break;
+			}
+		}
+	}
 	return messages;
+}
+
+export type CodexRolloutTurnInfo = {
+	model?: string;
+	usage?: UiMessage["usage"];
+	contextTokens?: number;
+};
+
+/**
+ * 从 Codex 原生 rollout JSONL（`thread.path`，只读）提取每轮 `turn_id` 对应的模型名、四桶 token 与花费。
+ * `thread/turns/list` 不返回每轮的模型和用量，读这份只读文件才能让历史会话显示抬头模型与底部价格。
+ */
+export function parseCodexRolloutMeta(
+	rawJsonl: string,
+	fallbackModel?: string | null,
+): Map<string, CodexRolloutTurnInfo> {
+	const byTurn = new Map<string, CodexRolloutTurnInfo>();
+	if (!rawJsonl) return byTurn;
+	const lines = rawJsonl.split("\n");
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith("{")) continue;
+		let parsed: {
+			timestamp?: unknown;
+			type?: unknown;
+			payload?: Record<string, unknown>;
+		};
+		try {
+			parsed = JSON.parse(trimmed) as typeof parsed;
+		} catch {
+			continue;
+		}
+		const payload = parsed.payload;
+		if (!payload || typeof payload !== "object") continue;
+
+		if (parsed.type === "turn_context") {
+			const turnId = typeof payload.turn_id === "string" ? payload.turn_id.trim() : "";
+			const model = typeof payload.model === "string" ? payload.model.trim() : "";
+			if (!turnId || !model) continue;
+			const prev = byTurn.get(turnId) ?? {};
+			prev.model = model;
+			byTurn.set(turnId, prev);
+			continue;
+		}
+
+		if (parsed.type === "token_usage_record") {
+			const turnId = typeof payload.turn_id === "string" ? payload.turn_id.trim() : "";
+			if (!turnId) continue;
+			const rawUsage = (payload.turn_token_usage ?? payload.usage) as
+				| {
+						input_tokens?: unknown;
+						output_tokens?: unknown;
+						cached_input_tokens?: unknown;
+						cache_write_input_tokens?: unknown;
+				  }
+				| undefined;
+			if (!rawUsage || typeof rawUsage !== "object") continue;
+			const input = Number(rawUsage.input_tokens ?? 0);
+			const output = Number(rawUsage.output_tokens ?? 0);
+			const cacheRead = Number(rawUsage.cached_input_tokens ?? 0);
+			const cacheWrite = Number(rawUsage.cache_write_input_tokens ?? 0);
+			if (input <= 0 && output <= 0 && cacheRead <= 0 && cacheWrite <= 0) continue;
+
+			const prev = byTurn.get(turnId) ?? {};
+			const modelRef = prev.model ?? (fallbackModel && fallbackModel.trim() !== "" ? fallbackModel.trim() : undefined);
+			const tsMs = typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : NaN;
+			const cost = fallbackCost(
+				modelRef,
+				{ input, output, cacheRead, cacheWrite },
+				Number.isFinite(tsMs) && tsMs > 0 ? tsMs : Date.now(),
+			);
+			const lastCallUsage = payload.usage as { input_tokens?: unknown; cached_input_tokens?: unknown } | undefined;
+			const lastInput = Number(lastCallUsage?.input_tokens ?? input);
+			prev.usage = {
+				input,
+				output,
+				cacheRead,
+				cacheWrite,
+				...(cost === undefined ? {} : { cost }),
+			};
+			prev.contextTokens = lastInput;
+			byTurn.set(turnId, prev);
+		}
+	}
+	return byTurn;
+}
+
+/** 从 Codex 的 turns + rollout 元信息汇总会话统计（供状态栏上下文窗口与总花费使用） */
+export function codexSessionStats(
+	turns: CodexTurn[],
+	rolloutByTurn: Map<string, CodexRolloutTurnInfo>,
+): SessionStats {
+	const stats: SessionStats = {
+		userMessages: 0,
+		assistantMessages: 0,
+		toolCalls: 0,
+		toolResults: 0,
+		totalMessages: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		contextTokens: 0,
+	};
+	let totalCost = 0;
+	let hasCost = false;
+	for (const turn of turns) {
+		let turnHasAssistant = false;
+		for (const item of turn.items ?? []) {
+			if (item.type === "userMessage") {
+				stats.userMessages += 1;
+				continue;
+			}
+			if (item.type === "agentMessage" || item.type === "reasoning" || item.type === "plan") {
+				turnHasAssistant = true;
+				continue;
+			}
+			if (
+				item.type === "commandExecution" ||
+				item.type === "fileChange" ||
+				item.type === "mcpToolCall" ||
+				item.type === "dynamicToolCall"
+			) {
+				turnHasAssistant = true;
+				stats.toolCalls += 1;
+				if (item.status && item.status !== "inProgress" && item.status !== "running") {
+					stats.toolResults += 1;
+				}
+			}
+		}
+		if (turnHasAssistant) stats.assistantMessages += 1;
+		const info = turn.id ? rolloutByTurn.get(turn.id) : undefined;
+		if (info?.usage) {
+			stats.inputTokens += info.usage.input;
+			stats.outputTokens += info.usage.output;
+			stats.cacheRead += info.usage.cacheRead;
+			stats.cacheWrite += info.usage.cacheWrite;
+			stats.totalTokens += info.usage.input + info.usage.output + info.usage.cacheRead + info.usage.cacheWrite;
+			if (typeof info.contextTokens === "number" && info.contextTokens > 0) {
+				stats.contextTokens = info.contextTokens;
+			}
+			if (typeof info.usage.cost === "number") {
+				totalCost += info.usage.cost;
+				hasCost = true;
+			}
+		}
+	}
+	stats.totalMessages = stats.userMessages + stats.assistantMessages;
+	if (hasCost && totalCost > 0) stats.cost = totalCost;
+	return stats;
 }
 
 /** 一轮 turn 的 items 拍平成转录（`readTranscript` 用） */
@@ -220,15 +418,20 @@ export function turnTs(turn: CodexTurn, fallback: number): number {
 	return typeof turn.startedAt === "number" ? turn.startedAt * 1000 : fallback;
 }
 
-/** 模型目录 → 模型下拉（隐藏模型不显示；id 用 model slug，切模型直接回传它） */
-export function mapModels(models: CodexModel[]): EngineModelInfo[] {
+/** 模型目录 → 模型下拉（隐藏模型不显示；id 用 model slug，切模型直接回传它；有会话当前模型时优先标它） */
+export function mapModels(models: CodexModel[], currentModelId?: string | null): EngineModelInfo[] {
+	const activeId = typeof currentModelId === "string" && currentModelId.trim() !== "" ? currentModelId.trim() : null;
 	return models
 		.filter((model) => model.hidden !== true)
-		.map((model) => ({
-			id: model.model || model.id,
-			label: model.displayName && model.displayName !== model.model ? `${model.displayName}` : model.model || model.id,
-			...(model.isDefault ? { current: true } : {}),
-		}));
+		.map((model) => {
+			const slug = model.model || model.id;
+			const isCurrent = activeId ? slug === activeId || model.id === activeId : Boolean(model.isDefault);
+			return {
+				id: slug,
+				label: model.displayName && model.displayName !== model.model ? `${model.displayName}` : slug,
+				...(isCurrent ? { current: true } : {}),
+			};
+		});
 }
 
 /** 某个模型支持的思考档位（codex 的 reasoning efforts） */

@@ -171,8 +171,14 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 			return;
 		}
 		case "model": {
-			// 每条回复记下自己用的模型（历史/对照时不受「当前选择」影响）
-			patch((message) => ({ ...message, model: event.model }));
+			// 每条回复记下自己用的模型（历史/对照时不受「当前选择」影响）；变化时推快照让流式抬头立刻显示模型名
+			let changed = false;
+			patch((message) => {
+				if (message.model === event.model) return message;
+				changed = true;
+				return { ...message, model: event.model };
+			});
+			if (changed) context.pushSnapshot();
 			return;
 		}
 		case "usage": {

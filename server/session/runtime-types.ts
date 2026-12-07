@@ -175,7 +175,15 @@ export type Runtime = {
 		conversationId: string,
 		from: string,
 		to: string,
-		sides?: { fromSide?: "left" | "right"; toSide?: "left" | "right" },
+		sides?: {
+			fromSide?: import("../protocol.js").CanvasEdgeSide | null;
+			toSide?: import("../protocol.js").CanvasEdgeSide | null;
+			fromOffset?: number | null;
+			toOffset?: number | null;
+			resetCurve?: boolean;
+			replaceFrom?: string;
+			replaceTo?: string;
+		},
 		parent?: string | null,
 	): Result;
 	canvasUnlink(conversationId: string, from: string, to: string, parent?: string | null): Result;

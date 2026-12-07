@@ -20,7 +20,16 @@
  * 手势：空白左键拖 = 平移；**Shift / Alt + 拖 = 框选**；⌘/Ctrl + 滚轮 = 缩放；拖节点 = 移动。
  */
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CanvasDoc, CanvasNode, CanvasNodeStatus } from "../types.ts";
+import type { CanvasDoc, CanvasEdgeSide, CanvasNode, CanvasNodeStatus } from "../types.ts";
+import {
+	anchorPoint,
+	computeEdgeGeometry,
+	computeTempLinkPath,
+	distanceToRect,
+	edgeSegmentOfRect,
+	snapPointToRectEdge,
+	type EdgeRect,
+} from "../canvas-edge-geometry.ts";
 import {
 	computeInlineSubLayout,
 	estimateSubNodeHeight,
@@ -851,6 +860,12 @@ export function CanvasView({
 		parentId: string | null;
 		text: string;
 	} | null>(null);
+	/** 「就这几步说两句」弹窗实测节点与位置（相对画布容器的屏幕像素，支持自由拖拽与防遮挡自动夹紧） */
+	const askElRef = useRef<HTMLDivElement | null>(null);
+	const [askPos, setAskPos] = useState<{ x: number; y: number } | null>(null);
+	const askMovedRef = useRef(false);
+	const askDragRef = useRef<{ pointerId: number; dx: number; dy: number } | null>(null);
+	const [askDragging, setAskDragging] = useState(false);
 
 	/**
 	 * 「开始做这一步」的二次确认：存的是目标节点 id 与可选的父节点作用域。
@@ -916,29 +931,62 @@ export function CanvasView({
 	 */
 	const [linking, setLinking] = useState<{
 		from: string;
-		/** 从源卡哪一侧出线（用户从左边那颗圆点拖出来就是 left） */
-		fromSide: "left" | "right";
+		/** 从源卡哪一条边出线（上 / 右 / 下 / 左） */
+		fromSide: CanvasEdgeSide;
 		x: number;
 		y: number;
 		target: string | null;
+		targetSide: CanvasEdgeSide | null;
+		targetOffset: number | null;
 		sx: number;
 		sy: number;
 	} | null>(null);
 	/**
 	 * 「点一下圆点、再点目标卡」的连线模式（存源节点 id）。
 	 *
-	 * 为什么除了拖还要这一条：那颗圆点在卡片右侧外面、又小，拖动要**一按到底还要走几百像素**，
+	 * 为什么除了拖还要这一条：那颗圆点在卡片外缘、又小，拖动要**一按到底还要走几百像素**，
 	 * 手抖一下就掉到空白处什么也没发生（用户 2026-11-26：「不太好触发」）。
 	 * 点一下 = 进入连线模式，再点目标卡就连上，全程只要求"点得中"。
 	 */
-	const [linkPick, setLinkPick] = useState<{ from: string; fromSide: "left" | "right" } | null>(null);
-	/** 选中的那条线（思维导图那套：点线选中 → 拖它改弧度 / ✕ 删 / Delete 删） */
+	const [linkPick, setLinkPick] = useState<{ from: string; fromSide: CanvasEdgeSide } | null>(null);
+	/** 选中的那条线（点线选中 → 拖端点换边 / 拖中点改弧度 / 快捷方向条 / ✕ 或 Delete 删） */
 	const [chosenEdge, setChosenEdge] = useState<{ from: string; to: string } | null>(null);
 	/**
 	 * 正在拖的弧度草稿：拖动期间只改它（线实时跟着弯），松手才写服务端。
 	 * 存的是控制点相对**两端中点**的偏移，和服务端那份 `edge.curve` 同一套坐标。
 	 */
 	const [curveDraft, setCurveDraft] = useState<{ from: string; to: string; dx: number; dy: number } | null>(null);
+	/** 正在拖的端点草稿（拖选中连线的起点或箭头换边 / 沿边微调 / 换绑目标卡片；同时锁住另一端不自动乱跳） */
+	const [endpointDraft, setEndpointDraft] = useState<{
+		origFrom: string;
+		origTo: string;
+		end: "from" | "to";
+		nodeId: string;
+		side: CanvasEdgeSide;
+		offset: number;
+		otherSide: CanvasEdgeSide;
+		otherOffset: number;
+		snappedToMid: boolean;
+	} | null>(null);
+	const endpointDraftRef = useRef<{
+		origFrom: string;
+		origTo: string;
+		end: "from" | "to";
+		nodeId: string;
+		side: CanvasEdgeSide;
+		offset: number;
+		otherSide: CanvasEdgeSide;
+		otherOffset: number;
+		snappedToMid: boolean;
+	} | null>(null);
+	const endpointDragRef = useRef<{
+		pointerId: number;
+		origFrom: string;
+		origTo: string;
+		end: "from" | "to";
+		otherSide: CanvasEdgeSide;
+		otherOffset: number;
+	} | null>(null);
 	/** 鼠标停在哪条线上（那一小段时间里它是可删的） */
 	const [hoverEdge, setHoverEdge] = useState<string | null>(null);
 	const edgeHoverTimer = useRef<number | null>(null);
@@ -1446,6 +1494,10 @@ export function CanvasView({
 				setSelected([]);
 				setChosenEdge(null);
 				setLinkPick(null);
+				setLinking(null);
+				endpointDragRef.current = null;
+				endpointDraftRef.current = null;
+				setEndpointDraft(null);
 				return;
 			}
 			if ((event.metaKey || event.ctrlKey) && (event.key === "a" || event.key === "A")) {
@@ -1477,6 +1529,20 @@ export function CanvasView({
 		if (chosenEdge === null) return;
 		if (!level.edges.some((edge) => edge.from === chosenEdge.from && edge.to === chosenEdge.to)) setChosenEdge(null);
 	}, [chosenEdge, level.edges]);
+
+	/** 选中连线后，只要点击到连线与它的控件之外任何地方（卡片、空白画布、工具栏或聊天区），立刻收起小浮窗 */
+	useEffect(() => {
+		if (chosenEdge === null) return;
+		const onOutsidePointerDown = (event: PointerEvent) => {
+			const target = event.target instanceof Element ? event.target : null;
+			if (target?.closest(".canvas-edge-toolbar, .canvas-edge-endpoint, .canvas-edge-curve, .canvas-edge-hit")) {
+				return;
+			}
+			setChosenEdge(null);
+		};
+		window.addEventListener("pointerdown", onOutsidePointerDown, true);
+		return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+	}, [chosenEdge !== null]);
 
 	/**
 	 * 快照里节点变了（agent 重画 / 加节点）之后重新量高度。
@@ -1612,16 +1678,32 @@ export function CanvasView({
 
 	const onNodePointerDown = (event: React.PointerEvent<HTMLDivElement>, id: string) => {
 		if (event.button !== 0) return;
-		// 连线模式（先点了某个圆点）下点另一张卡 = 连过去；点自己 = 取消
+		// 连线模式（先点了某个圆点）下点另一张卡 = 按点击位置精准连过去；点自己 = 取消
 		if (linkPick !== null && !zDownRef.current && !zoomArmedRef.current) {
 			event.stopPropagation();
 			const hitPort = (event.target as HTMLElement).closest(".canvas-node-port");
-			const toSide = hitPort?.classList.contains("is-left")
-				? "left"
-				: hitPort?.classList.contains("is-right")
-					? "right"
-					: undefined;
-			if (linkPick.from !== id) commitLink(linkPick.from, id, linkPick.fromSide, toSide);
+			let toSide: CanvasEdgeSide | undefined = hitPort?.classList.contains("is-top")
+				? "top"
+				: hitPort?.classList.contains("is-bottom")
+					? "bottom"
+					: hitPort?.classList.contains("is-left")
+						? "left"
+						: hitPort?.classList.contains("is-right")
+							? "right"
+							: undefined;
+			let toOffset: number | undefined;
+			if (toSide === undefined) {
+				const rect = rectOfNode(id);
+				if (rect) {
+					const snapped = snapPointToRectEdge(toWorld(event.clientX, event.clientY), rect, {
+						lockMidpoint: event.shiftKey,
+						midSnapWorld: 5 / viewRef.current.k,
+					});
+					toSide = snapped.side;
+					toOffset = snapped.offset;
+				}
+			}
+			if (linkPick.from !== id) commitLink(linkPick.from, id, linkPick.fromSide, toSide, toOffset);
 			setLinkPick(null);
 			return;
 		}
@@ -1910,39 +1992,92 @@ export function CanvasView({
 		return null;
 	}, []);
 
-	/** 指针落点对应的目标卡片及端口侧（落到左/右圆点上时顺手把 `toSide` 带上） */
+	/** 取卡片当前世界坐标矩形（用于四边磁吸和临时连线预览） */
+	const rectOfNode = useCallback(
+		(nodeId: string): EdgeRect | null => {
+			const node = level.nodes.find((item) => item.id === nodeId);
+			if (!node) return null;
+			const pos = posOf(node);
+			const h = far ? FAR_NODE_HEIGHT : (nodeElsRef.current.get(node.id)?.offsetHeight ?? heights[node.id] ?? 84);
+			return { left: pos.x, top: pos.y, right: pos.x + mainNodeWidth, bottom: pos.y + h };
+		},
+		[far, heights, level.nodes, mainNodeWidth, posOf],
+	);
+
+	/** 指针落点对应的目标卡片及精确落边（点在圆点上锁定中点；落在卡片内或贴近边框外缘时精准落到对应边和位置） */
 	const linkTargetAt = useCallback(
-		(clientX: number, clientY: number): { id: string; toSide?: "left" | "right" } | null => {
-			let toSide: "left" | "right" | undefined;
+		(
+			clientX: number,
+			clientY: number,
+			lockMidpoint = false,
+			excludeId?: string,
+		): { id: string; toSide?: CanvasEdgeSide; toOffset?: number } | null => {
+			const worldPt = toWorld(clientX, clientY);
+			const midSnapWorld = 5 / viewRef.current.k;
+			let portSide: CanvasEdgeSide | undefined;
 			for (const element of document.elementsFromPoint(clientX, clientY)) {
 				const port = element.closest(".canvas-node-port");
-				if (port instanceof HTMLElement && toSide === undefined) {
-					if (port.classList.contains("is-left")) toSide = "left";
-					else if (port.classList.contains("is-right")) toSide = "right";
+				if (port instanceof HTMLElement && portSide === undefined) {
+					if (port.classList.contains("is-top")) portSide = "top";
+					else if (port.classList.contains("is-bottom")) portSide = "bottom";
+					else if (port.classList.contains("is-left")) portSide = "left";
+					else if (port.classList.contains("is-right")) portSide = "right";
 				}
 				const card = element.closest(".canvas-node");
 				if (card instanceof HTMLElement && card.dataset.nodeId) {
-					return { id: card.dataset.nodeId, ...(toSide ? { toSide } : {}) };
+					const id = card.dataset.nodeId;
+					if (id === excludeId) continue;
+					if (portSide) return { id, toSide: portSide, toOffset: 0.5 };
+					const rect = rectOfNode(id);
+					if (rect) {
+						const snapped = snapPointToRectEdge(worldPt, rect, { lockMidpoint, midSnapWorld });
+						return { id, toSide: snapped.side, toOffset: snapped.offset };
+					}
+					return { id };
 				}
+			}
+			// 鼠标松手在卡片边框外缘几像素处也算精准命中该边，避免明明拖到边上却没连上
+			const nearLimit = 18 / viewRef.current.k;
+			let nearest: { id: string; dist: number; rect: EdgeRect } | null = null;
+			for (const node of level.nodes) {
+				if (node.id === excludeId) continue;
+				const rect = rectOfNode(node.id);
+				if (!rect) continue;
+				const dist = distanceToRect(worldPt, rect);
+				if (dist <= nearLimit && (nearest === null || dist < nearest.dist)) {
+					nearest = { id: node.id, dist, rect };
+				}
+			}
+			if (nearest !== null) {
+				const snapped = snapPointToRectEdge(worldPt, nearest.rect, { lockMidpoint, midSnapWorld });
+				return { id: nearest.id, toSide: snapped.side, toOffset: snapped.offset };
 			}
 			return null;
 		},
-		[],
+		[level.nodes, rectOfNode, toWorld],
 	);
 
-	/** 真的把这条线发出去（拖和点两种入口共用） */
+	/** 真的把这条线发出去（拖和点两种入口共用；若两卡已有线，按用户新画的起终点直接更新） */
 	const commitLink = useCallback(
-		(from: string, to: string, fromSide?: "left" | "right", toSide?: "left" | "right") => {
+		(
+			from: string,
+			to: string,
+			fromSide?: CanvasEdgeSide,
+			toSide?: CanvasEdgeSide,
+			toOffset?: number,
+		) => {
 			if (conversationId === null || from === to) return;
-			// 已经有这条就不重复发（服务端也会拒，但界面这边不该白跑一次请求）
-			if (level.edges.some((edge) => edge.from === from && edge.to === to)) return;
+			const exists = level.edges.some((edge) => edge.from === from && edge.to === to);
+			const normalizedToOffset =
+				toOffset === undefined || Math.abs(toOffset - 0.5) < 0.005 ? null : toOffset;
 			canvasLink(
 				conversationId,
 				from,
 				to,
 				{
-					...(fromSide === undefined ? {} : { fromSide }),
-					...(toSide === undefined ? {} : { toSide }),
+					...(fromSide === undefined ? {} : { fromSide, fromOffset: null }),
+					...(toSide === undefined ? {} : { toSide, toOffset: normalizedToOffset }),
+					...(exists ? { resetCurve: true } : {}),
 				},
 				parentId ?? undefined,
 			);
@@ -1953,7 +2088,7 @@ export function CanvasView({
 	const beginLink = (
 		event: React.PointerEvent<HTMLSpanElement>,
 		from: string,
-		fromSide: "left" | "right" = "right",
+		fromSide: CanvasEdgeSide = "right",
 	) => {
 		if (event.button !== 0) return;
 		if (linkPick !== null) {
@@ -1967,29 +2102,187 @@ export function CanvasView({
 		event.preventDefault();
 		event.stopPropagation();
 		const point = toWorld(event.clientX, event.clientY);
-		setLinking({ from, fromSide, x: point.x, y: point.y, target: null, sx: event.clientX, sy: event.clientY });
+		setLinking({
+			from,
+			fromSide,
+			x: point.x,
+			y: point.y,
+			target: null,
+			targetSide: null,
+			targetOffset: null,
+			sx: event.clientX,
+			sy: event.clientY,
+		});
 		event.currentTarget.setPointerCapture(event.pointerId);
 	};
 
 	const moveLink = (event: React.PointerEvent<HTMLSpanElement>) => {
 		if (linking === null) return;
 		const point = toWorld(event.clientX, event.clientY);
-		const target = nodeUnder(event.clientX, event.clientY);
-		setLinking({ ...linking, x: point.x, y: point.y, target: target === linking.from ? null : target });
+		const hit = linkTargetAt(event.clientX, event.clientY, event.shiftKey, linking.from);
+		const validTarget = hit !== null && hit.id !== linking.from ? hit : null;
+		setLinking({
+			...linking,
+			x: point.x,
+			y: point.y,
+			target: validTarget?.id ?? null,
+			targetSide: validTarget?.toSide ?? null,
+			targetOffset: validTarget?.toOffset ?? null,
+		});
 	};
 
 	const endLink = (event: React.PointerEvent<HTMLSpanElement>) => {
 		if (linking === null) return;
-		const hit = linkTargetAt(event.clientX, event.clientY);
 		const { from, fromSide, sx, sy } = linking;
+		const hit = linkTargetAt(event.clientX, event.clientY, event.shiftKey, from);
 		setLinking(null);
 		if (hit !== null && hit.id !== from) {
-			commitLink(from, hit.id, fromSide, hit.toSide);
+			commitLink(from, hit.id, fromSide, hit.toSide, hit.toOffset);
 			return;
 		}
 		// 没落到别的卡上、而且手几乎没动 → 当成「点了一下」，进连线模式等第二次点击。
 		// 手真的拖动过（比如拖到空白处想放弃）就不进，免得平白多出一个"待连线"状态。
 		if (Math.hypot(event.clientX - sx, event.clientY - sy) < 6) setLinkPick({ from, fromSide });
+	};
+
+	/** 按住选中连线的起点/箭头把手拖动：拖到哪就是哪，同时锁住另一端不自动乱跳；拖到别的卡上可原子换绑 */
+	const onEndpointDown = (
+		event: React.PointerEvent<HTMLButtonElement>,
+		edge: {
+			from: string;
+			to: string;
+			fromSide: CanvasEdgeSide;
+			toSide: CanvasEdgeSide;
+			fromOffset: number;
+			toOffset: number;
+		},
+		end: "from" | "to",
+	) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const nodeId = end === "from" ? edge.from : edge.to;
+		const side = end === "from" ? edge.fromSide : edge.toSide;
+		const offset = end === "from" ? edge.fromOffset : edge.toOffset;
+		const otherSide = end === "from" ? edge.toSide : edge.fromSide;
+		const otherOffset = end === "from" ? edge.toOffset : edge.fromOffset;
+		endpointDragRef.current = {
+			pointerId: event.pointerId,
+			origFrom: edge.from,
+			origTo: edge.to,
+			end,
+			otherSide,
+			otherOffset,
+		};
+		const initial = {
+			origFrom: edge.from,
+			origTo: edge.to,
+			end,
+			nodeId,
+			side,
+			offset,
+			otherSide,
+			otherOffset,
+			snappedToMid: Math.abs(offset - 0.5) < 0.005,
+		};
+		endpointDraftRef.current = initial;
+		setEndpointDraft(initial);
+		event.currentTarget.setPointerCapture(event.pointerId);
+	};
+
+	const onEndpointMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+		const drag = endpointDragRef.current;
+		if (drag === null || event.pointerId !== drag.pointerId) return;
+		const point = toWorld(event.clientX, event.clientY);
+		const origNodeId = drag.end === "from" ? drag.origFrom : drag.origTo;
+		const otherNodeId = drag.end === "from" ? drag.origTo : drag.origFrom;
+
+		// 优先看鼠标是否落在了另一张合法卡片上（支持拖端点换绑节点）；否则一直贴合在原卡片四边
+		let targetNodeId = origNodeId;
+		const under = nodeUnder(event.clientX, event.clientY);
+		if (under !== null && under !== otherNodeId) {
+			targetNodeId = under;
+		} else {
+			const origRect = rectOfNode(origNodeId);
+			const origDist = origRect ? distanceToRect(point, origRect) : Infinity;
+			const switchThreshold = 44 / viewRef.current.k;
+			if (origDist > switchThreshold) {
+				let bestOther: { id: string; dist: number } | null = null;
+				for (const node of level.nodes) {
+					if (node.id === otherNodeId || node.id === origNodeId) continue;
+					const rect = rectOfNode(node.id);
+					if (!rect) continue;
+					const d = distanceToRect(point, rect);
+					if (d < 20 / viewRef.current.k && (bestOther === null || d < bestOther.dist)) {
+						bestOther = { id: node.id, dist: d };
+					}
+				}
+				if (bestOther !== null) targetNodeId = bestOther.id;
+			}
+		}
+
+		const rect = rectOfNode(targetNodeId);
+		if (!rect) return;
+		const snapped = snapPointToRectEdge(point, rect, {
+			lockMidpoint: event.shiftKey,
+			midSnapWorld: 5 / viewRef.current.k,
+		});
+		const next = {
+			origFrom: drag.origFrom,
+			origTo: drag.origTo,
+			end: drag.end,
+			nodeId: targetNodeId,
+			side: snapped.side,
+			offset: snapped.offset,
+			otherSide: drag.otherSide,
+			otherOffset: drag.otherOffset,
+			snappedToMid: snapped.snappedToMid,
+		};
+		endpointDraftRef.current = next;
+		setEndpointDraft(next);
+	};
+
+	const onEndpointUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+		const drag = endpointDragRef.current;
+		if (drag === null || event.pointerId !== drag.pointerId) return;
+		endpointDragRef.current = null;
+		const draft = endpointDraftRef.current;
+		endpointDraftRef.current = null;
+		setEndpointDraft(null);
+		if (draft === null || conversationId === null) return;
+
+		const nextFrom = draft.end === "from" ? draft.nodeId : drag.origFrom;
+		const nextTo = draft.end === "to" ? draft.nodeId : drag.origTo;
+		if (nextFrom === nextTo) return;
+		const rebound = nextFrom !== drag.origFrom || nextTo !== drag.origTo;
+		if (rebound && level.edges.some((edge) => edge.from === nextFrom && edge.to === nextTo)) return;
+
+		const draggedOffset = draft.snappedToMid ? null : draft.offset;
+		const lockedOtherOffset = Math.abs(draft.otherOffset - 0.5) < 0.005 ? null : draft.otherOffset;
+		// 两端坐标一起固化：你拖起点，终点纹丝不动；你拖终点，起点纹丝不动
+		canvasLink(
+			conversationId,
+			nextFrom,
+			nextTo,
+			{
+				...(draft.end === "from"
+					? {
+							fromSide: draft.side,
+							fromOffset: draggedOffset,
+							toSide: draft.otherSide,
+							toOffset: lockedOtherOffset,
+						}
+					: {
+							fromSide: draft.otherSide,
+							fromOffset: lockedOtherOffset,
+							toSide: draft.side,
+							toOffset: draggedOffset,
+						}),
+				...(rebound ? { replaceFrom: drag.origFrom, replaceTo: drag.origTo } : {}),
+			},
+			parentId ?? undefined,
+		);
+		if (rebound) setChosenEdge({ from: nextFrom, to: nextTo });
 	};
 
 	const endPointer = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -2496,6 +2789,121 @@ export function CanvasView({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [ask?.nodeIds.join(","), ask?.parentId ?? "", ask !== null]);
 
+	/**
+	 * 把「就这几步说两句」弹窗夹进画布可视范围内：
+	 * - 初次打开 / 候选建议异步回来撑高 / 文本框被拉高 / 视口缩小时，都按真实宽高自动避让底边与右边；
+	 * - 未手动拖动前若下方放不下，优先翻到点击点上方，减少挡住卡片与底部被裁的情况。
+	 */
+	const clampAskBox = useCallback(
+		(anchorX: number, anchorY: number, allowFlip: boolean) => {
+			const host = rootRef.current;
+			const box = askElRef.current;
+			if (host === null || box === null) return;
+			const EDGE = 8;
+			const frameW = host.clientWidth;
+			const frameH = host.clientHeight;
+			const w = box.offsetWidth || 288;
+			const h = box.offsetHeight || 220;
+			const maxX = Math.max(EDGE, frameW - w - EDGE);
+			const maxY = Math.max(EDGE, frameH - h - EDGE);
+			const clampCoord = (x: number, y: number) => ({
+				x: Math.min(Math.max(EDGE, x), maxX),
+				y: Math.min(Math.max(EDGE, y), maxY),
+			});
+
+			setAskPos((current) => {
+				if (!askMovedRef.current || current === null) {
+					const rawY =
+						allowFlip && anchorY + h > frameH - EDGE && anchorY - h - 10 >= EDGE ? anchorY - h - 10 : anchorY;
+					const next = clampCoord(anchorX, rawY);
+					if (current !== null && current.x === next.x && current.y === next.y) return current;
+					return next;
+				}
+				const clamped = clampCoord(current.x, current.y);
+				if (current.x === clamped.x && current.y === clamped.y) return current;
+				return clamped;
+			});
+		},
+		[],
+	);
+
+	const askOpenKey = ask === null ? "" : `${ask.x}:${ask.y}:${ask.nodeIds.join(",")}:${ask.parentId ?? ""}`;
+	useLayoutEffect(() => {
+		if (ask === null) {
+			askMovedRef.current = false;
+			askDragRef.current = null;
+			setAskDragging(false);
+			setAskPos(null);
+			return;
+		}
+		askMovedRef.current = false;
+		clampAskBox(ask.x, ask.y, true);
+		// 打开新弹窗时重置位置并按真实高度避让
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [askOpenKey, clampAskBox]);
+
+	useLayoutEffect(() => {
+		if (ask === null) return;
+		clampAskBox(ask.x, ask.y, !askMovedRef.current);
+		const box = askElRef.current;
+		const host = rootRef.current;
+		if (typeof ResizeObserver === "undefined" || (box === null && host === null)) return;
+		const observer = new ResizeObserver(() => {
+			if (askDragRef.current !== null) return;
+			clampAskBox(ask.x, ask.y, !askMovedRef.current);
+		});
+		if (box !== null) observer.observe(box);
+		if (host !== null) observer.observe(host);
+		return () => observer.disconnect();
+		// suggestions 变化或弹窗/画布尺寸变化时持续确保不被挡住
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [ask !== null, ask?.x, ask?.y, suggestions.length, suggesting, clampAskBox]);
+
+	const beginAskDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		if (event.button !== 0) return;
+		// 点在按钮、输入框、链接等交互控件上时走原操作，不触发拖拽
+		if ((event.target as HTMLElement).closest("button, textarea, input, select, a") !== null) return;
+		const host = rootRef.current;
+		if (host === null) return;
+		const box = event.currentTarget.getBoundingClientRect();
+		const frame = host.getBoundingClientRect();
+		askDragRef.current = {
+			pointerId: event.pointerId,
+			dx: event.clientX - box.left,
+			dy: event.clientY - box.top,
+		};
+		askMovedRef.current = true;
+		setAskDragging(true);
+		setAskPos({ x: box.left - frame.left, y: box.top - frame.top });
+		event.currentTarget.setPointerCapture(event.pointerId);
+		event.stopPropagation();
+	}, []);
+
+	const moveAskDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		const drag = askDragRef.current;
+		const host = rootRef.current;
+		if (drag === null || drag.pointerId !== event.pointerId || host === null) return;
+		const EDGE = 8;
+		const frame = host.getBoundingClientRect();
+		const box = event.currentTarget.getBoundingClientRect();
+		const maxX = Math.max(EDGE, frame.width - box.width - EDGE);
+		const maxY = Math.max(EDGE, frame.height - box.height - EDGE);
+		setAskPos({
+			x: Math.min(Math.max(EDGE, event.clientX - frame.left - drag.dx), maxX),
+			y: Math.min(Math.max(EDGE, event.clientY - frame.top - drag.dy), maxY),
+		});
+		event.stopPropagation();
+	}, []);
+
+	const endAskDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+		if (askDragRef.current === null || askDragRef.current.pointerId !== event.pointerId) return;
+		askDragRef.current = null;
+		setAskDragging(false);
+		if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+			event.currentTarget.releasePointerCapture(event.pointerId);
+		}
+	}, []);
+
 	/** 把「选区 + 我的要求」拼成一条消息发给 agent（带上子计划作用域，并区分当前引擎是否有 canvas 工具） */
 	const sendAsk = useCallback(() => {
 		if (ask === null || conversationId === null) return;
@@ -2798,6 +3206,9 @@ export function CanvasView({
 			setChosenEdge(null);
 			setLinkPick(null);
 			setLinking(null);
+			endpointDragRef.current = null;
+			endpointDraftRef.current = null;
+			setEndpointDraft(null);
 		}
 		return () => {
 			if (chainGuard.current !== null) window.clearTimeout(chainGuard.current);
@@ -3191,13 +3602,9 @@ export function CanvasView({
 		];
 		return level.edges
 			.map((edge) => {
-				const from = posById.get(edge.from);
-				const to = posById.get(edge.to);
-				if (!from || !to) return null;
+				if (!posById.has(edge.from) || !posById.has(edge.to)) return null;
 				const fromStatus = statusById.get(edge.from) ?? "todo";
 				const toStatus = statusById.get(edge.to) ?? "todo";
-				const fromHeight = heightById.get(edge.from) ?? 84;
-				const toHeight = heightById.get(edge.to) ?? 84;
 				const tone =
 					toStatus === "done"
 						? "done"
@@ -3208,174 +3615,77 @@ export function CanvasView({
 								: "idle";
 				const draft =
 					curveDraft !== null && curveDraft.from === edge.from && curveDraft.to === edge.to ? curveDraft : null;
-				// 服务端持久化的手拉弧度与左右端口是针对自由「卡片」坐标调的；切到导图/时间线/流程图/泳道等派生视图时不混入，保证自动排布分支对称利落
-				const useSavedManual = style === "card";
-				const curve = draft !== null ? { dx: draft.dx, dy: draft.dy } : useSavedManual ? edge.curve : undefined;
+				const endDraft =
+					endpointDraft !== null && endpointDraft.origFrom === edge.from && endpointDraft.origTo === edge.to
+						? endpointDraft
+						: null;
+				const liveFromId = endDraft?.end === "from" ? endDraft.nodeId : edge.from;
+				const liveToId = endDraft?.end === "to" ? endDraft.nodeId : edge.to;
+				const liveFrom = posById.get(liveFromId);
+				const liveTo = posById.get(liveToId);
+				if (!liveFrom || !liveTo) return null;
+				const liveFromHeight = heightById.get(liveFromId) ?? 84;
+				const liveToHeight = heightById.get(liveToId) ?? 84;
 
-				// 纵向流程图默认从源卡片底边中点出发、目标卡片顶边中点进入；回跳边走右侧外绕回弧
-				if (style === "flowchart" && (!useSavedManual || (edge.fromSide === undefined && edge.toSide === undefined))) {
-					const downward = to.y >= from.y + fromHeight - 12;
-					let sx: number;
-					let sy: number;
-					let tipX: number;
-					let tipY: number;
-					let c1x: number;
-					let c1y: number;
-					let c2x: number;
-					let c2y: number;
-					if (downward) {
-						sx = from.x + mainNodeWidth / 2;
-						sy = from.y + fromHeight;
-						tipX = to.x + mainNodeWidth / 2;
-						tipY = to.y - ARROW_GAP;
-						if (curve !== undefined) {
-							const rawCx = (sx + tipX) / 2 + curve.dx;
-							const rawCy = (sy + tipY) / 2 + curve.dy;
-							const minSpanY = Math.max(16, (tipY - sy) * 0.2);
-							const clampedCy = Math.max(sy + minSpanY, Math.min(tipY - minSpanY, rawCy));
-							const maxDx = Math.max(24, Math.abs(tipY - clampedCy) * 0.9);
-							const clampedCx = tipX + Math.max(-maxDx, Math.min(maxDx, rawCx - tipX));
-							c1x = sx + (2 / 3) * (clampedCx - sx);
-							c1y = sy + (2 / 3) * (clampedCy - sy);
-							c2x = tipX + (2 / 3) * (clampedCx - tipX);
-							c2y = tipY + (2 / 3) * (clampedCy - tipY);
-						} else {
-							const bendY = Math.min(84, Math.max(20, (tipY - sy) * 0.46));
-							c1x = sx;
-							c1y = sy + bendY;
-							c2x = tipX;
-							c2y = tipY - bendY;
-						}
-					} else {
-						sx = from.x + mainNodeWidth;
-						sy = from.y + fromHeight / 2;
-						tipX = to.x + mainNodeWidth + ARROW_GAP;
-						tipY = to.y + toHeight / 2;
-						const outerX = Math.max(sx, tipX) + 52;
-						c1x = outerX;
-						c1y = sy;
-						c2x = outerX;
-						c2y = tipY;
-					}
-					const atV = (t: number): Pos => {
-						const u = 1 - t;
-						return {
-							x: u * u * u * sx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * tipX,
-							y: u * u * u * sy + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * tipY,
-						};
-					};
-					return {
-						key: `${edge.from}->${edge.to}`,
-						from: edge.from,
-						to: edge.to,
-						d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tipX} ${tipY}`,
-						label: edge.label,
-						tone,
-						mid: atV(0.5),
-						kill: atV(0.32),
-						ends: { sx, sy, ex: tipX, ey: tipY },
-						joint: { x: tipX, y: tipY, side: "top" },
-					};
-				}
+				// 自由「卡片」视图保留手拉弧度与四边锚点；其它派生视图若用户手动设过四边锚点同样尊重
+				const useSavedCurve = style === "card";
+				const curve = draft !== null ? { dx: draft.dx, dy: draft.dy } : useSavedCurve ? edge.curve : undefined;
+				const manualFromSide =
+					endDraft !== null ? (endDraft.end === "from" ? endDraft.side : endDraft.otherSide) : edge.fromSide;
+				const manualToSide =
+					endDraft !== null ? (endDraft.end === "to" ? endDraft.side : endDraft.otherSide) : edge.toSide;
+				const manualFromOffset =
+					endDraft !== null ? (endDraft.end === "from" ? endDraft.offset : endDraft.otherOffset) : edge.fromOffset;
+				const manualToOffset =
+					endDraft !== null ? (endDraft.end === "to" ? endDraft.offset : endDraft.otherOffset) : edge.toOffset;
 
-				// 同列或水平区间重叠：若用户未显式指定左右侧，走「同侧外缘弧线」（右出右进）
-				const overlapX = from.x < to.x + mainNodeWidth - 24 && to.x < from.x + mainNodeWidth - 24;
-				const backwards = !overlapX && to.x + mainNodeWidth <= from.x + 24;
-				const defaultFromSide = overlapX ? "right" : backwards ? "left" : "right";
-				const defaultToSide = overlapX ? "right" : backwards ? "right" : "left";
-				const exitRight = ((useSavedManual ? edge.fromSide : undefined) ?? defaultFromSide) === "right";
-				const entryRight = ((useSavedManual ? edge.toSide : undefined) ?? defaultToSide) === "right";
-				const y1 = from.y + fromHeight / 2;
-				const y2 = to.y + toHeight / 2;
-				const sx = exitRight ? from.x + mainNodeWidth : from.x;
-				const ex = entryRight ? to.x + mainNodeWidth : to.x;
-				const tip = entryRight ? ex + ARROW_GAP : ex - ARROW_GAP;
-				const chordMidX = (sx + ex) / 2;
-				const chordMidY = (y1 + y2) / 2;
-				let c1x: number;
-				let c1y: number;
-				let c2x: number;
-				let c2y: number;
-				if (curve !== undefined) {
-					// 单拱二次升阶贝塞尔：将控制点 X 约束在起止区间内（零拐点、X 单调不回折），同时限制入卡斜率防止箭头竖直扎边
-					const rawCx = chordMidX + curve.dx;
-					const rawCy = chordMidY + curve.dy;
-					let clampedCx = rawCx;
-					if (exitRight && !entryRight && tip > sx + 36) {
-						const margin = Math.min(24, (tip - sx) * 0.25);
-						clampedCx = Math.max(sx + margin, Math.min(tip - margin, rawCx));
-					} else if (!exitRight && entryRight && sx > tip + 36) {
-						const margin = Math.min(24, (sx - tip) * 0.25);
-						clampedCx = Math.max(tip + margin, Math.min(sx - margin, rawCx));
-					}
-					const maxEndDy = Math.max(28, Math.abs(clampedCx - tip) * 0.95);
-					const clampedCy = y2 + Math.max(-maxEndDy, Math.min(maxEndDy, rawCy - y2));
-					c1x = sx + (2 / 3) * (clampedCx - sx);
-					c1y = y1 + (2 / 3) * (clampedCy - y1);
-					c2x = tip + (2 / 3) * (clampedCx - tip);
-					c2y = y2 + (2 / 3) * (clampedCy - y2);
-				} else if (exitRight === entryRight) {
-					// 同侧连接（同列上下或用户手动同侧连）：贴着卡片外侧划一道干净的小弧
-					const spanY = Math.abs(y2 - y1);
-					const arch = Math.min(84, Math.max(36, spanY * 0.28));
-					const outerX = exitRight ? Math.max(sx, tip) + arch : Math.min(sx, tip) - arch;
-					c1x = outerX;
-					c1y = y1;
-					c2x = outerX;
-					c2y = y2;
-				} else {
-					// 跨列常规连接：控制臂严格不超过 0.46 * spanX，近距离分支也绝不交叉回折
-					const spanX = Math.abs(tip - sx);
-					const bend = Math.min(120, Math.max(18, spanX * 0.46));
-					c1x = sx + bend * (exitRight ? 1 : -1);
-					c1y = y1;
-					c2x = tip + bend * (entryRight ? 1 : -1);
-					c2y = y2;
-					// 仅当真正跨越至少一整列（中间有足够宽度摆得下障碍卡片）时才做对称绕行，相邻列绝不误触发驼峰绕行
-					if (spanX > mainNodeWidth + 32) {
-						const minX = Math.min(sx, tip) + 16;
-						const maxX = Math.max(sx, tip) - 16;
-						const padY = 18;
-						const blockers = boxes.filter((box) => {
-							if (box.id === edge.from || box.id === edge.to || box.id === `sub-group:${edge.from}`) return false;
-							if (box.right <= minX || box.left >= maxX) return false;
-							const tAtBox = ((box.left + box.right) / 2 - sx) / (tip - sx || 1);
-							const lineY = y1 + (y2 - y1) * Math.max(0, Math.min(1, tAtBox));
-							return lineY >= box.top - padY && lineY <= box.bottom + padY;
-						});
-						if (blockers.length > 0) {
-							const topClear = Math.min(...blockers.map((b) => b.top)) - 26;
-							const bottomClear = Math.max(...blockers.map((b) => b.bottom)) + 26;
-							const midY = (y1 + y2) / 2;
-							const bypassY = Math.abs(topClear - midY) <= Math.abs(bottomClear - midY) ? topClear : bottomClear;
-							c1y = bypassY;
-							c2y = bypassY;
-						}
-					}
-				}
-				/** 曲线上 t 处的点 */
-				const at = (t: number): Pos => {
-					const u = 1 - t;
-					return {
-						x: u * u * u * sx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * tip,
-						y: u * u * u * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y2,
-					};
-				};
+				const geom = computeEdgeGeometry({
+					fromId: liveFromId,
+					toId: liveToId,
+					fromRect: {
+						left: liveFrom.x,
+						top: liveFrom.y,
+						right: liveFrom.x + mainNodeWidth,
+						bottom: liveFrom.y + liveFromHeight,
+					},
+					toRect: {
+						left: liveTo.x,
+						top: liveTo.y,
+						right: liveTo.x + mainNodeWidth,
+						bottom: liveTo.y + liveToHeight,
+					},
+					fromSide: manualFromSide,
+					toSide: manualToSide,
+					fromOffset: manualFromOffset,
+					toOffset: manualToOffset,
+					curve,
+					preferVertical: style === "flowchart",
+					arrowGap: ARROW_GAP,
+					boxes,
+					nodeWidth: mainNodeWidth,
+				});
+				const hasManual =
+					edge.fromSide !== undefined ||
+					edge.toSide !== undefined ||
+					edge.fromOffset !== undefined ||
+					edge.toOffset !== undefined ||
+					edge.curve !== undefined;
 				return {
 					key: `${edge.from}->${edge.to}`,
 					from: edge.from,
 					to: edge.to,
-					d: `M ${sx} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${tip} ${y2}`,
+					d: geom.d,
 					label: edge.label,
 					tone,
-					/** 线的"肚子"（t=0.5）：拖弧度的把手钉在这儿 */
-					mid: at(0.5),
-					/** ✕ 放在靠近起点那一截（t=0.32），别和把手撞在一起 */
-					kill: at(0.32),
-					/** 两端点：拖把手时用它反推控制点 */
-					ends: { sx, sy: y1, ex: tip, ey: y2 },
-					/** 实际入边贴卡坐标：画汇合圆点用，左右侧都准确贴边 */
-					joint: { x: ex, y: y2, side: entryRight ? "right" : "left" },
+					mid: geom.mid,
+					kill: geom.kill,
+					ends: geom.ends,
+					joint: geom.joint,
+					fromSide: geom.fromSide,
+					toSide: geom.toSide,
+					fromOffset: geom.fromOffset,
+					toOffset: geom.toOffset,
+					hasManual,
 				};
 			})
 			.filter(
@@ -3391,10 +3701,17 @@ export function CanvasView({
 					mid: Pos;
 					kill: Pos;
 					ends: { sx: number; sy: number; ex: number; ey: number };
-					joint: { x: number; y: number; side: string };
+					joint: { x: number; y: number; side: CanvasEdgeSide };
+					fromSide: CanvasEdgeSide;
+					toSide: CanvasEdgeSide;
+					fromOffset: number;
+					toOffset: number;
+					manualFromSide: CanvasEdgeSide | undefined;
+					manualToSide: CanvasEdgeSide | undefined;
+					hasManual: boolean;
 				} => edge !== null,
 			);
-	}, [curveDraft, doc, far, heights, inlineSubGroups, level, mainNodeWidth, posOf, style]);
+	}, [curveDraft, doc, endpointDraft, far, heights, inlineSubGroups, level, mainNodeWidth, posOf, style]);
 
 	/** 当前聚焦节点（鼠标悬停优先，其次单选中的节点）：用于连线关联高亮与无关线淡化 */
 	const focusNodeId = hoveredNodeId ?? (selected.length === 1 ? (selected[0] ?? null) : null);
@@ -3663,9 +3980,10 @@ export function CanvasView({
 										onPointerLeave={() => dropEdge(edge.key)}
 										/* 不让视口把这一下当成平移：指针被视口捕获后 click 会落到视口上，线就永远选不中 */
 										onPointerDown={(event) => event.stopPropagation()}
-										/* 点一下 = 选中这条线（选中之后 ✕ / Delete / 右键都能删） */
+										/* 点一下 = 选中这条线（选中之后 ✕ / Delete / 右键都能删），同时清掉卡片选区 */
 										onClick={(event) => {
 											event.stopPropagation();
+											setSelected([]);
 											setChosenEdge({ from: edge.from, to: edge.to });
 										}}
 										/* 右键直接删：和思维导图里一样，线没有别的可改的东西 */
@@ -3676,24 +3994,72 @@ export function CanvasView({
 										}}
 									/>
 								))}
-								{/* 正在手画的那一条：虚线跟着指针跑，松开就连上 */}
+								{/* 正在手画的那一条：四边法线虚线跟着指针跑，悬停目标卡时实时磁吸预览 */}
 								{linking !== null
 									? (() => {
-											const source = level.nodes.find((node) => node.id === linking.from);
-											if (source === undefined) return null;
-											const origin = posOf(source);
-											const height = nodeElsRef.current.get(source.id)?.offsetHeight ?? heights[source.id] ?? 84;
-											// 从哪颗圆点拖出来的，临时线就从那条边出发
-											const sx = linking.fromSide === "right" ? origin.x + mainNodeWidth : origin.x;
-											const sy = origin.y + height / 2;
-											const bend = Math.max(48, Math.abs(linking.x - sx) * 0.45);
-											const exitSign = linking.fromSide === "right" ? 1 : -1;
-											const entrySign = linking.x >= sx ? -1 : 1;
+											const fromRect = rectOfNode(linking.from);
+											if (fromRect === null) return null;
+											const targetRect = linking.target ? rectOfNode(linking.target) : null;
+											const targetSnap =
+												targetRect && linking.targetSide
+													? {
+															side: linking.targetSide,
+															point: anchorPoint(
+																targetRect,
+																linking.targetSide,
+																linking.targetOffset ?? 0.5,
+																0,
+															),
+														}
+													: null;
+											const d = computeTempLinkPath({
+												fromRect,
+												fromSide: linking.fromSide,
+												cursor: { x: linking.x, y: linking.y },
+												targetSnap,
+											});
 											return (
-												<path
-													className="canvas-edge-temp"
-													d={`M ${sx} ${sy} C ${sx + bend * exitSign} ${sy}, ${linking.x + bend * entrySign} ${linking.y}, ${linking.x} ${linking.y}`}
-												/>
+												<>
+													<path className="canvas-edge-temp" d={d} />
+													{targetRect && linking.targetSide ? (() => {
+														const seg = edgeSegmentOfRect(targetRect, linking.targetSide);
+														return (
+															<line
+																className="canvas-edge-snap-bar"
+																x1={seg.x1}
+																y1={seg.y1}
+																x2={seg.x2}
+																y2={seg.y2}
+															/>
+														);
+													})() : null}
+												</>
+											);
+										})()
+									: null}
+								{/* 拖动选中连线的起点/箭头时：高亮当前磁吸的卡片边与中点刻度 */}
+								{endpointDraft !== null
+									? (() => {
+											const rect = rectOfNode(endpointDraft.nodeId);
+											if (rect === null) return null;
+											const seg = edgeSegmentOfRect(rect, endpointDraft.side);
+											const midPt = anchorPoint(rect, endpointDraft.side, 0.5, 0);
+											return (
+												<>
+													<line
+														className="canvas-edge-snap-bar"
+														x1={seg.x1}
+														y1={seg.y1}
+														x2={seg.x2}
+														y2={seg.y2}
+													/>
+													<circle
+														className={`canvas-edge-snap-mid${endpointDraft.snappedToMid ? " is-hit" : ""}`}
+														cx={midPt.x}
+														cy={midPt.y}
+														r={endpointDraft.snappedToMid ? 4.2 : 2.6}
+													/>
+												</>
 											);
 										})()
 									: null}
@@ -3842,36 +4208,33 @@ export function CanvasView({
 								{/* 缩略时的顺序号：标题也一起留在卡上（见 canvas.css 的 is-far 那一段），编号负责对顺序 */}
 								<span className="canvas-node-index">{index + 1}</span>
 								{/*
-								 * 两颗圆点（左 / 右）：从哪边拖出去，线就从哪条边出。
-								 * 只有右边一颗时，想把线从卡片左边引出来只能靠自动判断，做不到
-								 * （用户 2026-11-27：「2 个卡片相联时，可以指定连的是左边还是右边」）。
+								 * 四边锚点圆点（上 / 右 / 下 / 左）：平时隐藏，悬停卡片或连线时浮现；
+								 * 从哪条边拖出去，线就沿该边外法线干净出射。
 								 */}
 								{canDrag && style !== "kanban" && style !== "checklist" ? (
 									<>
-										<span
-											className="canvas-node-port is-left"
-											role="button"
-											tabIndex={-1}
-											title={t("从左边连出一条线", "Link from the left edge")}
-											onPointerDown={(event) => beginLink(event, node.id, "left")}
-											onPointerMove={moveLink}
-											onPointerUp={endLink}
-											onPointerCancel={() => setLinking(null)}
-											onDoubleClick={(event) => event.stopPropagation()}
-											aria-label={t("从左边连一条依赖线", "Draw a dependency from the left")}
-										/>
-										<span
-											className="canvas-node-port is-right"
-											role="button"
-											tabIndex={-1}
-											title={t("从右边连出一条线", "Link from the right edge")}
-											onPointerDown={(event) => beginLink(event, node.id, "right")}
-											onPointerMove={moveLink}
-											onPointerUp={endLink}
-											onPointerCancel={() => setLinking(null)}
-											onDoubleClick={(event) => event.stopPropagation()}
-											aria-label={t("从右边连一条依赖线", "Draw a dependency from the right")}
-										/>
+										{(
+											[
+												{ side: "top", zh: "从上边连出一条线", en: "Link from the top edge" },
+												{ side: "right", zh: "从右边连出一条线", en: "Link from the right edge" },
+												{ side: "bottom", zh: "从下边连出一条线", en: "Link from the bottom edge" },
+												{ side: "left", zh: "从左边连出一条线", en: "Link from the left edge" },
+											] as const
+										).map((port) => (
+											<span
+												key={port.side}
+												className={`canvas-node-port is-${port.side}`}
+												role="button"
+												tabIndex={-1}
+												title={t(port.zh, port.en)}
+												onPointerDown={(event) => beginLink(event, node.id, port.side)}
+												onPointerMove={moveLink}
+												onPointerUp={endLink}
+												onPointerCancel={() => setLinking(null)}
+												onDoubleClick={(event) => event.stopPropagation()}
+												aria-label={t(port.zh, port.en)}
+											/>
+										))}
 									</>
 								) : null}
 								{editing !== null && editing.id === node.id && editing.parentId === parentId ? (
@@ -4260,39 +4623,131 @@ export function CanvasView({
 						}),
 					)}
 					{/*
-					 * 线的 ✕：鼠标停在某条线上（悬停热区，带 260ms 宽限）才出现。
-					 * 为什么不放在 svg 里：svg 只有 1×1px 且 pointer-events:none（卡片才能被点中），
-					 * 按钮必须是一个能吃的 HTML 元素 —— 放在世界层里，跟着一起缩放。
+					 * 选中连线的交互控件：
+					 *   1. 起点 / 箭头两端把手：拖它沿卡片四边磁吸换边与滑动微调（按 Shift 锁中点），拖到别的卡可换绑；
+					 *   2. 中点弧度把手：拖它弯折曲线（双击复位）；
+					 *   3. 极简悬浮方向条：一键切换起点/终点的 自动/上/下/左/右、复位或删除。
 					 */}
-					{edges.map((edge) =>
-						chosenEdge?.from === edge.from && chosenEdge?.to === edge.to ? (
-							/* 弧度把手：拖动它把线拉成任意形状（双击复位成默认 S 形） */
-							<button
-								key={`curve-${edge.key}`}
-								type="button"
-								className="canvas-edge-curve"
-								style={{ left: edge.mid.x, top: edge.mid.y }}
-								title={t("拖动我，把线拉成你要的形状（双击复位）", "Drag to bend the line (double-click to reset)")}
-								onPointerDown={(event) => onCurveDown(event, edge)}
-								onPointerMove={onCurveMove}
-								onPointerUp={onCurveUp}
-								onPointerCancel={() => {
-									curveDragRef.current = null;
-									setCurveDraft(null);
-								}}
-								onDoubleClick={(event) => {
-									event.stopPropagation();
-									if (conversationId !== null)
-										canvasCurve(conversationId, edge.from, edge.to, null, parentId ?? undefined);
-								}}
-								onPointerEnter={() => keepEdge(edge.key)}
-								onPointerLeave={() => dropEdge(edge.key)}
-								aria-label={t("调整线的弧度", "Bend the line")}
-							/>
-						) : null,
-					)}
-					{edges.map((edge) =>
-						hoverEdge === edge.key || (chosenEdge?.from === edge.from && chosenEdge?.to === edge.to) ? (
+					{edges.map((edge) => {
+						const isChosen = chosenEdge?.from === edge.from && chosenEdge?.to === edge.to;
+						if (!isChosen) return null;
+						const isDraggingEndpoint =
+							endpointDraft !== null && endpointDraft.origFrom === edge.from && endpointDraft.origTo === edge.to;
+						const isDraggingCurve =
+							curveDraft !== null && curveDraft.from === edge.from && curveDraft.to === edge.to;
+						const resetEdge = () => {
+							if (conversationId === null) return;
+							canvasLink(
+								conversationId,
+								edge.from,
+								edge.to,
+								{ fromSide: null, toSide: null, fromOffset: null, toOffset: null, resetCurve: true },
+								parentId ?? undefined,
+							);
+						};
+						return (
+							<div key={`controls-${edge.key}`} className="canvas-edge-controls-layer">
+								{canDrag && style !== "kanban" && style !== "checklist" ? (
+									<>
+										<button
+											type="button"
+											className={`canvas-edge-endpoint is-start${isDraggingEndpoint && endpointDraft?.end === "from" ? " is-dragging" : ""}`}
+											style={{ left: edge.ends.sx, top: edge.ends.sy }}
+											title={t("按住拖动：把起点移到卡片上/下/左/右任意边", "Drag to move start to any card edge")}
+											onPointerDown={(event) => onEndpointDown(event, edge, "from")}
+											onPointerMove={onEndpointMove}
+											onPointerUp={onEndpointUp}
+											onPointerCancel={() => {
+												endpointDragRef.current = null;
+												endpointDraftRef.current = null;
+												setEndpointDraft(null);
+											}}
+											onPointerEnter={() => keepEdge(edge.key)}
+											onPointerLeave={() => dropEdge(edge.key)}
+											aria-label={t("拖动调整连线起点位置", "Drag edge start anchor")}
+										/>
+										<button
+											type="button"
+											className={`canvas-edge-endpoint is-end${isDraggingEndpoint && endpointDraft?.end === "to" ? " is-dragging" : ""}`}
+											style={{ left: edge.joint.x, top: edge.joint.y }}
+											title={t("按住拖动：把箭头移到卡片上/下/左/右任意边", "Drag to move arrow to any card edge")}
+											onPointerDown={(event) => onEndpointDown(event, edge, "to")}
+											onPointerMove={onEndpointMove}
+											onPointerUp={onEndpointUp}
+											onPointerCancel={() => {
+												endpointDragRef.current = null;
+												endpointDraftRef.current = null;
+												setEndpointDraft(null);
+											}}
+											onPointerEnter={() => keepEdge(edge.key)}
+											onPointerLeave={() => dropEdge(edge.key)}
+											aria-label={t("拖动调整连线箭头位置", "Drag edge end anchor")}
+										/>
+									</>
+								) : null}
+								{!isDraggingEndpoint ? (
+									<button
+										type="button"
+										className="canvas-edge-curve"
+										style={{ left: edge.mid.x, top: edge.mid.y }}
+										title={t("拖动调整弯度（双击恢复默认）", "Drag to bend (double-click to reset)")}
+										onPointerDown={(event) => onCurveDown(event, edge)}
+										onPointerMove={onCurveMove}
+										onPointerUp={onCurveUp}
+										onPointerCancel={() => {
+											curveDragRef.current = null;
+											setCurveDraft(null);
+										}}
+										onDoubleClick={(event) => {
+											event.stopPropagation();
+											if (conversationId !== null)
+												canvasCurve(conversationId, edge.from, edge.to, null, parentId ?? undefined);
+										}}
+										onPointerEnter={() => keepEdge(edge.key)}
+										onPointerLeave={() => dropEdge(edge.key)}
+										aria-label={t("调整线的弧度", "Bend the line")}
+									/>
+								) : null}
+								{!isDraggingEndpoint && !isDraggingCurve && style !== "kanban" && style !== "checklist" ? (
+									<div
+										className="canvas-edge-toolbar"
+										style={{ left: edge.mid.x, top: edge.mid.y }}
+										onPointerDown={(event) => event.stopPropagation()}
+										onClick={(event) => event.stopPropagation()}
+										onPointerEnter={() => keepEdge(edge.key)}
+										onPointerLeave={() => dropEdge(edge.key)}
+										role="toolbar"
+										aria-label={t("连线操作", "Edge actions")}
+									>
+										{edge.hasManual ? (
+											<>
+												<button
+													type="button"
+													className="canvas-edge-tb-btn"
+													title={t("恢复自动选边和默认弯度", "Reset to auto routing")}
+													onClick={resetEdge}
+												>
+													{t("↺ 恢复自动", "↺ Auto")}
+												</button>
+												<span className="canvas-edge-tb-sep" aria-hidden="true" />
+											</>
+										) : null}
+										<button
+											type="button"
+											className="canvas-edge-tb-btn is-danger"
+											title={t("删掉这条依赖线", "Delete this edge")}
+											onClick={() => unlink(edge.from, edge.to)}
+										>
+											{t("✕ 删除", "✕ Delete")}
+										</button>
+									</div>
+								) : null}
+							</div>
+						);
+					})}
+					{edges.map((edge) => {
+						const isChosen = chosenEdge?.from === edge.from && chosenEdge?.to === edge.to;
+						return hoverEdge === edge.key && !isChosen ? (
 							<button
 								key={`kill-${edge.key}`}
 								type="button"
@@ -4306,8 +4761,8 @@ export function CanvasView({
 							>
 								✕
 							</button>
-						) : null,
-					)}
+						) : null;
+					})}
 				</div>
 				{linkPick !== null ? (
 					<div className="canvas-link-hint" role="status">
@@ -4471,19 +4926,29 @@ export function CanvasView({
 						);
 					})()
 				: null}
-			{/* 「就这几步说两句」：一个小输入框，正文里带上节点 id 和现状发给 agent */}
+			{/* 「就这几步说两句」：一个小输入框，正文里带上节点 id 和现状发给 agent；支持按住标题栏或空白处随意拖动 */}
 			{ask !== null ? (
 				<>
 					<div className="canvas-menu-backdrop" onPointerDown={() => setAsk(null)} />
 					<div
-						className="canvas-ask"
+						ref={askElRef}
+						className={`canvas-ask is-draggable${askDragging ? " is-dragging" : ""}`}
 						style={{
-							left: Math.min(ask.x, (viewportRef.current?.clientWidth ?? 600) - 300),
-							top: Math.min(ask.y, (viewportRef.current?.clientHeight ?? 600) - 150),
+							left: askPos?.x ?? Math.max(8, Math.min(ask.x, (rootRef.current?.clientWidth ?? 600) - 296)),
+							top: askPos?.y ?? Math.max(8, Math.min(ask.y, (rootRef.current?.clientHeight ?? 600) - 260)),
 						}}
+						onPointerDown={beginAskDrag}
+						onPointerMove={moveAskDrag}
+						onPointerUp={endAskDrag}
+						onPointerCancel={endAskDrag}
 					>
-						<div className="canvas-ask-head">
-							<span>{t(`对这 ${ask.nodeIds.length} 步说：`, `About these ${ask.nodeIds.length}:`)}</span>
+						<div className="canvas-ask-head" title={t("按住可拖动位置", "Drag to move")}>
+							<span className="canvas-ask-head-title">
+								<span className="canvas-ask-grip" aria-hidden="true">
+									⋮⋮
+								</span>
+								<span>{t(`对这 ${ask.nodeIds.length} 步说：`, `About these ${ask.nodeIds.length}:`)}</span>
+							</span>
 							<button
 								type="button"
 								className="canvas-ask-refresh"

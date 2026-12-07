@@ -37,6 +37,7 @@ import {
 import { CLAUDE_PROVIDER, summarizeToolInput } from "./claude-map.js";
 import type { EngineMessage } from "./port.js";
 import { isScratchCwd } from "./scratch.js";
+import { fallbackCost } from "../util/pricing-index.js";
 
 /** 标题上限：与适配器一致（超过就截断加省略号） */
 const MAX_TITLE_LENGTH = 128;
@@ -70,7 +71,7 @@ type ClaudeUsage = {
 	cache_creation_input_tokens?: number;
 };
 
-type ClaudeEntry = {
+export type ClaudeEntry = {
 	type?: string;
 	subtype?: string;
 	isSidechain?: boolean;
@@ -471,24 +472,113 @@ export function transcriptToUiMessages(entries: ClaudeEntry[]): UiMessage[] {
 				blocks.push(tool);
 			}
 		}
+		if (typeof message.model === "string" && message.model !== "" && message.model !== "<synthetic>") {
+			pending.model = `${CLAUDE_PROVIDER}/${message.model}`;
+		}
 		const usage = message.usage;
 		if (usage) {
 			const previous = pending.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-			pending.usage = {
-				input: previous.input + Number(usage.input_tokens ?? 0),
-				output: previous.output + Number(usage.output_tokens ?? 0),
-				cacheRead: previous.cacheRead + Number(usage.cache_read_input_tokens ?? 0),
-				cacheWrite: previous.cacheWrite + Number(usage.cache_creation_input_tokens ?? 0),
+			const stepTokens = {
+				input: Number(usage.input_tokens ?? 0),
+				output: Number(usage.output_tokens ?? 0),
+				cacheRead: Number(usage.cache_read_input_tokens ?? 0),
+				cacheWrite: Number(usage.cache_creation_input_tokens ?? 0),
 			};
-		}
-		if (typeof message.model === "string" && message.model !== "" && message.model !== "<synthetic>") {
-			pending.model = `${CLAUDE_PROVIDER}/${message.model}`;
+			const stepCost = fallbackCost(pending.model, stepTokens, ts || Date.now());
+			const cost =
+				previous.cost === undefined && stepCost === undefined ? undefined : (previous.cost ?? 0) + (stepCost ?? 0);
+			pending.usage = {
+				input: previous.input + stepTokens.input,
+				output: previous.output + stepTokens.output,
+				cacheRead: previous.cacheRead + stepTokens.cacheRead,
+				cacheWrite: previous.cacheWrite + stepTokens.cacheWrite,
+				...(cost === undefined ? {} : { cost }),
+			};
 		}
 		pending.endedAt = ts || pending.endedAt;
 	}
 
 	flush();
 	return out;
+}
+
+/** 判断该 user 条目是否包含真人输入文本（区别于纯 `tool_result` 回填行） */
+function isRealUserTurnEntry(entry: ClaudeEntry): boolean {
+	if (entry.isSidechain === true || entry.type !== "user") return false;
+	const content = entry.message?.content;
+	if (typeof content === "string") return userTextOf(content) !== null;
+	if (Array.isArray(content)) {
+		for (const block of content) {
+			if (block.type === "text" && userTextOf([block]) !== null) return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * 按界面点击的消息 `leafUiMessageId` 在源会话 JSONL 条目中截取 `[开头 .. 该轮结束]`：
+ *   - `transcriptToUiMessages` 的助手消息 id 形如 `a-<本轮首条 assistant.uuid>`，
+ *     而 Claude SDK 的 `resumeSessionAt` 需要**本轮最后一条** `SDKAssistantMessage.uuid`（否则本轮的工具调用会被截掉）；
+ *   - 因此找到起点后继续向后扫描到「下一条真人 user 提问之前」的最后一条 `assistant` 条目。
+ */
+export function sliceClaudeForkEntries(
+	entries: ClaudeEntry[],
+	leafUiMessageId?: string,
+): { sliced: ClaudeEntry[]; resumeAtUuid: string | null } {
+	if (entries.length === 0) return { sliced: [], resumeAtUuid: null };
+	if (!leafUiMessageId) return { sliced: [...entries], resumeAtUuid: null };
+
+	const rawId = leafUiMessageId.replace(/^[au]-/, "").trim();
+	let startIndex = entries.findIndex((entry) => entry.isSidechain !== true && entry.uuid === rawId);
+
+	// 兜底：若该行没有 uuid（极端老日志以序号 `a-3` 命名），按 transcriptToUiMessages 位置反查对应轮次
+	if (startIndex < 0) {
+		const ui = transcriptToUiMessages(entries);
+		const uiIdx = ui.findIndex((msg) => msg.id === leafUiMessageId);
+		if (uiIdx >= 0) {
+			const candidate = ui[uiIdx]!;
+			const candidateUuid = candidate.id.replace(/^[au]-/, "").trim();
+			startIndex = entries.findIndex((entry) => entry.isSidechain !== true && entry.uuid === candidateUuid);
+		}
+	}
+	if (startIndex < 0) {
+		throw new Error("找不到要分叉的那条消息（会话可能尚未落盘）");
+	}
+
+	let endIndex = startIndex;
+	let lastAssistantUuid: string | null =
+		entries[startIndex]?.type === "assistant" && typeof entries[startIndex]?.uuid === "string"
+			? (entries[startIndex]!.uuid ?? null)
+			: null;
+
+	for (let i = startIndex + 1; i < entries.length; i += 1) {
+		const entry = entries[i]!;
+		if (isRealUserTurnEntry(entry)) break;
+		endIndex = i;
+		if (entry.isSidechain !== true && entry.type === "assistant" && typeof entry.uuid === "string" && entry.uuid !== "") {
+			lastAssistantUuid = entry.uuid;
+		}
+	}
+
+	if (!lastAssistantUuid) {
+		// 用户点在 user 消息上且其后尚无 assistant：向前取最近一条 assistant uuid
+		for (let i = startIndex; i >= 0; i -= 1) {
+			const entry = entries[i]!;
+			if (entry.isSidechain !== true && entry.type === "assistant" && typeof entry.uuid === "string" && entry.uuid !== "") {
+				lastAssistantUuid = entry.uuid;
+				break;
+			}
+		}
+	}
+	if (!lastAssistantUuid) {
+		throw new Error("分叉位置之前还没有已完成的助手回复，无法按该点分叉");
+	}
+
+	const hasLaterRealTurn = entries.slice(endIndex + 1).some((entry) => isRealUserTurnEntry(entry) || (entry.isSidechain !== true && entry.type === "assistant"));
+	return {
+		sliced: entries.slice(0, endIndex + 1),
+		resumeAtUuid: hasLaterRealTurn ? lastAssistantUuid : lastAssistantUuid,
+	};
 }
 
 /** 转录 → 引擎转录（只留正文，给「续聊」这种只要文本的场合） */
@@ -535,6 +625,8 @@ export function transcriptStats(entries: ClaudeEntry[]): SessionStats {
 		totalTokens: 0,
 		contextTokens: 0,
 	};
+	let estimatedCost = 0;
+	let hasEstimatedCost = false;
 	for (const entry of entries) {
 		if (entry.isSidechain === true) continue;
 		if (entry.type === "user") {
@@ -567,11 +659,24 @@ export function transcriptStats(entries: ClaudeEntry[]): SessionStats {
 		stats.cacheWrite += cacheWrite;
 		stats.totalTokens += input + output + cacheRead + cacheWrite;
 		stats.contextTokens = input + cacheRead + cacheWrite;
+		const rawModel = entry.message?.model;
+		const modelRef =
+			typeof rawModel === "string" && rawModel !== "" && rawModel !== "<synthetic>"
+				? `${CLAUDE_PROVIDER}/${rawModel}`
+				: undefined;
+		const stepCost = fallbackCost(modelRef, { input, output, cacheRead, cacheWrite }, timestampOf(entry) || Date.now());
+		if (stepCost !== undefined) {
+			estimatedCost += stepCost;
+			hasEstimatedCost = true;
+		}
 	}
 	for (const entry of entries) {
 		if (entry.type === "cost-state" && typeof entry.totalCostUSD === "number") {
 			stats.cost = entry.totalCostUSD;
 		}
+	}
+	if (stats.cost === undefined && hasEstimatedCost && estimatedCost > 0) {
+		stats.cost = estimatedCost;
 	}
 	return stats;
 }

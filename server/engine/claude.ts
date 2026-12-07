@@ -57,9 +57,11 @@ import {
 	readTranscriptFile,
 	renameClaudeSession,
 	sessionModelOf,
+	sliceClaudeForkEntries,
 	transcriptStats,
 	transcriptToTranscript,
 	transcriptToUiMessages,
+	type ClaudeEntry,
 } from "./claude-sessions.js";
 import { createClaudeClient, defaultClaudeBin, type ClaudeClient } from "./claude-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
@@ -110,6 +112,7 @@ type ClaudeEngineOptions = {
 	thinkCount?: () => number;
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 };
 
 type ClaudeEngine = EnginePort & { client: ClaudeClient };
@@ -132,6 +135,8 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 
 	const bindings = new Map<string, Binding>();
 	const byEngineSession = new Map<string, string>();
+	/** 分叉新会话在发第一句话落盘前的内存预览条目（落盘后自动切回磁盘 JSONL） */
+	const forkSeedEntries = new Map<string, ClaudeEntry[]>();
 	const active = new Map<string, ActiveTurn>();
 	/** toolCallId → 工具事实（权限请求兜底用：请求体里只有 title，没有真工具名） */
 	const toolFacts = new Map<string, ToolFacts>();
@@ -216,8 +221,16 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	};
 
 	const entriesOf = (conversationId: string) => {
+		const binding = bindingOf(conversationId);
 		const file = fileOf(conversationId);
-		return file ? readTranscriptFile(file) : [];
+		if (file) {
+			if (binding) forkSeedEntries.delete(binding.engineSessionId);
+			return readTranscriptFile(file);
+		}
+		if (binding && forkSeedEntries.has(binding.engineSessionId)) {
+			return forkSeedEntries.get(binding.engineSessionId) ?? [];
+		}
+		return [];
 	};
 
 	/**
@@ -392,7 +405,64 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			const ephemeral = sessionOptions.ephemeral === true;
 			const readOnly = sessionOptions.readOnly === true;
 			const mcpServers = ephemeral || readOnly ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
-			const meta = buildSessionMeta(mcpServers.length > 0, { ephemeral, readOnly });
+			const baseMeta = buildSessionMeta(mcpServers.length > 0, { ephemeral, readOnly });
+
+			// ── 原生分叉：走 ACP `session/fork` + `_meta.claudeCode.options.resumeSessionAt` 截断到指定消息 ──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceBinding = bindingOf(sourceId);
+				const sourceEngineId = sourceBinding?.engineSessionId ?? sourceId;
+				const sourceEntries = entriesOf(sourceId);
+				if (sourceEntries.length === 0) {
+					throw new Error("这条会话还没有落盘的对话记录，不能从它派生分支");
+				}
+				const { sliced, resumeAtUuid } = sliceClaudeForkEntries(sourceEntries, sessionOptions.fork.leafId);
+				const baseClaudeCode = (baseMeta?.claudeCode as { options?: Record<string, unknown> } | undefined)?.options ?? {};
+				const forkMeta: Record<string, unknown> = {
+					...(baseMeta ?? {}),
+					...(resumeAtUuid
+						? {
+								claudeCode: {
+									options: {
+										...baseClaudeCode,
+										resumeSessionAt: resumeAtUuid,
+									},
+								},
+							}
+						: {}),
+				};
+				const forked = await client
+					.request<ClaudeSessionResult>(
+						"session/fork",
+						{
+							sessionId: sourceEngineId,
+							cwd: sessionOptions.workspace,
+							mcpServers,
+							...(Object.keys(forkMeta).length > 0 ? { _meta: forkMeta } : {}),
+						},
+						{ timeoutMs: 120_000 },
+					)
+					.catch((error: unknown) => {
+						throw new Error(friendlyClaudeError(error));
+					});
+				const forkedEngineId = forked?.sessionId;
+				if (!forkedEngineId) throw new Error("Claude Code session/fork 没有返回新 sessionId");
+				if (!ephemeral && !readOnly) options.aliasSession?.(sessionOptions.sessionId, forkedEngineId);
+				forkSeedEntries.set(forkedEngineId, sliced);
+				const forkedBinding: Binding = {
+					engineSessionId: forkedEngineId,
+					cwd: sessionOptions.workspace,
+					live: true,
+					sessionPath: null,
+					models: forked.models ?? {},
+				};
+				bindings.set(forkedEngineId, forkedBinding);
+				byEngineSession.set(forkedEngineId, forkedEngineId);
+				applyModels(forkedBinding, forked.models);
+				return { sessionPath: null, engineSessionId: forkedEngineId, sessionId: forkedEngineId };
+			}
+
+			const meta = baseMeta;
 			const created = await client
 				.request<ClaudeSessionResult>(
 					"session/new",

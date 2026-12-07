@@ -276,3 +276,49 @@ export async function readOpencodeExport(
 export async function deleteOpencodeSession(bin: string, sessionId: string): Promise<void> {
 	await runOpencode(bin, ["session", "delete", sessionId], { timeoutMs: 20_000 });
 }
+
+/**
+ * 调用 OpenCode 官方 CLI `opencode api session.fork` 按排他边界 `before` 原生分叉：
+ *   - `beforeMessageId === null`：整会话分叉；
+ *   - `beforeMessageId !== null`：保留 `beforeMessageId` 之前的全部消息（即 `[开头 .. 点击的那条消息]`）。
+ * 返回 OpenCode 分配的新 `ses_*` 会话 ID。
+ */
+export async function forkOpencodeSession(
+	bin: string,
+	sourceSessionId: string,
+	beforeMessageId: string | null,
+	options: { cwd?: string; timeoutMs?: number } = {},
+): Promise<string> {
+	const body = JSON.stringify(beforeMessageId ? { before: beforeMessageId } : {});
+	const stdout = await runOpencode(
+		bin,
+		["api", "session.fork", "--param", `sessionID=${sourceSessionId}`, "-d", body],
+		{ cwd: options.cwd, timeoutMs: options.timeoutMs ?? 25_000 },
+	);
+	const start = stdout.indexOf("{");
+	if (start < 0) {
+		throw new Error(`opencode session.fork 未返回 JSON：${stdout.trim().slice(0, 160)}`);
+	}
+	const parsed = JSON.parse(stdout.slice(start)) as {
+		id?: unknown;
+		data?: { id?: unknown };
+		message?: unknown;
+		error?: unknown;
+	};
+	const forkedId =
+		typeof parsed.data?.id === "string"
+			? parsed.data.id.trim()
+			: typeof parsed.id === "string"
+				? parsed.id.trim()
+				: "";
+	if (!forkedId) {
+		const reason =
+			typeof parsed.message === "string"
+				? parsed.message
+				: typeof parsed.error === "string"
+					? parsed.error
+					: "opencode session.fork 没有返回新会话 id";
+		throw new Error(reason);
+	}
+	return forkedId;
+}

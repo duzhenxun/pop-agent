@@ -17,6 +17,7 @@ import { shareSnapshot } from "./snapshot-share.ts";
 import type {
 	ApprovalMode,
 	AttachmentRef,
+	CanvasEdgeSide,
 	CanvasNodeStatus,
 	ClientRequest,
 	ClientRequestType,
@@ -869,12 +870,20 @@ export function canvasMoveNodes(
 	});
 }
 
-/** 画布：用户自己画一条依赖线（从一张卡的圆点拖到另一张卡） */
+/** 画布：用户手画依赖线，或拖拽/点击调整已有连线的四边锚点、沿边偏移与换绑目标 */
 export function canvasLink(
 	conversationId: string,
 	from: string,
 	to: string,
-	sides: { fromSide?: "left" | "right"; toSide?: "left" | "right" } = {},
+	sides: {
+		fromSide?: CanvasEdgeSide | null;
+		toSide?: CanvasEdgeSide | null;
+		fromOffset?: number | null;
+		toOffset?: number | null;
+		resetCurve?: boolean;
+		replaceFrom?: string;
+		replaceTo?: string;
+	} = {},
 	parent?: string,
 ): void {
 	if (from === to) return;
@@ -887,6 +896,12 @@ export function canvasLink(
 			to,
 			...(sides.fromSide === undefined ? {} : { fromSide: sides.fromSide }),
 			...(sides.toSide === undefined ? {} : { toSide: sides.toSide }),
+			...(sides.fromOffset === undefined ? {} : { fromOffset: sides.fromOffset }),
+			...(sides.toOffset === undefined ? {} : { toOffset: sides.toOffset }),
+			...(sides.resetCurve === undefined ? {} : { resetCurve: sides.resetCurve }),
+			...(sides.replaceFrom === undefined
+				? {}
+				: { replaceFrom: sides.replaceFrom, replaceTo: sides.replaceTo }),
 			...(parent === undefined ? {} : { parent }),
 		},
 	});

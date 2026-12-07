@@ -20,9 +20,10 @@
  * ⚠️ `user/message` 里大量是**系统注入**（runtime-context / skill-catalog / goal …）：
  * 只有 `source.kind === "user"` 才是真的用户发言，其余一律不进对话区、也不拿来取标题。
  */
-import { existsSync, readFileSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 type DshLogEvent = {
 	type: string;
@@ -252,4 +253,126 @@ export function deleteDshSession(sessionRoot: string, sessionId: string, cwd?: s
 		}
 	}
 	return removed;
+}
+
+/** 将新派生的会话 id 追加进 `<DSH_HOME>/storages/workspace.json` 对应目录（尽力而为，不影响主流程） */
+function registerDshWorkspaceSession(dshHome: string | undefined, cwd: string, sessionId: string): void {
+	if (!dshHome) return;
+	const file = join(dshHome, "storages", "workspace.json");
+	if (!existsSync(file)) return;
+	try {
+		const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+			tables?: { workspaces?: Record<string, { path?: string; sessionIds?: string[]; updatedAt?: string }> };
+		};
+		const workspaces = parsed.tables?.workspaces;
+		if (!workspaces) return;
+		let touched = false;
+		for (const row of Object.values(workspaces)) {
+			if (row.path?.trim() === cwd) {
+				const ids = Array.isArray(row.sessionIds) ? row.sessionIds : [];
+				if (!ids.includes(sessionId)) {
+					row.sessionIds = [sessionId, ...ids];
+					row.updatedAt = new Date().toISOString();
+					touched = true;
+				}
+			}
+		}
+		if (touched) {
+			const tmp = `${file}.tmp-${process.pid}`;
+			writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf8");
+			renameSync(tmp, file);
+		}
+	} catch {
+		/* workspace.json 缺失或结构变化时侧栏仍会按会话目录兜底扫描 */
+	}
+}
+
+/**
+ * 按 DSH v4 事件日志格式截取 `[开头 .. 点击消息所在轮次的 turn/end]` 并写出新会话 `.v4.jsonl.zstd`：
+ *   - 严格闭合到 `turn/end`（满足 `@deepseek-ai/dsh-session/invariant` 的 `openTurn === null` 校验）；
+ *   - 移除 `session/end-seed` 并重排连续 `seq: 0..N-1`，header 设 `isSeeded: false, delegationDepth: 0`；
+ *   - 写出后可直接由 `dsh --profile acp` 的原生 `session/resume` 接管续聊。
+ */
+export function forkDshSessionLog(input: {
+	sessionRoot: string;
+	dshHome?: string;
+	sourceFile: string;
+	sourceSessionId: string;
+	cwd: string;
+	leafUiMessageId?: string;
+}): { sessionId: string; sessionFile: string } {
+	const log = readSessionLog(input.sourceFile);
+	if (log.events.length === 0) {
+		throw new Error("这条会话还没有已落盘的对话事件，不能从它派生分支");
+	}
+
+	let turnEndIndex = -1;
+	if (!input.leafUiMessageId) {
+		for (let i = log.events.length - 1; i >= 0; i -= 1) {
+			if (log.events[i]?.type === "turn/end") {
+				turnEndIndex = i;
+				break;
+			}
+		}
+	} else {
+		const rawId = input.leafUiMessageId.replace(/^[au]-/, "").trim();
+		let matchedIndex = -1;
+		for (let i = 0; i < log.events.length; i += 1) {
+			const ev = log.events[i]!;
+			if (ev.type === "assistant/message") {
+				const msg = ev.data?.message as { id?: string } | undefined;
+				const id = msg?.id ?? `a-${ev.seq ?? i}`;
+				if (id === rawId || `a-${id}` === input.leafUiMessageId) {
+					matchedIndex = i;
+					break;
+				}
+			} else if (ev.type === "user/message" && !isInternalUserMessage(ev.data)) {
+				const id = typeof ev.data?.id === "string" ? ev.data.id : `u-${ev.seq ?? i}`;
+				if (id === rawId || `u-${id}` === input.leafUiMessageId) {
+					matchedIndex = i;
+					break;
+				}
+			}
+		}
+		if (matchedIndex < 0) {
+			throw new Error("找不到要分叉的那条消息（会话可能尚未落盘）");
+		}
+		for (let i = matchedIndex; i < log.events.length; i += 1) {
+			if (log.events[i]?.type === "turn/end") {
+				turnEndIndex = i;
+				break;
+			}
+		}
+	}
+
+	if (turnEndIndex < 0) {
+		throw new Error("分叉点所在轮次尚未正常结束（缺少 turn/end），暂时不能分叉");
+	}
+
+	const slicedEvents = log.events
+		.slice(0, turnEndIndex + 1)
+		.filter((ev) => ev.type !== "session/end-seed")
+		.map((ev, index) => ({ ...ev, seq: index }));
+
+	const forkedSessionId = `session-${randomUUID()}`;
+	const version = typeof log.header?.version === "number" ? log.header.version : 4;
+	const header: Record<string, unknown> = {
+		type: "session",
+		version,
+		id: forkedSessionId,
+		createdAt: Date.now(),
+		cwd: input.cwd,
+		parentSession: input.sourceSessionId,
+		isSeeded: false,
+		delegationDepth: 0,
+		...(typeof log.header?.agentPreset === "string" ? { agentPreset: log.header.agentPreset } : {}),
+	};
+
+	const jsonl = `${[header, ...slicedEvents].map((line) => JSON.stringify(line)).join("\n")}\n`;
+	const compressed = zstdCompressSync(Buffer.from(jsonl, "utf8"));
+	const targetFile = join(input.sessionRoot, projectKey(input.cwd), forkedSessionId, "session.v4.jsonl.zstd");
+	mkdirSync(dirname(targetFile), { recursive: true });
+	writeFileSync(targetFile, compressed);
+	registerDshWorkspaceSession(input.dshHome, input.cwd, forkedSessionId);
+	return { sessionId: forkedSessionId, sessionFile: targetFile };
 }

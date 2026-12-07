@@ -30,8 +30,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDshClient, type DshClient } from "./dsh-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
-import { deleteDshSession, locateSessionFile, readSessionHeader, readSessionLog } from "./dsh-log.js";
-import { logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
+import { deleteDshSession, forkDshSessionLog, locateSessionFile, readSessionHeader, readSessionLog } from "./dsh-log.js";
+import { lastTurnUsageFromLog, logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
@@ -76,6 +76,7 @@ type DshEngineOptions = {
 	model?: string | null;
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 	log?: (text: string) => void;
 };
 
@@ -311,6 +312,36 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		async createSession(sessionOptions: EngineSessionOptions) {
 			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
 			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+
+			// ── 原生日志分叉：截取 v4.jsonl.zstd 至点击轮次 turn/end 写出新会话目录，续聊时由 ACP `session/resume` 接管 ──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceBinding = bindingOf(sourceId);
+				const sourceEngineId = sourceBinding?.sessionId ?? sourceId;
+				const sourceFile = logFileOf(sourceBinding, sourceId);
+				if (!sourceFile) {
+					throw new Error("找不到 DSH 源会话的日志文件（会话可能尚未落盘）");
+				}
+				const { sessionId: forkedId, sessionFile } = forkDshSessionLog({
+					sessionRoot: sessionsRoot,
+					dshHome: home,
+					sourceFile,
+					sourceSessionId: sourceEngineId,
+					cwd: sessionOptions.workspace,
+					leafUiMessageId: sessionOptions.fork.leafId,
+				});
+				if (!isolated) options.aliasSession?.(sessionOptions.sessionId, forkedId);
+				const forkedBinding: Binding = {
+					sessionId: forkedId,
+					cwd: sessionOptions.workspace,
+					live: false,
+					config: [],
+				};
+				bindings.set(forkedId, forkedBinding);
+				bySession.set(forkedId, forkedId);
+				return { sessionPath: sessionFile, engineSessionId: forkedId, sessionId: forkedId };
+			}
+
 			const created = await client.request<{ sessionId?: string; configOptions?: DshConfigOption[] }>("session/new", {
 				cwd: sessionOptions.workspace,
 				mcpServers,
@@ -388,6 +419,26 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 					// 一轮跑很久是正常的（有工具调用）：给 30 分钟，别用默认 30 秒掐掉
 					{ timeoutMs: 30 * 60 * 1000 },
 				);
+				if (!binding.ephemeral && !turn.ended) {
+					const file = logFileOf(binding, sessionId);
+					if (file) {
+						try {
+							const turnInfo = lastTurnUsageFromLog(readSessionLog(file));
+							if (turnInfo?.model) onEvent({ type: "model", model: turnInfo.model });
+							if (
+								turnInfo &&
+								(turnInfo.usage.input > 0 ||
+									turnInfo.usage.output > 0 ||
+									turnInfo.usage.cacheRead > 0 ||
+									turnInfo.usage.cacheWrite > 0)
+							) {
+								onEvent({ type: "usage", ...turnInfo.usage, final: true });
+							}
+						} catch {
+							// 日志尚未刷完或不可读时不阻塞回合正常收尾
+						}
+					}
+				}
 				const reason = stopReasonToTurnEnd(result?.stopReason);
 				if (!binding.ephemeral) subagents.onTurnEnd(sessionId, reason);
 				if (!turn.ended) onEvent({ type: "turn_end", reason });

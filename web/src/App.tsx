@@ -1444,23 +1444,6 @@ export function App() {
 		[annotations, activeSessionId],
 	);
 
-	/**
-	 * 跳到正文里那一处：滚到那条消息、闪一下边框。
-	 * 消息 id → DOM id 的拼法跟 MessageList 一致（`msg-<id>`）；消息已经被分页 / 删掉就什么都不做。
-	 */
-	const jumpToAnnotation = useCallback((item: Annotation) => {
-		// 网页标注没有对应的正文位置（它指的是 iframe 里那个元素），跳不了就不跳
-		if (isWebAnnotation(item)) return;
-		const target = document.getElementById(`msg-${item.messageId}`);
-		if (target === null) return;
-		target.scrollIntoView({ block: "center", behavior: "smooth" });
-		// 先摘掉再强读一次布局，动画才会重新播（连点同一条也能再闪一次）
-		target.classList.remove("annot-flash");
-		void target.offsetWidth;
-		target.classList.add("annot-flash");
-		window.setTimeout(() => target.classList.remove("annot-flash"), 1300);
-	}, []);
-
 	/** 点正文里的编号：打开列表并定位到那一条（列表本身在输入区上方） */
 	const focusAnnotation = useCallback((id: string) => {
 		setAnnotationsOpen(true);
@@ -1685,6 +1668,38 @@ export function App() {
 		snapshot?.active.conversationId ?? null,
 		// 空会话（欢迎页 + 模板卡片）不能自动贴底，否则小屏手机上会把顶部 Logo 和标题裁掉
 		messages.length > 0,
+	);
+	const flashMessage = useCallback((target: HTMLElement) => {
+		// 先摘掉再强读一次布局，动画才会重新播（连点同一条也能再闪一次）
+		target.classList.remove("annot-flash");
+		void target.offsetWidth;
+		target.classList.add("annot-flash");
+		window.setTimeout(() => target.classList.remove("annot-flash"), 1300);
+	}, []);
+	/** 对话大纲点击定位：先解除粘底再平滑滚到那条消息，并闪一下边框提示落点 */
+	const jumpToMessage = useCallback(
+		(messageId: string) => {
+			const target = document.getElementById(`msg-${messageId}`);
+			if (target === null) return;
+			scroll.jumpTo(target, { block: "start" });
+			flashMessage(target);
+		},
+		[scroll.jumpTo, flashMessage],
+	);
+	/**
+	 * 跳到正文里那一处：滚到那条消息、闪一下边框。
+	 * 消息 id → DOM id 的拼法跟 MessageList 一致（`msg-<id>`）；消息已经被分页 / 删掉就什么都不做。
+	 */
+	const jumpToAnnotation = useCallback(
+		(item: Annotation) => {
+			// 网页标注没有对应的正文位置（它指的是 iframe 里那个元素），跳不了就不跳
+			if (isWebAnnotation(item)) return;
+			const target = document.getElementById(`msg-${item.messageId}`);
+			if (target === null) return;
+			scroll.jumpTo(target, { block: "center" });
+			flashMessage(target);
+		},
+		[scroll.jumpTo, flashMessage],
 	);
 	useLayoutEffect(() => {
 		if (messages.length !== 0) return;
@@ -2324,8 +2339,9 @@ export function App() {
 											activeTool={liveRunning?.activeTool ?? null}
 											// 「模型调用被打断，正在自动重试（1/2）」：挂在同一条实时动作行上
 											retrying={liveRunning?.retrying ?? null}
-											// 每条消息按自己生成时的模型显示（id → 显示名）
+											// 每条消息按自己生成时的模型显示（id → 显示名）；正在跑的那条支持以当前会话选中模型兜底
 											modelLabels={Object.fromEntries(snapshot.models.map((item) => [item.id, item.label]))}
+											activeModel={snapshot.model}
 											// 「改动过的文件」：把工具参数里的绝对路径折成相对工作区，点 chip 就能预览
 											workspaceRoot={snapshot.files?.root ?? null}
 											onOpenFile={openFileFromMessage}
@@ -2366,7 +2382,7 @@ export function App() {
 										<div className="scroll-anchor-tail" style={{ height: scroll.pad }} aria-hidden="true" />
 									) : null}
 								</main>
-								<ConversationOutline messages={messages} />
+								<ConversationOutline messages={messages} onJump={jumpToMessage} />
 
 								{/* 错误条按会话归位：换了会话就不该再挂着别人那一轮的错
 								    （`conversationId === null` 是连不上服务端这类与会话无关的错，照样显示） */}

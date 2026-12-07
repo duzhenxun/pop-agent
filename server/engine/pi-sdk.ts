@@ -20,7 +20,7 @@ import type { AgentSession, ExtensionAPI, InlineExtension, ToolCallEventResult }
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { patchExportHtml } from "./export-html-tree-patch.js";
@@ -947,12 +947,16 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			// 而源会话那个 manager 完全不受影响 —— 所以原对话一个字不动。
 			if (fork) {
 				const source = sessions.get(fork.sourceSessionId);
+				const sourcePath = source?.sessionManager.getSessionFile() ?? source?.sessionPath ?? null;
 				// pi 原生的拒绝理由就是这句：没落盘的会话不能 fork（`/clone` 前先说话）
-				if (!source?.sessionPath) throw new Error("这条会话还没存过盘（临时对话），不能从它派生分支");
+				if (!source || !sourcePath || !existsSync(sourcePath)) {
+					throw new Error("这条会话还没存过盘（临时对话），不能从它派生分支");
+				}
+				source.sessionPath = sourcePath;
 				// ── 从某条消息起（用户 2026-11-24：「只把某一条消息作为开头开新会话」）──
 				// 与下面的「整段复制」方向相反：这里把**起点之前的历史丢掉**，不是把后面的截掉。
-				// 两个入口靠这一个字段分：消息气泡下面的分叉传 `startId`（从这次提问起），
-				// 会话行右键 / 标题菜单不传（= 从根到末尾，整段复制）。
+				// 两个入口靠这一个字段分：消息气泡下面的分叉传 `leafId`（保留从根到此处），
+				// 显式传 `startId` 才是从某点往后截取。
 				if (fork.startId) {
 					const endId = fork.leafId
 						? resolveForkLeaf(source.sessionManager, fork.leafId)
@@ -960,7 +964,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					if (!endId) throw new Error("找不到要作为终点的消息（它可能不在当前分支上）");
 					const slicedPath = writeSlicedSessionFile(
 						source.sessionManager,
-						source.sessionPath,
+						sourcePath,
 						fork.startId,
 						endId,
 						workspace,
@@ -975,7 +979,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				if (!leafId) throw new Error("找不到要分叉的那条消息（它可能不在当前分支上）");
 
 				// 新会话的目录跟新工作区走（布局与 pi 自己的完全一致）
-				const sessionManager = SessionManager.open(source.sessionPath, sessionDirFor(workspace), workspace);
+				const sessionManager = SessionManager.open(sourcePath, sessionDirFor(workspace), workspace);
 				const forkedPath = sessionManager.createBranchedSession(leafId);
 				if (!forkedPath) throw new Error("派生会话文件创建失败");
 				// `createBranchedSession` 会给派生会话**另生一个 id** 并写进新文件头（pi 自己的 `/fork` 也这样）：
@@ -1069,7 +1073,10 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			if (!handle) return [];
 			// 这一轮还在跑：中间那条工具的结果只是还没落盘，别提前判成失败（切回来看会话时会发生）
 			const live = handle.session.isStreaming === true || handle.subscriptions.size > 0;
-			return entriesToUiMessages(handle.sessionManager.getEntries(), { live });
+			// 优先读当前活跃分支（getBranch），避免历史 /tree 多分支会话把旁支消息也拼进线性列表导致分叉定位错位
+			const branch = handle.sessionManager.getBranch();
+			const entries = branch.length > 0 ? branch : handle.sessionManager.getEntries();
+			return entriesToUiMessages(entries, { live });
 		},
 
 		/**

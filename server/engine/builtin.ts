@@ -141,6 +141,7 @@ export function createBuiltinEngineRegistry(options: {
 							subagents: true,
 							// 它的隔离是「沙箱 + 审批」，不是逐工具白名单 → 模板里的工具勾选对 codex 不生效
 							subagentToolWhitelist: false,
+							forkChat: true,
 						},
 						create: () =>
 							createCodexEngine({
@@ -177,6 +178,7 @@ export function createBuiltinEngineRegistry(options: {
 							steer: true,
 							steerMode: "interrupt" as const,
 							modelProbe: true,
+							forkChat: true,
 						},
 						create: () =>
 							createAgyEngine({
@@ -219,6 +221,7 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							forkChat: true,
 						},
 						create: () =>
 							createDshEngine({
@@ -226,6 +229,7 @@ export function createBuiltinEngineRegistry(options: {
 								model: options.dsh?.model,
 								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
 								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
 								log: options.onLog,
 							}),
 					},
@@ -258,6 +262,7 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							forkChat: true,
 						},
 						create: () =>
 							createOpencodeEngine({
@@ -267,6 +272,7 @@ export function createBuiltinEngineRegistry(options: {
 								model: options.opencode?.model,
 								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
 								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
 								log: options.onLog,
 							}),
 					},
@@ -299,6 +305,7 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							forkChat: true,
 						},
 						create: () =>
 							createClaudeEngine({
@@ -309,6 +316,7 @@ export function createBuiltinEngineRegistry(options: {
 								...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
 								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
 								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
 								log: options.onLog,
 							}),
 					},

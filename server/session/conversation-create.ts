@@ -106,7 +106,12 @@ export function createConversationFactory(options: {
 				else {
 					// 切不过去（模型被删/没鉴权）：让选择器回到真实值，别继续骗人
 					const current = (await options.engine.currentModel?.(id)) ?? null;
-					state.model = current ? `${current.provider}/${current.model}` : null;
+					state.model = current ? (current.provider ? `${current.provider}/${current.model}` : current.model) : null;
+				}
+			} else {
+				const current = (await options.engine.currentModel?.(id)) ?? null;
+				if (current) {
+					state.model = current.provider ? `${current.provider}/${current.model}` : current.model;
 				}
 			}
 			options.opener.register({ id, sessionPath, engineSessionId, title, workspace });

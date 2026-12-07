@@ -265,6 +265,12 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 						{
 							...(request.payload.fromSide === undefined ? {} : { fromSide: request.payload.fromSide }),
 							...(request.payload.toSide === undefined ? {} : { toSide: request.payload.toSide }),
+							...(request.payload.fromOffset === undefined ? {} : { fromOffset: request.payload.fromOffset }),
+							...(request.payload.toOffset === undefined ? {} : { toOffset: request.payload.toOffset }),
+							...(request.payload.resetCurve === undefined ? {} : { resetCurve: request.payload.resetCurve }),
+							...(request.payload.replaceFrom === undefined
+								? {}
+								: { replaceFrom: request.payload.replaceFrom, replaceTo: request.payload.replaceTo }),
 						},
 						request.payload.parent ?? null,
 					),
