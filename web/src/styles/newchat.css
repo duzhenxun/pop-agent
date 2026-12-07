@@ -118,14 +118,15 @@
 	opacity: 0.85;
 }
 
-/* 招呼语：一个模板都没勾（或模板库是空的）时，替代卡片墙的那一句大字（放在抬头 / logo 下面） */
+/* 招呼语：紧贴 Logo 下方居中，形成稳固的视觉锚点 */
 .newchat-hello {
-	margin: 0;
+	margin: -2px 0 6px;
 	color: var(--text);
-	font-size: 26px;
+	font-size: 24px;
 	font-weight: 600;
-	line-height: 1.4;
+	line-height: 1.35;
 	text-align: center;
+	letter-spacing: -0.01em;
 }
 
 .is-mobile-shell .newchat-hero {
@@ -134,51 +135,40 @@
 }
 
 .is-mobile-shell .newchat-hello {
-	font-size: 22px;
+	font-size: 20px;
 }
 
-/* 卡片墙在旁边时的摆法（`.newchat-tpls` 之后）：
-   上留白把这一句推进卡片与输入框之间那块空白里（用户 2026-12-05 圈的位置），
-   字号降一档、字重回到常规：卡片才是主角，这句是把它交回给输入框的那一问。 */
-.newchat-hello-under {
-	margin-top: clamp(24px, 6vh, 72px);
-	font-size: 22px;
-	font-weight: 500;
-	color: var(--text-dim);
-}
-
-.is-mobile-shell .newchat-hello-under {
-	margin-top: 18px;
-	font-size: 17px;
-}
-
-/* 空会话的提示词列表：居中的卡片网格，每张卡就是一个模板，点击即编辑 */
+/* 空会话的提示词列表：按数量自适应居中（1 张居中单卡 / 2 张对称双卡 / 多张居中折行） */
 .newchat-tpls {
-	width: min(960px, 100%);
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+	width: min(860px, 100%);
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
 	gap: 10px;
 }
 
-/* 按钮当卡片用：复位按钮默认样式，内容竖排、左对齐。
-   带上 .tpl-card 提高权重，否则会被 templates.css 里的 .tpl-card { display: flex } 覆盖 */
+.newchat-tpls[data-count="single"] {
+	width: min(380px, 100%);
+}
+
+.newchat-tpls[data-count="pair"] {
+	width: min(640px, 100%);
+}
+
+/* 卡片容器：相对定位以承载右上角悬停编辑按钮；带上 .tpl-card 覆盖 templates.css 默认样式 */
 .tpl-card.newchat-tpl {
-	display: grid;
-	grid-template-columns: 24px minmax(0, 1fr);
-	align-content: start;
-	align-items: center;
-	column-gap: 7px;
-	row-gap: 5px;
+	position: relative;
+	display: block;
+	flex: 1 1 210px;
+	max-width: 268px;
+	min-width: 196px;
 	min-height: 74px;
-	padding: 11px 13px;
+	padding: 0;
 	border-radius: 11px;
 	border: 1px solid var(--border);
 	background: color-mix(in srgb, var(--bg-elev) 62%, var(--bg));
 	box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
 	color: var(--text);
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
 	transition:
 		background 0.15s ease,
 		border-color 0.15s ease,
@@ -186,24 +176,83 @@
 		transform 0.15s ease;
 }
 
-.newchat-tpl > .tpl-icon {
+.newchat-tpls[data-count="single"] .tpl-card.newchat-tpl {
+	flex: 1 1 320px;
+	max-width: 380px;
+}
+
+.newchat-tpls[data-count="pair"] .tpl-card.newchat-tpl {
+	flex: 1 1 260px;
+	max-width: 310px;
+}
+
+.newchat-tpl-main {
+	width: 100%;
+	height: 100%;
+	display: grid;
+	grid-template-columns: 24px minmax(0, 1fr);
+	align-content: start;
+	align-items: center;
+	column-gap: 7px;
+	row-gap: 5px;
+	padding: 11px 30px 11px 13px;
+	border: 0;
+	border-radius: inherit;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.newchat-tpl-main > .tpl-icon {
 	grid-column: 1;
 	grid-row: 1;
 }
 
-.newchat-tpl > .tpl-name {
+.newchat-tpl-main > .tpl-name {
 	grid-column: 2;
 	grid-row: 1;
 	min-width: 0;
 	line-height: 1.3;
 }
 
-.newchat-tpl > .tpl-desc {
+.newchat-tpl-main > .tpl-desc {
 	grid-column: 1 / -1;
 	grid-row: 2;
 }
 
-.newchat-tpl:hover {
+.newchat-tpl-edit {
+	position: absolute;
+	top: 7px;
+	right: 7px;
+	width: 22px;
+	height: 22px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	opacity: 0;
+	transition:
+		opacity 0.15s ease,
+		background 0.15s ease;
+}
+
+.tpl-card.newchat-tpl:hover .newchat-tpl-edit,
+.tpl-card.newchat-tpl:focus-within .newchat-tpl-edit {
+	opacity: 0.72;
+}
+
+.newchat-tpl-edit:hover {
+	opacity: 1 !important;
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.tpl-card.newchat-tpl:hover {
 	background: var(--bg);
 	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 	box-shadow:
@@ -218,6 +267,153 @@
 	border-style: dashed;
 }
 
+/* ---- 当前项目实用快捷入口（Git 动作 / 最近会话 / 高频技能）---- */
+.newchat-quick {
+	width: min(860px, 100%);
+	margin-top: 8px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+}
+
+.newchat-quick-head {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	max-width: 100%;
+}
+
+.newchat-quick-ctx {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--text-faint);
+}
+
+.newchat-quick-ctx-icon,
+.newchat-quick-branch-icon {
+	width: 13px;
+	height: 13px;
+	flex: none;
+	opacity: 0.8;
+}
+
+.newchat-quick-project {
+	color: var(--text-dim);
+	font-weight: 500;
+}
+
+.newchat-quick-branch {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--bg-elev) 85%, transparent);
+	border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+	color: var(--text-dim);
+	font-size: 11px;
+}
+
+.newchat-quick-dirty {
+	color: var(--amber, #d97706);
+	font-size: 11px;
+	font-weight: 500;
+}
+
+.newchat-quick-row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+	max-width: 100%;
+}
+
+.newchat-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 240px;
+	padding: 6px 11px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg-elev) 58%, var(--bg));
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12.5px;
+	line-height: 1.3;
+	cursor: pointer;
+	transition:
+		background 0.15s ease,
+		border-color 0.15s ease,
+		color 0.15s ease,
+		transform 0.15s ease;
+}
+
+.newchat-chip:hover {
+	background: var(--bg);
+	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+	color: var(--text);
+	transform: translateY(-1px);
+}
+
+.newchat-chip-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-chip-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	flex: none;
+}
+
+.newchat-chip-dot-git {
+	background: var(--accent);
+}
+
+.newchat-chip-tag {
+	flex: none;
+	font-size: 10.5px;
+	font-weight: 600;
+	padding: 1px 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 11%, transparent);
+	color: var(--accent);
+}
+
+.newchat-chip-skill .newchat-chip-tag {
+	background: color-mix(in srgb, var(--text-faint) 14%, transparent);
+	color: var(--text-dim);
+	font-weight: 500;
+}
+
 .is-mobile-shell .newchat-tpls {
+	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.is-mobile-shell .newchat-tpls[data-count="single"] {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.is-mobile-shell .tpl-card.newchat-tpl {
+	max-width: none;
+	min-width: 0;
+}
+
+.is-mobile-shell .newchat-tpl-edit {
+	opacity: 0.65;
+}
+
+.is-mobile-shell .newchat-chip {
+	max-width: 180px;
+	font-size: 12px;
+	padding: 5px 10px;
 }

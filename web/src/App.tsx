@@ -91,6 +91,7 @@ import { ApprovalDialog, NoticeBar } from "./components/ApprovalDialog.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { MessageList } from "./components/MessageList.tsx";
 import { NewChatMeta } from "./components/NewChatMeta.tsx";
+import { NewChatQuickBar } from "./components/NewChatQuickBar.tsx";
 import { NewChatTemplates } from "./components/NewChatTemplates.tsx";
 import { ConversationOutline } from "./components/ConversationOutline.tsx";
 import { SidebarMenu, type Panel as MenuPanel } from "./components/SidebarMenu.tsx";
@@ -2343,6 +2344,35 @@ export function App() {
 											<NewChatTemplates
 												templates={snapshot.settings.templates ?? []}
 												conversationId={snapshot.active.conversationId}
+												onFillDraft={(text) => {
+													setDraft(text);
+													requestAnimationFrame(() => {
+														const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
+														if (!input) return;
+														input.focus();
+														const end = input.value.length;
+														input.setSelectionRange(end, end);
+													});
+												}}
+											/>
+											<NewChatQuickBar
+												workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
+												projects={snapshot.piProjects ?? []}
+												projectPrefs={snapshot.settings.projectPrefs}
+												archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
+												activeConversationId={newSession ? null : snapshot.active.conversationId}
+												ephemeral={newSession?.ephemeral === true || ephemeralActive}
+												onFillDraft={(text) => {
+													setDraft(text);
+													requestAnimationFrame(() => {
+														const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
+														if (!input) return;
+														input.focus();
+														const end = input.value.length;
+														input.setSelectionRange(end, end);
+													});
+												}}
+												onOpenSession={(sessionId) => switchConversation(sessionId)}
 											/>
 										</div>
 									) : snapshot ? (
