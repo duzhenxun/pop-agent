@@ -1244,6 +1244,19 @@ export function App() {
 			unnamed: !(own?.title ?? piSession?.title ?? ""),
 		};
 	})();
+	const isNewChatLanding = Boolean(snapshot && messages.length === 0);
+	/** 桌面端空会话采用「方案 C + B」：Logo+招呼语 → 居中输入框 → 提示词与项目快捷入口；移动端保持输入框贴底 */
+	const isCenteredNewChat = isNewChatLanding && !mobileShell;
+	const fillNewChatDraft = useCallback((text: string) => {
+		setDraft(text);
+		requestAnimationFrame(() => {
+			const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
+			if (!input) return;
+			input.focus();
+			const end = input.value.length;
+			input.setSelectionRange(end, end);
+		});
+	}, []);
 	/** 顶栏标题上右键：弹的是**跟侧栏那一行同一张菜单**（`SessionMenu`），动的是当前这条会话 */
 	/** 顶栏标题那张菜单开着没有（位置与尾巴都由锚点元素自己算，不需要鼠标点） */
 	const [headingMenu, setHeadingMenu] = useState(false);
@@ -2328,11 +2341,11 @@ export function App() {
 						className={`right-upper${previewWide ? " right-upper-wide" : ""}${chatSide === "right" ? " right-upper-flip" : ""}`}
 					>
 						{previewWide && panelOpen ? null : (
-							<div className="workspace" ref={workspaceRef}>
+							<div className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}`} ref={workspaceRef}>
 								<main className="main" ref={scroll.ref}>
-									{snapshot && messages.length === 0 ? (
-										// 空会话：图标/名字/版本 + 一句招呼，整块居中（不占消息流、不需要滚动）
-										<div className="newchat-hero">
+									{isNewChatLanding && snapshot ? (
+										// 桌面端（方案 C + B）：Logo + 招呼语在输入框正上方；移动端保持全部留在滚动区里、输入框贴底
+										<div className={`newchat-hero${isCenteredNewChat ? " newchat-hero-top" : ""}`}>
 											<NewChatMeta
 												webVersion={snapshot.versions.web}
 												latestVersion={snapshot.versions.latest}
@@ -2341,39 +2354,27 @@ export function App() {
 												// （用户 2026-11-26：网页里点时直接用 npm 升）
 												onUpgrade={() => upgradeInTerminal(UPGRADE_COMMAND)}
 											/>
-											<NewChatTemplates
-												templates={snapshot.settings.templates ?? []}
-												conversationId={snapshot.active.conversationId}
-												onFillDraft={(text) => {
-													setDraft(text);
-													requestAnimationFrame(() => {
-														const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
-														if (!input) return;
-														input.focus();
-														const end = input.value.length;
-														input.setSelectionRange(end, end);
-													});
-												}}
-											/>
-											<NewChatQuickBar
-												workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
-												projects={snapshot.piProjects ?? []}
-												projectPrefs={snapshot.settings.projectPrefs}
-												archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
-												activeConversationId={newSession ? null : snapshot.active.conversationId}
-												ephemeral={newSession?.ephemeral === true || ephemeralActive}
-												onFillDraft={(text) => {
-													setDraft(text);
-													requestAnimationFrame(() => {
-														const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
-														if (!input) return;
-														input.focus();
-														const end = input.value.length;
-														input.setSelectionRange(end, end);
-													});
-												}}
-												onOpenSession={(sessionId) => switchConversation(sessionId)}
-											/>
+											{isCenteredNewChat ? (
+												<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
+											) : (
+												<>
+													<NewChatTemplates
+														templates={snapshot.settings.templates ?? []}
+														conversationId={snapshot.active.conversationId}
+														onFillDraft={fillNewChatDraft}
+													/>
+													<NewChatQuickBar
+														workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
+														projects={snapshot.piProjects ?? []}
+														projectPrefs={snapshot.settings.projectPrefs}
+														archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
+														activeConversationId={newSession ? null : snapshot.active.conversationId}
+														ephemeral={newSession?.ephemeral === true || ephemeralActive}
+														onFillDraft={fillNewChatDraft}
+														onOpenSession={(sessionId) => switchConversation(sessionId)}
+													/>
+												</>
+											)}
 										</div>
 									) : snapshot ? (
 										<MessageList
@@ -2565,6 +2566,26 @@ export function App() {
 											: null
 									}
 								/>
+								{isCenteredNewChat && snapshot ? (
+									<div className="newchat-below">
+										<NewChatTemplates
+											hideGreeting
+											templates={snapshot.settings.templates ?? []}
+											conversationId={snapshot.active.conversationId}
+											onFillDraft={fillNewChatDraft}
+										/>
+										<NewChatQuickBar
+											workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
+											projects={snapshot.piProjects ?? []}
+											projectPrefs={snapshot.settings.projectPrefs}
+											archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
+											activeConversationId={newSession ? null : snapshot.active.conversationId}
+											ephemeral={newSession?.ephemeral === true || ephemeralActive}
+											onFillDraft={fillNewChatDraft}
+											onOpenSession={(sessionId) => switchConversation(sessionId)}
+										/>
+									</div>
+								) : null}
 								<BottomTerminal
 									open={bottomTermOpen}
 									cwd={workspaceRoot}

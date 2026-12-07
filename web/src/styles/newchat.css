@@ -13,6 +13,105 @@
 	padding: 24px 12px;
 }
 
+/* ---- 桌面端「方案 C + B」居中落地页 ----
+ * 结构顺序：Logo + 招呼语（.main）→ 居中输入框（.composer-wrap）→ 提示词与项目快捷入口（.newchat-below）。
+ * 用 .main 的 margin-top: auto + .newchat-below 的 margin-bottom: auto 实现安全垂直居中：
+ *   - 窗口充裕时整体视觉居中（靠下 pad 略微上提至 ~44% 光学中心）；
+ *   - 窗口较矮或展开底部终端时 auto 退回 0，整块自然滚动，绝不裁切顶部 Logo。
+ */
+.workspace.workspace-newchat {
+	overflow-y: auto;
+	overflow-x: hidden;
+	gap: 10px;
+	padding-left: 0;
+}
+
+.workspace.workspace-newchat > .main {
+	flex: 0 0 auto;
+	margin-top: auto;
+	overflow: visible;
+	border: 0;
+	background: transparent;
+	padding: 20px 16px 6px;
+}
+
+.workspace.workspace-newchat .newchat-hero-top {
+	min-height: 0;
+	padding: 0;
+	gap: 12px;
+}
+
+.workspace.workspace-newchat > .composer-wrap,
+:root[data-chat-width="full"] .workspace.workspace-newchat > .composer-wrap,
+.workspace.workspace-newchat > .notices,
+:root[data-chat-width="full"] .workspace.workspace-newchat > .notices,
+.workspace.workspace-newchat > .error-bar,
+.workspace.workspace-newchat > .ephemeral-banner {
+	width: min(820px, 100%);
+	margin-left: auto;
+	margin-right: auto;
+	padding-left: 16px;
+	padding-right: 16px;
+}
+
+.workspace.workspace-newchat > .composer-wrap {
+	margin-bottom: 0;
+}
+
+/* 落地页的居中输入框：略微抬升质感，成为整页核心焦点 */
+.workspace.workspace-newchat .composer {
+	background: var(--bg);
+	border-radius: 14px;
+	box-shadow:
+		0 10px 28px -12px rgb(15 23 42 / 11%),
+		0 2px 6px -1px rgb(15 23 42 / 5%);
+}
+
+.workspace.workspace-newchat .composer:focus-within {
+	box-shadow:
+		0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent),
+		0 12px 30px -10px rgb(15 23 42 / 14%);
+}
+
+/* 输入框正下方的「提示词 + 当前项目快捷入口」区域 */
+.newchat-below {
+	flex: 0 0 auto;
+	width: min(820px, 100%);
+	margin: 4px auto auto;
+	padding: 2px 16px clamp(20px, 5.5vh, 60px);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+}
+
+.newchat-below .newchat-tpls {
+	width: 100%;
+}
+
+.newchat-below .newchat-tpls[data-count="single"] {
+	width: min(380px, 100%);
+}
+
+.newchat-below .newchat-tpls[data-count="pair"] {
+	width: min(620px, 100%);
+}
+
+.newchat-below .tpl-card.newchat-tpl {
+	min-height: 62px;
+	border-radius: 10px;
+}
+
+.newchat-below .newchat-tpl-main {
+	padding: 9px 28px 9px 12px;
+	row-gap: 3px;
+}
+
+.newchat-below .newchat-quick {
+	width: 100%;
+	margin-top: 2px;
+}
+
 .newchat-meta {
 	display: flex;
 	flex-direction: column;

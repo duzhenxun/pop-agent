@@ -15,10 +15,13 @@ export function NewChatTemplates({
 	templates,
 	conversationId,
 	onFillDraft,
+	hideGreeting = false,
 }: {
 	templates: PromptTemplate[];
 	conversationId?: string | null;
 	onFillDraft?: (text: string) => void;
+	/** 桌面端「方案 C + B」居中布局里，招呼语画在输入框上方，这里只画输入框下方的模板卡片 */
+	hideGreeting?: boolean;
 }) {
 	const t = useT();
 	// 内置模板存了两份（中文原文 + 英文副本）：界面是英文就画英文那份（见 templates-lib）
@@ -29,7 +32,9 @@ export function NewChatTemplates({
 
 	return (
 		<>
-			<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
+			{hideGreeting ? null : (
+				<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
+			)}
 			{shown.length > 0 ? (
 				<div
 					className="newchat-tpls"
