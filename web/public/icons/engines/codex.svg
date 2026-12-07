@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="codex-tile" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B7CFF"/>
+      <stop offset="52%" stop-color="#4A5CF6"/>
+      <stop offset="100%" stop-color="#2740D6"/>
+    </linearGradient>
+    <radialGradient id="codex-glow" cx="0.3" cy="0.22" r="0.75">
+      <stop offset="0%" stop-color="#A5B4FC" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#4A5CF6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#codex-tile)"/>
+  <rect width="64" height="64" rx="14" fill="url(#codex-glow)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <rect x="11.5" y="14.5" width="41" height="35" rx="9" fill="#FFFFFF" fill-opacity="0.15" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="1.5"/>
+  <path d="M21 25.5L29.5 32L21 38.5" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33.5 38.5H43.5" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>
+</svg>

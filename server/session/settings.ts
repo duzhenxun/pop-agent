@@ -462,6 +462,8 @@ export function normalizeTemplates(input: unknown): PromptTemplate[] {
 			text,
 			// 软删除标记：只有明确 true 才带上，缺省即显示
 			...(record.hidden === true ? { hidden: true } : {}),
+			// 新会话页显隐：只有明确 false 才带上（缺省 = 显示，老 settings.json 不用迁移）
+			...(record.showInNewChat === false ? { showInNewChat: false } : {}),
 			...(nameEn ? { nameEn } : {}),
 			...(descriptionEn ? { descriptionEn } : {}),
 			...(textEn ? { textEn } : {}),

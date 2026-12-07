@@ -18,16 +18,20 @@
 import express, { type Express, type Request, type Response } from "express";
 import { BRAND_NAME } from "../brand.js";
 import { isLoopbackHostHeader, isSameOrigin } from "../util/origin.js";
+import { isViaRelayRequest } from "../relay/tunnel-client.js";
 import {
 	authCookieHeader,
 	bearerTokenFromHeader,
 	clearAuthCookieHeader,
 	deviceCookieHeader,
+	deviceTokenFromCookie,
 	effectiveAddress,
 	isAuthenticatedCookie,
 	isLoopback,
 	isSecureRequest,
 	samePassword,
+	webSessionCookieHeader,
+	webSessionTokenFromCookie,
 } from "./auth.js";
 import type { DeviceTokenStore } from "./device-tokens.js";
 import { renderLoginPage, renderSetupPage } from "./login-page.js";
@@ -35,6 +39,7 @@ import { DEFAULT_LOGIN_GUARD, describeLockout, type LoginGuard } from "./login-g
 import type { LoginActivity } from "./login-activity.js";
 import { formatSecret } from "./totp.js";
 import type { TotpStore } from "./totp-store.js";
+import { extractClientTraits, parseUserAgentSummary, type WebSessionStore } from "./web-sessions.js";
 
 /** 密码长度上下限：设密码时挡一下手滑（登录只比对，不做长度限制） */
 const MIN_PASSWORD_CHARS = 4;
@@ -76,26 +81,17 @@ function isLocalRequest(request: Request): boolean {
 	return isLoopback(addressOf(request)) && isLoopbackHostHeader(typeof host === "string" ? host : undefined);
 }
 
-/**
- * 远程看登录活动时的 IP 打码：IPv4 留前两段（`203.0.*.*`），IPv6 留前两组（`2400:cb00:*`）。
- * 本机看到的仍是完整地址；`unknown` 原样给。
- */
-function maskAddress(address: string): string {
-	if (address.includes(":")) return `${address.split(":").slice(0, 2).join(":")}:*`;
-	const parts = address.split(".");
-	if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
-	return address === "unknown" ? address : "***";
+function hostOf(request: Request): string | undefined {
+	return typeof request.headers.host === "string" ? request.headers.host : undefined;
 }
 
 /**
  * 浏览器跨站请求：挡一道。
- *
- * 这些端点注册在鉴权中间件**之前**，所以 `authMiddleware` 里那道 HTTP 同源门禁管不到它们。
- * 不拦的话，任何网页都能对你本机的 `http://127.0.0.1:<port>/api/auth/setup` 发一个
- * 表单 POST —— 本机免密 + 表单是简单请求（不触发预检）就能把密码定成攻击者的。
- * 带 Origin 且与 Host 不同源 → 拒；不带 Origin（curl / 脚本 / 老客户端）→ 放行。
+ * 同时拦截 Origin 不同源与 `Sec-Fetch-Site: cross-site`。
  */
 function crossSite(request: Request): boolean {
+	const secFetchSite = request.headers["sec-fetch-site"];
+	if (typeof secFetchSite === "string" && secFetchSite.trim().toLowerCase() === "cross-site") return true;
 	const origin = request.headers.origin;
 	const host = request.headers.host;
 	if (typeof origin !== "string" || origin === "") return false;
@@ -117,6 +113,8 @@ export function registerAuthRoutes(
 		totp?: TotpStore;
 		/** 手机 App 设备 Bearer Token 与一次性扫码配对存储 */
 		deviceTokens?: DeviceTokenStore;
+		/** 远程浏览器独立可吊销会话存储（含公网中继访问，支持单端踢下线） */
+		webSessions?: WebSessionStore;
 		/** 生成配对二维码时的默认服务地址（例如本机局域网地址，前端可覆盖为公网/中继地址） */
 		defaultServerUrl?: () => string | undefined;
 		/** 二维码里展示的主机名（方便手机 App 区分多台电脑） */
@@ -132,29 +130,81 @@ export function registerAuthRoutes(
 	const activity = options.activity;
 	const totp = options.totp;
 	const deviceTokens = options.deviceTokens;
+	const webSessions = options.webSessions;
 	/** 登录页要不要渲染那一格六位码 */
 	const totpOn = () => totp?.status().enabled === true;
 	/** 「改密码 / 设密码」自己的计数（与登录锁无关，见文件头的说明） */
 	const attempts = new Map<string, Attempt>();
 
+	function cookieAuthOptions(request: Request) {
+		return {
+			...(webSessions ? { webSessions } : {}),
+			address: addressOf(request),
+			viaRelay: isViaRelayRequest(request),
+			traits: extractClientTraits(request.headers),
+			...(hostOf(request) ? { host: hostOf(request) } : {}),
+		};
+	}
+
+	function currentWebSessionId(request: Request): string | null {
+		if (!webSessions) return null;
+		const rawToken = webSessionTokenFromCookie(request.headers.cookie);
+		if (!rawToken) return null;
+		const verified = webSessions.verifyToken(rawToken, {
+			password: options.getPassword(),
+			address: addressOf(request),
+			viaRelay: isViaRelayRequest(request),
+			traits: extractClientTraits(request.headers),
+			...(hostOf(request) ? { host: hostOf(request) } : {}),
+		});
+		return verified.ok ? verified.session.id : null;
+	}
+
 	function hasValidDeviceBearer(request: Request): boolean {
 		if (!deviceTokens) return false;
 		const header = request.headers.authorization;
-		const token = bearerTokenFromHeader(typeof header === "string" ? header : undefined);
+		const token =
+			bearerTokenFromHeader(typeof header === "string" ? header : undefined) ??
+			deviceTokenFromCookie(request.headers.cookie);
 		if (token === null) return false;
 		return deviceTokens.verifyToken(token, addressOf(request)) !== null;
 	}
 
 	/**
-	 * 能看 / 改「私密」设置（登录活动、登录保护、已配对设备）的人：本机，或者已登录的远程访问者（Cookie 或有效设备 Token）。
+	 * 能看 / 改「私密」设置（登录活动、登录保护、已配对设备、网页会话）的人：本机，或者已登录的远程访问者。
 	 * 这些端点注册在鉴权中间件**之前**，所以远程在这里自己验一遍 —— 没登录的一律 403。
 	 */
 	function mayManage(request: Request): boolean {
 		return (
 			isLocalRequest(request) ||
-			isAuthenticatedCookie(request.headers.cookie, options.getPassword()) ||
+			isAuthenticatedCookie(request.headers.cookie, options.getPassword(), cookieAuthOptions(request)) ||
 			hasValidDeviceBearer(request)
 		);
+	}
+
+	/** 本机或已登录的非中继直连（域名 / 局域网 IP / 反代）均可操作，仅屏蔽经由公网中继转发的请求 */
+	function rejectIfNotDirectManager(request: Request, response: Response, actionText: string): boolean {
+		if (crossSite(request)) {
+			response.setHeader("Content-Type", "application/json; charset=utf-8");
+			response.setHeader("Cache-Control", "no-store");
+			response.status(403).end(JSON.stringify({ ok: false, error: `跨站请求被拒绝：${actionText}` }));
+			return true;
+		}
+		if (isViaRelayRequest(request)) {
+			response.setHeader("Content-Type", "application/json; charset=utf-8");
+			response.setHeader("Cache-Control", "no-store");
+			response
+				.status(403)
+				.end(JSON.stringify({ ok: false, error: `通过公网中继访问时不能${actionText}，请在本机或直连地址操作` }));
+			return true;
+		}
+		if (!mayManage(request)) {
+			response.setHeader("Content-Type", "application/json; charset=utf-8");
+			response.setHeader("Cache-Control", "no-store");
+			response.status(403).end(JSON.stringify({ ok: false, error: `需要先登录才能${actionText}` }));
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -172,7 +222,7 @@ export function registerAuthRoutes(
 		const password = options.getPassword();
 		// 已经登录的人打开登录页 → 直接回应用。少了这一条，登录页在 `/login` 上刷新自己
 		// 就会「登录成功后又看到登录框」，看着像没登录上（用户 2026-10-30 实测遇到）。
-		if (isAuthenticatedCookie(request.headers.cookie, password)) {
+		if (isAuthenticatedCookie(request.headers.cookie, password, cookieAuthOptions(request))) {
 			response.status(303).setHeader("Location", "/").end();
 			return;
 		}
@@ -238,6 +288,10 @@ export function registerAuthRoutes(
 				return;
 			}
 			const address = addressOf(request);
+			const viaRelay = isViaRelayRequest(request);
+			const traits = extractClientTraits(request.headers);
+			const device = parseUserAgentSummary(traits.userAgent);
+			const channel = viaRelay ? ("relay_web" as const) : ("direct_web" as const);
 			/** 锁住期间**不再比对密码**：直接告诉还要等多久（挡在线爆破） */
 			const before = guard?.status(address);
 			if (before?.locked) {
@@ -272,9 +326,19 @@ export function registerAuthRoutes(
 						kind: "locked",
 						attempts: after.failures,
 						lockMinutes: guard?.policy().lockMinutes ?? DEFAULT_LOGIN_GUARD.lockMinutes,
+						...(viaRelay ? { viaRelay: true } : {}),
+						channel,
+						device,
 					});
 				} else {
-					activity?.record({ address, kind: "failure", attempts: after?.failures ?? 1 });
+					activity?.record({
+						address,
+						kind: "failure",
+						attempts: after?.failures ?? 1,
+						...(viaRelay ? { viaRelay: true } : {}),
+						channel,
+						device,
+					});
 				}
 				response.setHeader("Cache-Control", "no-store");
 				if (html) {
@@ -308,9 +372,19 @@ export function registerAuthRoutes(
 							kind: "locked",
 							attempts: after.failures,
 							lockMinutes: guard?.policy().lockMinutes ?? DEFAULT_LOGIN_GUARD.lockMinutes,
+							...(viaRelay ? { viaRelay: true } : {}),
+							channel,
+							device,
 						});
 					} else {
-						activity?.record({ address, kind: "failure", attempts: after?.failures ?? 1 });
+						activity?.record({
+							address,
+							kind: "failure",
+							attempts: after?.failures ?? 1,
+							...(viaRelay ? { viaRelay: true } : {}),
+							channel,
+							device,
+						});
 					}
 					response.setHeader("Cache-Control", "no-store");
 					if (html) {
@@ -324,10 +398,28 @@ export function registerAuthRoutes(
 				}
 			}
 			guard?.clear(address);
-			// 登录成功也记一笔：以后看到「凌晨 3 点陌生 IP 登录成功」才知道要改密码
-			activity?.record({ address, kind: "success" });
+			// 登录成功记一笔完整 IP + 通道 + 设备特征
+			activity?.record({
+				address,
+				kind: "success",
+				...(viaRelay ? { viaRelay: true } : {}),
+				channel,
+				device,
+			});
 			attempts.delete(address);
-			response.setHeader("Set-Cookie", authCookieHeader(password, { secure: isSecureRequest(request) }));
+			const secure = isSecureRequest(request);
+			if (webSessions) {
+				const issued = webSessions.issueSession({
+					password,
+					address,
+					viaRelay,
+					traits,
+					...(hostOf(request) ? { host: hostOf(request) } : {}),
+				});
+				response.setHeader("Set-Cookie", webSessionCookieHeader(issued.token, { secure }));
+			} else {
+				response.setHeader("Set-Cookie", authCookieHeader(password, { secure }));
+			}
 			// 无 JS 的表单提交：种完 cookie 直接跳回首页（不采信任何外部传入的 next，避免开放重定向）
 			if (html) {
 				response.redirect(303, "/");
@@ -439,6 +531,8 @@ export function registerAuthRoutes(
 				lockMinutes: policy.lockMinutes,
 				// 二次验证开着没有：设置 → 远程 那一页拿它决定显示「绑定」还是「已开启」
 				totp: totp?.status().enabled === true,
+				// 当前请求是否经由公网中继转发：非中继（本机 / 直连域名 / 局域网）均可操作中继、配对与验证器按钮
+				viaRelay: isViaRelayRequest(request),
 			}),
 		);
 	});
@@ -463,26 +557,12 @@ export function registerAuthRoutes(
 	const account = options.account ?? "pop-agent";
 
 	app.get("/api/auth/totp", (request, response) => {
-		if (crossSite(request)) {
-			totpJson(response, 403, { ok: false, error: "跨站请求被拒绝：身份验证器只能在本机页面上操作" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "查看身份验证器设置")) return;
 		totpJson(response, 200, { ok: true, ...(totp?.status() ?? { enabled: false, pending: false }) });
 	});
 
 	app.post("/api/auth/totp/setup", (request, response) => {
-		if (crossSite(request)) {
-			totpJson(response, 403, { ok: false, error: "跨站请求被拒绝：身份验证器只能在本机页面上操作" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "设置身份验证器")) return;
 		if (!totp) {
 			totpJson(response, 501, { ok: false, error: "这个版本没有二次验证" });
 			return;
@@ -497,14 +577,7 @@ export function registerAuthRoutes(
 	});
 
 	app.post("/api/auth/totp/enable", express.json({ limit: "2kb" }), (request, response) => {
-		if (crossSite(request)) {
-			totpJson(response, 403, { ok: false, error: "跨站请求被拒绝：身份验证器只能在本机页面上操作" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上设置" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "启用身份验证器")) return;
 		if (!totp) {
 			totpJson(response, 501, { ok: false, error: "这个版本没有二次验证" });
 			return;
@@ -520,14 +593,7 @@ export function registerAuthRoutes(
 	});
 
 	app.post("/api/auth/totp/disable", (request, response) => {
-		if (crossSite(request)) {
-			totpJson(response, 403, { ok: false, error: "跨站请求被拒绝：身份验证器只能在本机页面上操作" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			totpJson(response, 403, { ok: false, error: "身份验证器只能在运行服务的这台机器上关闭" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "关闭身份验证器")) return;
 		totp?.disable();
 		totpJson(response, 200, { ok: true, enabled: false });
 	});
@@ -546,11 +612,8 @@ export function registerAuthRoutes(
 			return;
 		}
 		response.setHeader("Content-Type", "application/json; charset=utf-8");
-		// `list()` 已经是「最新的在最前面」；远程看到的 IP 打码，本机看完整地址
-		const local = isLocalRequest(request);
-		const entries = (activity?.list() ?? []).map((entry) =>
-			local ? entry : { ...entry, address: maskAddress(entry.address) },
-		);
+		// 已登录管理员一律看到完整 IP（不再打码），最新记录排最前
+		const entries = activity?.list() ?? [];
 		response.status(200).end(JSON.stringify({ ok: true, entries }));
 	});
 
@@ -622,7 +685,7 @@ export function registerAuthRoutes(
 					return;
 				}
 				// 远程改密码必须先处于已登录态，防止未登录访客直接利用此端点试探或接管
-				if (!isAuthenticatedCookie(request.headers.cookie, current)) {
+				if (!isAuthenticatedCookie(request.headers.cookie, current, cookieAuthOptions(request))) {
 					reject(401, "需要先登录才能修改密码");
 					return;
 				}
@@ -696,10 +759,24 @@ export function registerAuthRoutes(
 				return;
 			}
 			attempts.delete(address);
-			// 密码已经换了：旧密码的爆破计数没意义了，把所有来源的锁一起放开
+			// 密码已经换了：旧密码的爆破计数没意义了，把所有来源的锁一起放开，并吊销旧密码签发的全部浏览器会话
 			guard?.clearAll();
-			// 顺手给本机也种上 cookie：改完密码不用重新登录（本机本来也免密码，这里只是保持一致）
-			response.setHeader("Set-Cookie", authCookieHeader(submitted, { secure: isSecureRequest(request) }));
+			const secure = isSecureRequest(request);
+			if (webSessions) {
+				webSessions.revokeAll();
+				if (!local) {
+					const issued = webSessions.issueSession({
+						password: submitted,
+						address,
+						viaRelay: isViaRelayRequest(request),
+						traits: extractClientTraits(request.headers),
+						...(hostOf(request) ? { host: hostOf(request) } : {}),
+					});
+					response.setHeader("Set-Cookie", webSessionCookieHeader(issued.token, { secure }));
+				}
+			} else {
+				response.setHeader("Set-Cookie", authCookieHeader(submitted, { secure }));
+			}
 			response.setHeader("Content-Type", "application/json; charset=utf-8");
 			response.setHeader("Cache-Control", "no-store");
 			response.status(200).end(JSON.stringify({ ok: true, set: true }));
@@ -737,14 +814,7 @@ export function registerAuthRoutes(
 	 * 必须由坐在电脑前的主人授权，不能让远程访客替别人开新设备通道。
 	 */
 	app.post("/api/auth/pair/create", express.json({ limit: "2kb" }), (request, response) => {
-		if (crossSite(request)) {
-			deviceJson(response, 403, { ok: false, error: "跨站请求被拒绝：配对二维码只能在本机页面生成" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			deviceJson(response, 403, { ok: false, error: "配对二维码只能在运行服务的这台机器上生成" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "生成配对二维码")) return;
 		if (!deviceTokens) {
 			deviceJson(response, 501, { ok: false, error: "当前服务未启用设备配对" });
 			return;
@@ -826,64 +896,112 @@ export function registerAuthRoutes(
 			return;
 		}
 		guard?.clear(address);
-		activity?.record({ address, kind: "success" });
+		const viaRelay = isViaRelayRequest(request);
+		const pairedDeviceLabel = exchanged.device.platform
+			? `${exchanged.device.name} (${exchanged.device.platform})`
+			: exchanged.device.name;
+		activity?.record({
+			address,
+			kind: "success",
+			...(viaRelay ? { viaRelay: true } : {}),
+			channel: "mobile_app",
+			device: pairedDeviceLabel,
+			detail: "手机 App 扫码配对",
+		});
 		deviceJson(response, 200, { ok: true, token: exchanged.token, device: exchanged.device });
 	});
 
 	/**
 	 * 手机 App 内嵌完整 H5 WebView 鉴权桥接：
-	 * 用已配对的 `Authorization: Bearer <deviceToken>` 换取设备级 `pop-agent-dev` HttpOnly Cookie，
+	 * 用已配对的设备令牌换取设备级 `pop-agent-dev` HttpOnly Cookie，
 	 * 使 WebView 内的 `/assets/*`、`/api/*`、`/ws` 全部免输密码直通，且桌面端「踢下线」时立即失效。
+	 *
+	 * 为什么同时支持 `Authorization: Bearer <token>` 和表单/JSON body 的 `token`：
+	 * Android 的 `react-native-webview` 在 `method: "POST"` 时走 `WebView.postUrl(url, postData)`，
+	 * 原生实现直接 return 而不传任何自定义 `headers`，导致 `Authorization` 头在安卓端被静默丢弃；
+	 * 把令牌放进 POST body（`application/x-www-form-urlencoded`）可让 iOS / Android 双端稳定直通，
+	 * 同时避免把令牌暴露在 URL 查询参数或访问日志里。
 	 */
-	app.post("/api/auth/device-session", (request, response) => {
-		if (!deviceTokens) {
-			deviceJson(response, 501, { ok: false, error: "当前服务未启用设备配对" });
-			return;
-		}
-		const address = addressOf(request);
-		const before = guard?.status(address);
-		if (before?.locked) {
-			response.setHeader("Retry-After", String(before.retryAfterSeconds));
-			deviceJson(response, 429, {
-				ok: false,
-				error: describeLockout(before),
-				retryAfterSeconds: before.retryAfterSeconds,
-			});
-			return;
-		}
-		const rawAuth = request.headers.authorization;
-		const bearer = bearerTokenFromHeader(typeof rawAuth === "string" ? rawAuth : undefined);
-		const matched = bearer ? deviceTokens.verifyToken(bearer, address) : null;
-		if (!bearer || !matched) {
-			const after = guard?.noteFailure(address);
-			const lockout = after?.locked === true;
-			if (lockout && after) response.setHeader("Retry-After", String(after.retryAfterSeconds));
-			deviceJson(response, lockout ? 429 : 401, {
-				ok: false,
-				error: lockout && after ? describeLockout(after) : "设备登录已失效或已被移除，请重新扫码配对",
-			});
-			return;
-		}
-		guard?.clear(address);
-		const secure = isSecureRequest(request);
-		response.setHeader("Set-Cookie", deviceCookieHeader(bearer, { secure }));
-		response.setHeader("Cache-Control", "no-store");
-		const accept = typeof request.headers.accept === "string" ? request.headers.accept : "";
-		if (accept.includes("text/html")) {
-			const params = new URLSearchParams();
-			const sessionQ = typeof request.query.session === "string" ? request.query.session.trim() : "";
-			const engineQ = typeof request.query.engine === "string" ? request.query.engine.trim() : "";
-			if (sessionQ) params.set("session", sessionQ);
-			if (engineQ) params.set("engine", engineQ);
-			const qs = params.toString();
-			response.setHeader("Location", qs ? `/?${qs}` : "/");
-			response.status(303).end();
-			return;
-		}
-		deviceJson(response, 200, { ok: true, device: { id: matched.id, name: matched.name } });
-	});
+	app.post(
+		"/api/auth/device-session",
+		express.urlencoded({ extended: false, limit: "2kb" }),
+		express.json({ limit: "2kb" }),
+		// Android WebView.postUrl(url, bytes) 不带 Content-Type 头；type: "*/*" 会被 type-is 跳过，必须用函数兜底放行
+		express.text({ type: () => true, limit: "2kb" }),
+		(request, response) => {
+			if (!deviceTokens) {
+				deviceJson(response, 501, { ok: false, error: "当前服务未启用设备配对" });
+				return;
+			}
+			const address = addressOf(request);
+			const before = guard?.status(address);
+			if (before?.locked) {
+				response.setHeader("Retry-After", String(before.retryAfterSeconds));
+				deviceJson(response, 429, {
+					ok: false,
+					error: describeLockout(before),
+					retryAfterSeconds: before.retryAfterSeconds,
+				});
+				return;
+			}
+			const rawAuth = request.headers.authorization;
+			const headerBearer = bearerTokenFromHeader(typeof rawAuth === "string" ? rawAuth : undefined);
+			let bodyToken: string | null = null;
+			let bodyRedirect = false;
+			if (typeof request.body === "string" && request.body.trim() !== "") {
+				const params = new URLSearchParams(request.body);
+				const candidate = params.get("token")?.trim() ?? "";
+				if (candidate !== "") bodyToken = candidate;
+				bodyRedirect = params.get("redirect") === "1";
+			} else if (request.body && typeof request.body === "object") {
+				const body = request.body as { token?: unknown; redirect?: unknown };
+				const candidate = typeof body.token === "string" ? body.token.trim() : "";
+				if (candidate !== "") bodyToken = candidate;
+				bodyRedirect = body.redirect === "1" || body.redirect === true;
+			}
+			const bearer = headerBearer ?? bodyToken;
+			if (!bearer) {
+				// 没携带任何令牌（例如旧版安卓 WebView.postUrl 丢了 Authorization 头）：拒绝对话但不计入防爆破失败，
+				// 避免一次都没猜密码就把手机 IP 锁 30 分钟；真正传了错误令牌的仍由下方分支严格计次。
+				deviceJson(response, 401, {
+					ok: false,
+					error: "缺少设备登录令牌，请更新手机 App 或重新扫码配对",
+				});
+				return;
+			}
+			const matched = deviceTokens.verifyToken(bearer, address);
+			if (!matched) {
+				const after = guard?.noteFailure(address);
+				const lockout = after?.locked === true;
+				if (lockout && after) response.setHeader("Retry-After", String(after.retryAfterSeconds));
+				deviceJson(response, lockout ? 429 : 401, {
+					ok: false,
+					error: lockout && after ? describeLockout(after) : "设备登录已失效或已被移除，请重新扫码配对",
+				});
+				return;
+			}
+			guard?.clear(address);
+			const secure = isSecureRequest(request);
+			response.setHeader("Set-Cookie", deviceCookieHeader(bearer, { secure }));
+			response.setHeader("Cache-Control", "no-store");
+			const accept = typeof request.headers.accept === "string" ? request.headers.accept : "";
+			const queryRedirect = typeof request.query.redirect === "string" && request.query.redirect === "1";
+			if (accept.includes("text/html") || bodyRedirect || queryRedirect) {
+				const params = new URLSearchParams();
+				const sessionQ = typeof request.query.session === "string" ? request.query.session.trim() : "";
+				const engineQ = typeof request.query.engine === "string" ? request.query.engine.trim() : "";
+				if (sessionQ) params.set("session", sessionQ);
+				if (engineQ) params.set("engine", engineQ);
+				const qs = params.toString();
+				response.setHeader("Location", qs ? `/?${qs}` : "/");
+				response.status(303).end();
+				return;
+			}
+			deviceJson(response, 200, { ok: true, device: { id: matched.id, name: matched.name } });
+		},
+	);
 
-	/** 查看已配对设备列表（本机看完整 IP，远程 IP 打码） */
+	/** 查看已配对设备列表（显示完整 IP） */
 	app.get("/api/auth/devices", (request, response) => {
 		if (crossSite(request) || !mayManage(request)) {
 			deviceJson(response, 403, { ok: false, error: "需要先登录才能查看已配对设备" });
@@ -893,10 +1011,7 @@ export function registerAuthRoutes(
 			deviceJson(response, 200, { ok: true, devices: [], ...(options.defaultServerUrl?.() ? { defaultServerUrl: options.defaultServerUrl() } : {}) });
 			return;
 		}
-		const local = isLocalRequest(request);
-		const devices = deviceTokens.list().map((item) =>
-			local || !item.lastAddress ? item : { ...item, lastAddress: maskAddress(item.lastAddress) },
-		);
+		const devices = deviceTokens.list();
 		const defaultServerUrl = options.defaultServerUrl?.();
 		deviceJson(response, 200, {
 			ok: true,
@@ -917,29 +1032,102 @@ export function registerAuthRoutes(
 		}
 		const rawId = request.params.id;
 		const id = typeof rawId === "string" ? rawId.trim() : "";
-		if (id === "" || !deviceTokens.revoke(id)) {
+		const target = id === "" ? undefined : deviceTokens.list().find((item) => item.id === id);
+		if (!target || !deviceTokens.revoke(id)) {
 			deviceJson(response, 404, { ok: false, error: "未找到该设备" });
 			return;
 		}
+		activity?.record({
+			address: target.lastAddress ?? addressOf(request),
+			kind: "revoked",
+			channel: "mobile_app",
+			device: target.platform ? `${target.name} (${target.platform})` : target.name,
+			detail: "手机设备已踢下线",
+		});
 		deviceJson(response, 200, { ok: true, revoked: true, id });
 	});
 
-	/** 一键踢下线全部已配对设备（仅本机操作） */
+	/** 一键踢下线全部已配对设备（非中继直连均可操作） */
 	app.post("/api/auth/devices/revoke-all", (request, response) => {
-		if (crossSite(request)) {
-			deviceJson(response, 403, { ok: false, error: "跨站请求被拒绝" });
-			return;
-		}
-		if (!isLocalRequest(request)) {
-			deviceJson(response, 403, { ok: false, error: "清空全部已配对设备只能在运行服务的本机执行" });
-			return;
-		}
+		if (rejectIfNotDirectManager(request, response, "清空全部已配对设备")) return;
 		if (!deviceTokens) {
 			deviceJson(response, 501, { ok: false, error: "当前服务未启用设备配对" });
 			return;
 		}
 		const revoked = deviceTokens.revokeAll();
+		if (revoked > 0) {
+			activity?.record({
+				address: addressOf(request),
+				kind: "revoked",
+				channel: "mobile_app",
+				detail: `已清空全部 ${revoked} 台手机设备`,
+			});
+		}
 		deviceJson(response, 200, { ok: true, revoked });
+	});
+
+	// ---------------------------------------------------------------------------
+	// 远程浏览器登录会话管理（公网中继网址 / 网页直连，支持像设备一样单端踢下线）
+	// ---------------------------------------------------------------------------
+
+	app.get("/api/auth/web-sessions", (request, response) => {
+		if (crossSite(request) || !mayManage(request)) {
+			deviceJson(response, 403, { ok: false, error: "需要先登录才能查看网页登录会话" });
+			return;
+		}
+		const sessions = webSessions?.list() ?? [];
+		const currentId = currentWebSessionId(request);
+		deviceJson(response, 200, {
+			ok: true,
+			sessions,
+			...(currentId ? { currentSessionId: currentId } : {}),
+		});
+	});
+
+	app.delete("/api/auth/web-sessions/:id", (request, response) => {
+		if (crossSite(request) || !mayManage(request)) {
+			deviceJson(response, 403, { ok: false, error: "需要先登录才能踢下线网页会话" });
+			return;
+		}
+		if (!webSessions) {
+			deviceJson(response, 501, { ok: false, error: "当前服务未启用浏览器会话管理" });
+			return;
+		}
+		const rawId = request.params.id;
+		const id = typeof rawId === "string" ? rawId.trim() : "";
+		const removed = id === "" ? null : webSessions.revoke(id);
+		if (!removed) {
+			deviceJson(response, 404, { ok: false, error: "未找到该登录会话" });
+			return;
+		}
+		activity?.record({
+			address: removed.address,
+			kind: "revoked",
+			...(removed.viaRelay ? { viaRelay: true } : {}),
+			channel: removed.viaRelay ? "relay_web" : "direct_web",
+			device: removed.device,
+			detail: "浏览器会话已踢下线",
+		});
+		deviceJson(response, 200, { ok: true, revoked: true, id });
+	});
+
+	app.post("/api/auth/web-sessions/revoke-all", (request, response) => {
+		if (rejectIfNotDirectManager(request, response, "踢下线全部网页会话")) return;
+		if (!webSessions) {
+			deviceJson(response, 501, { ok: false, error: "当前服务未启用浏览器会话管理" });
+			return;
+		}
+		const currentId = isLocalRequest(request) ? undefined : (currentWebSessionId(request) ?? undefined);
+		const removed = webSessions.revokeAll(currentId);
+		if (removed.length > 0) {
+			activity?.record({
+				address: addressOf(request),
+				kind: "revoked",
+				channel: removed.some((item) => item.viaRelay) ? "relay_web" : "direct_web",
+				detail: `已踢下线全部 ${removed.length} 个远程网页会话`,
+			});
+		}
+		deviceJson(response, 200, { ok: true, revoked: removed.length });
 	});
 
 	app.post("/api/auth/logout", (request, response) => {
@@ -948,6 +1136,10 @@ export function registerAuthRoutes(
 			response.setHeader("Cache-Control", "no-store");
 			response.status(403).end(JSON.stringify({ ok: false, error: "跨站请求被拒绝" }));
 			return;
+		}
+		if (webSessions) {
+			const token = webSessionTokenFromCookie(request.headers.cookie);
+			if (token) webSessions.revokeByToken(token);
 		}
 		response.setHeader("Set-Cookie", clearAuthCookieHeader({ secure: isSecureRequest(request) }));
 		response.status(204).end();

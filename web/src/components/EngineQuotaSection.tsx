@@ -5,7 +5,13 @@
  * 环形进度与完全刷新倒计时，支持手动点击刷新。
  */
 import { useCallback, useEffect, useState } from "react";
-import { fetchEngineQuota, type EngineQuotaBucket, type EngineQuotaGroup, type EngineQuotaView } from "../ws.ts";
+import {
+	fetchEngineQuota,
+	getCachedEngineQuota,
+	type EngineQuotaBucket,
+	type EngineQuotaGroup,
+	type EngineQuotaView,
+} from "../ws.ts";
 import { useLanguage, useT } from "../use-language.ts";
 
 /** 圆环 r=9，周长约 56.55 */
@@ -159,7 +165,9 @@ export function EngineQuotaSection(props: {
 	const controlled = props.onRefresh !== undefined;
 	const t = useT();
 	const { language } = useLanguage();
-	const [localQuota, setLocalQuota] = useState<EngineQuotaView | null>(null);
+	const [localQuota, setLocalQuota] = useState<EngineQuotaView | null>(() =>
+		controlled ? null : getCachedEngineQuota(engine),
+	);
 	const [localLoading, setLocalLoading] = useState(false);
 	const [localError, setLocalError] = useState<string | null>(null);
 	const [nowMs, setNowMs] = useState(() => Date.now());
@@ -169,14 +177,25 @@ export function EngineQuotaSection(props: {
 			setLocalLoading(true);
 			setLocalError(null);
 			const result = await fetchEngineQuota(force);
-			setLocalLoading(false);
 			setNowMs(Date.now());
 			if (!result.ok) {
+				setLocalLoading(false);
 				setLocalError(result.message ?? t("获取额度失败", "Failed to load quota"));
 				return;
 			}
+			const needsFollowUp = !force && result.supported === true && result.quota?.refreshing === true;
 			if (result.supported && result.quota) {
 				setLocalQuota(result.quota);
+			}
+			if (!needsFollowUp) {
+				setLocalLoading(false);
+				return;
+			}
+			const fresh = await fetchEngineQuota(true);
+			setLocalLoading(false);
+			setNowMs(Date.now());
+			if (fresh.ok && fresh.supported && fresh.quota) {
+				setLocalQuota(fresh.quota);
 			}
 		},
 		[t],
@@ -193,17 +212,29 @@ export function EngineQuotaSection(props: {
 			return;
 		}
 		let active = true;
+		const cached = getCachedEngineQuota(engine);
+		if (cached) setLocalQuota(cached);
 		setLocalLoading(true);
 		setLocalError(null);
-		void fetchEngineQuota(false).then((result) => {
+		void fetchEngineQuota(false).then(async (result) => {
 			if (!active) return;
-			setLocalLoading(false);
 			setNowMs(Date.now());
 			if (!result.ok) {
+				setLocalLoading(false);
 				setLocalError(result.message ?? t("获取额度失败", "Failed to load quota"));
 				return;
 			}
+			const needsFollowUp = result.supported === true && result.quota?.refreshing === true;
 			if (result.supported && result.quota) setLocalQuota(result.quota);
+			if (!needsFollowUp) {
+				setLocalLoading(false);
+				return;
+			}
+			const fresh = await fetchEngineQuota(true);
+			if (!active) return;
+			setLocalLoading(false);
+			setNowMs(Date.now());
+			if (fresh.ok && fresh.supported && fresh.quota) setLocalQuota(fresh.quota);
 		});
 		return () => {
 			active = false;
@@ -221,32 +252,36 @@ export function EngineQuotaSection(props: {
 
 	if (engine !== "agy" && engine !== "codex") return null;
 
+	const showDescription = engine !== "agy" && Boolean(quota?.description);
+
 	return (
 		<section className="engine-quota-section" aria-label={t("账户剩余额度", "Account quota")}>
 			<div className="engine-quota-bar">
 				{hideTitle ? (
-					quota?.description ? (
-						<span className="engine-quota-bar-desc">{quota.description}</span>
+					showDescription ? (
+						<div className="engine-quota-bar-desc">{quota?.description}</div>
 					) : null
 				) : (
-					<span className="engine-quota-bar-title">
+					<div className="engine-quota-bar-title">
 						{t("账户剩余额度", "Account quota")}
-						{quota?.description ? (
+						{showDescription && quota?.description ? (
 							<span className="engine-quota-info" title={quota.description} aria-label={quota.description}>
 								ⓘ
 							</span>
 						) : null}
-					</span>
+					</div>
 				)}
 				<span className="topbar-spacer" />
-				{quota ? (
-					<span className="side-panel-count">
-						{t(`更新于 ${formatFetchedTime(quota.fetchedAt, language)}`, `Updated ${formatFetchedTime(quota.fetchedAt, language)}`)}
-					</span>
-				) : null}
-				<button type="button" className="btn btn-tiny" disabled={loading} onClick={refresh}>
-					{loading ? t("刷新中…", "Refreshing…") : t("刷新额度", "Refresh quota")}
-				</button>
+				<div className="engine-quota-bar-actions">
+					{quota ? (
+						<span className="side-panel-count engine-quota-updated">
+							{t(`更新于 ${formatFetchedTime(quota.fetchedAt, language)}`, `Updated ${formatFetchedTime(quota.fetchedAt, language)}`)}
+						</span>
+					) : null}
+					<button type="button" className="btn btn-tiny" disabled={loading} onClick={refresh}>
+						{loading ? t("刷新中…", "Refreshing…") : t("刷新额度", "Refresh quota")}
+					</button>
+				</div>
 			</div>
 
 			{error && !quota ? (

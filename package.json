@@ -1,6 +1,6 @@
 {
 	"name": "pop-agent",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"bin": {
 		"pop-agent": "dist/server/cli.js",
 		"pop": "dist/server/cli.js"
@@ -55,11 +55,9 @@
 		"build": "npm run build:server && npm run build:web",
 		"build:server": "node -e \"require('node:fs').rmSync('dist/server',{recursive:true,force:true})\" && tsc -p tsconfig.server.json",
 		"build:web": "vite build --config web/vite.config.ts",
-		"build:electron": "tsc -p electron/tsconfig.json",
-		"app": "npm run build && npm run build:electron && npm run app:name && electron .",
-		"app:dev": "npm run build:server && npm run build:electron && npm run app:name && electron .",
-		"app:name": "node scripts/app-name.mjs",
-		"app:dist": "npm run build && npm run build:electron && npm run build:helper && npm run runtime:fetch && npm run package:prepare && electron-builder",
+		"app": "node scripts/tauri-run.mjs dev",
+		"app:dev": "node scripts/tauri-run.mjs dev",
+		"app:dist": "node scripts/tauri-run.mjs build",
 		"start": "node dist/server/cli.js",
 		"stop": "node dist/server/cli.js stop",
 		"restart": "node dist/server/cli.js restart",
@@ -74,9 +72,13 @@
 		"runtime:fetch": "node scripts/fetch-node-runtime.mjs",
 		"package:prepare": "node scripts/prepare-package.mjs",
 		"prepack": "npm run build",
-		"app:dist:thin": "npm run build && npm run build:electron && npm run build:helper && npm run package:prepare && electron-builder --config electron-builder.thin.yml"
+		"app:dist:thin": "node scripts/tauri-run.mjs build --thin",
+		"tauri:dev": "node scripts/tauri-run.mjs dev",
+		"tauri:dist": "node scripts/tauri-run.mjs build",
+		"tauri:dist:thin": "node scripts/tauri-run.mjs build --thin"
 	},
 	"devDependencies": {
+		"@tauri-apps/cli": "^2.13.0",
 		"@types/express": "^5.0.0",
 		"@types/node": "^22.10.0",
 		"@types/react": "^19.0.0",
@@ -86,8 +88,6 @@
 		"@vitejs/plugin-react": "^6.0.0",
 		"@xterm/addon-fit": "^0.11.0",
 		"@xterm/xterm": "^6.0.0",
-		"electron": "^33.4.11",
-		"electron-builder": "^25.1.8",
 		"highlight.js": "~11.11.0",
 		"mermaid": "^12.2.0",
 		"oxlint": "^1.0.0",
@@ -117,9 +117,6 @@
 		"node-pty": "^1.1.0"
 	},
 	"allowScripts": [
-		"electron",
-		"electron-builder",
-		"app-builder-bin",
 		"esbuild",
 		"node-pty"
 	]

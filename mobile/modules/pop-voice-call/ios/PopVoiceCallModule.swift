@@ -65,9 +65,11 @@ public final class PopVoiceCallModule: Module, PopVoiceCallEngineDelegate, PopVo
       if let artist = config?["artist"] as? String, !artist.isEmpty { opts.artist = artist }
       if let artworkUri = config?["artworkUri"] as? String, !artworkUri.isEmpty { opts.artworkUri = artworkUri }
 
-      // 若传入 baseUrl + token，则同时启动纯 Swift 自治对话循环，避免锁屏后 RN JS 线程降频断流
+      // 若传入 baseUrl + token 且非纯听写模式，则启动纯 Swift 自治对话循环，避免锁屏后 RN JS 线程降频断流
+      let dictationOnly = (config?["dictationOnly"] as? Bool) ?? false
       var loopConfig: NativeLoopConnectionConfig? = nil
-      if let baseUrl = config?["baseUrl"] as? String, !baseUrl.isEmpty,
+      if !dictationOnly,
+         let baseUrl = config?["baseUrl"] as? String, !baseUrl.isEmpty,
          let token = config?["token"] as? String, !token.isEmpty
       {
         let clientId = (config?["clientId"] as? String)?.isEmpty == false

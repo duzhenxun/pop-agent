@@ -276,18 +276,42 @@ export function WebWorkspaceScreen({
 		return qs ? `${base}?${qs}` : base;
 	}, [host.baseUrl, bootstrapTarget.conversationId, bootstrapTarget.engine]);
 
-	const webSource = useMemo(
-		() => ({
+	const webSource = useMemo(() => {
+		if (Platform.OS === "android") {
+			// Android `WebView.postUrl(url, bytes)` 既忽略 headers 又不发 Content-Type，老服务端 body-parser 会跳过解析。
+			// 改为同源 HTML 自动提交标准 form-urlencoded 表单，Chromium 网络栈会携带正确 Content-Type 与同源上下文。
+			const escapeAttr = (value: string) =>
+				value
+					.replace(/&/g, "&amp;")
+					.replace(/"/g, "&quot;")
+					.replace(/</g, "&lt;")
+					.replace(/>/g, "&gt;");
+			const html =
+				`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>` +
+				`<body style="margin:0;background:#ffffff">` +
+				`<form id="f" method="POST" action="${escapeAttr(bootstrapUrl)}" enctype="application/x-www-form-urlencoded">` +
+				`<input type="hidden" name="token" value="${escapeAttr(host.token)}">` +
+				`<input type="hidden" name="redirect" value="1">` +
+				`</form>` +
+				`<script>document.getElementById("f").submit();</script>` +
+				`</body></html>`;
+			return {
+				html,
+				baseUrl: host.baseUrl.replace(/\/+$/, "") + "/",
+			};
+		}
+		const body = `token=${encodeURIComponent(host.token)}&redirect=1`;
+		return {
 			uri: bootstrapUrl,
 			method: "POST" as const,
 			headers: {
 				Authorization: `Bearer ${host.token}`,
+				"Content-Type": "application/x-www-form-urlencoded",
 				Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 			},
-			body: "",
-		}),
-		[bootstrapUrl, host.token],
-	);
+			body,
+		};
+	}, [bootstrapUrl, host.baseUrl, host.token]);
 
 	const handleReload = useCallback(() => {
 		const snap = latestSnapshotRef.current;
@@ -550,6 +574,13 @@ export function WebWorkspaceScreen({
 								}
 								if (statusCode === 401 || statusCode === 403) {
 									setLoadError("设备登录已失效或已被电脑端移除，请点击左上角重新扫码配对。");
+									setLoading(false);
+									return;
+								}
+								if (statusCode === 429) {
+									setLoadError(
+										"触发了电脑端登录防爆破锁定（失败次数过多）。请在电脑端「设置 → 远程」重新保存一次访问密码以立刻解锁，或稍后再试。",
+									);
 									setLoading(false);
 									return;
 								}

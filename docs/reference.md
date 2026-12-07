@@ -110,7 +110,7 @@ Two behavioural rules:
 | Flag | Env var | Default | Notes |
 |---|---|---|---|
 | `-p, --port` | `POP_AGENT_PORT` | `9090` | Listen port |
-| `-H, --host` | `POP_AGENT_HOST` | `127.0.0.1` | Listen address; only change it for remote access |
+| `-H, --host` | `POP_AGENT_HOST` | `0.0.0.0` | Listen address; reachable from the LAN by default. `-H 127.0.0.1` keeps it machine-local |
 | `-P, --password` | `POP_AGENT_PASSWORD` | none | Login password; unset = loopback only (remote cannot enter). A value given here is saved into `<dataDir>/password`, **and that file is the single source of truth afterwards** (the env var is only used when the file does not exist yet); Settings → Remote edits the same file |
 | `-d, --detach` | — | off (foreground by default) | Background run, detached, logs go to `~/.pop-agent/daemon.log`; `-f` / `--foreground` is the old spelling and now equals the default |
 | `--no-open` | — | on | Don't open the browser |
@@ -134,11 +134,11 @@ pop-agent status && pop-agent restart  # check, then restart
 pop-agent stop                               # stop it (works for foreground and background)
 pop-agent --data-dir ~/pop-agent-data             # different data directory
 POP_AGENT_CWD=~/code/my-proj pop-agent       # set the default workspace
-pop-agent -H 0.0.0.0                           # reachable outside (set the password locally first)
+pop-agent -H 127.0.0.1                         # loopback only (no LAN exposure)
 pop-agent -H 0.0.0.0 -P 'my-pass'             # start with a password — saved, so restarts keep it
 ```
 
-> **Reaching it from your phone**: `pop-agent -H 0.0.0.0`. Set the password **on the machine running it first**: open `http://127.0.0.1:9090/` and use the field in **Settings → Remote** (or open `/setup`, or start with `-P`).
+> **Reaching it from your phone**: it already listens on `0.0.0.0`, so the LAN IP works out of the box — once a password exists. Set that password **on the machine running it first**: open `http://127.0.0.1:9090/` and use the field in **Settings → Remote** (or open `/setup`, or start with `-P`).
 > The password lives in the data directory's `password` file (default `~/.pop-agent/password`) — no environment variable needed. Afterwards **a LAN IP, a public IP or a domain** all work by entering that password; **no `--allow-host` allowlist** is required.
 > It can only be set locally: while unset, remote visitors just see "set it on the host machine" (`/setup`, `/api/auth/setup` and `/api/auth/password` return 403 for remote). Otherwise whoever scanned the port first would take over. Reverse proxies / tunnels should pass `X-Forwarded-For` (origin checking looks at it).
 > **Login protection**: after **3** wrong passwords from the same source, sign-in is paused for **30 minutes** (the password is not even compared while locked). Change both numbers in **Settings → Remote** (1–20 tries, 1–1440 minutes); the policy and any live locks are stored in `<data dir>/login-guard.json`, so a restart does not unlock anyone. Settings → Remote also lists recent **login activity** (source IP, success, which wrong try, lockouts — newest first), kept in `<data dir>/login-activity.json` (last 200 events).
@@ -159,7 +159,7 @@ Three hard rules:
 
 1. **No database**: a conversation *is* the JSONL / thread the engine wrote. The web UI reads it, renames it, and deletes it when asked.
 2. **No pretending**: anything an engine can't do is hidden in the UI (the capability matrix); a panel that can't get data says so, and no other engine's config is passed off as this one's.
-3. **No overreach**: it listens on `127.0.0.1` only by default; exposing it remotely takes `-H` plus a password set locally (**Settings → Remote**, or `-P`).
+3. **No overreach**: it listens on `0.0.0.0` so the LAN can reach it, but nothing remote gets in before a password set locally (**Settings → Remote**, or `-P`) — remote clients can't create one. `-H 127.0.0.1` keeps it machine-local.
 
 ---
 
@@ -423,7 +423,7 @@ The "settings" button opens six pages, and the tabs themselves drag to reorder �
 | Page | Contents |
 |---|---|
 | **Interface** | The frame: which top-bar entries show (text and icon ticked separately), which status-bar chunks show (queue / working / context usage), how many sessions each project lists in the sidebar, and the max width of images in the chat |
-| **Conversation** | What the chat area itself looks like: which blocks sit above the composer (templates / think / quick commands), the text of your quick phrases and the default thinking level (these two are saved server-side, identical on every device), whether cost shows in the conversation, and whether thinking blocks and tool cards start expanded. **Built-in prompt templates and the default quick phrases (Continue / Summarize) are stored twice — Chinese original plus English**: an English UI shows the English copy (and inserts / sends it, not just the card titles); templates and phrases you edited or created yourself are never auto-translated |
+| **Conversation** | What the chat area itself looks like: which blocks sit above the composer (templates / think / quick commands), the text of your quick phrases and the default thinking level (these two are saved server-side, identical on every device), whether cost shows in the conversation, and whether thinking blocks and tool cards start expanded. **Built-in prompt templates and the default quick phrases (Continue / Summarize) are stored twice — Chinese original plus English**: an English UI shows the English copy (and inserts / sends it, not just the card titles); templates and phrases you edited or created yourself are never auto-translated. **Every template card in the prompts dialog carries its own “On new session” checkbox** (all checked by default): unchecking only keeps that card off the new-session page, the template stays in the library; next to the quick commands there is a “Show in the conversation” checkbox (it adds the chip row above the composer). With no template checked, the new-session page shows a single “What can I help you with?” line under the logo |
 | **Appearance** | Sizes and the front door: three font sizes (chat body / sidebar project names / sidebar session names, slider 2–30px, default “Default” 14px), content width in 4 steps (720 / 900 / 1100 / full, default “Default” 900px), and the top-bar name plus logo. **The name has two modes**: the product name (`PopAgent`, which you can rename — clearing it falls back to the default) or **the engine name**, which follows the current engine (`PiAgent` / `CodexAgent` / `DshAgent` / `OcAgent` / `ClaudeAgent`) so several windows or a switched engine make it obvious who you are talking to. The logo is replaceable and both can be hidden; the top-bar height is now fixed to the standard size (no scaling) |
 | **Theme** | 6 palettes (bright white, warm paper, mist teal, Tokyo night, mocha, nord) — one click and it applies |
 | **Language** | Chinese / English, applied immediately |
@@ -545,7 +545,7 @@ Process model: `cli.ts` parses the flags → `session/lock.ts` grabs `<dataDir>/
 
 ## Security model
 
-- Binds `127.0.0.1` by default and decides identity from the real peer address (`X-Forwarded-For` when a local proxy is in front) plus the `Host` header.
+- Binds `0.0.0.0` by default (`-H 127.0.0.1` to keep it local) and decides identity from the real peer address (`X-Forwarded-For` when a local proxy is in front) plus the `Host` header.
 - Identity: a loopback peer **and** a loopback Host → allowed. With no password set, remote requests always get 403. The password is stored in `<data dir>/password` (one plaintext line, 0600) and can be set/changed **only locally** (Settings → Remote, `/setup`, or `-P`); changes apply immediately without a restart. With a password, either the cookie (`pop-agent-auth`, 7 days, HttpOnly) or HTTP Basic will do; failed logins are paused for 30 minutes after 3 wrong tries by default (change it in Settings → Remote: 1–20 tries, 1–1440 minutes; locks are persisted and survive a restart).
 - **No domain / IP allowlist**: any domain, public IP, LAN IP or tunnel works once the password is in. The cross-origin check only guards requests that genuinely come from **this machine** (loopback needs no password, so that is the CSRF target); remote requests are already behind the password gate. It judges by the real source address (`X-Forwarded-For` included), so a reverse proxy that rewrites `Host` to `127.0.0.1` does not lock out its own domain.
 - Tools and commands go through approvals: **read-only tools** (read / grep / find / ls) and read-only commands pass automatically, everything else is asked per `scopeKey` (tool + executable name or target directory). Choosing "always allow" writes the rule into `approval-rules.json` (atomic write; a corrupt file counts as empty).

@@ -17,9 +17,10 @@ export type LoginGuardSettings = { maxFailures: number; lockMinutes: number };
 
 export const DEFAULT_LOGIN_GUARD_SETTINGS: LoginGuardSettings = { maxFailures: 3, lockMinutes: 30 };
 
-/** 「读状态」带回登录保护阀值 + 二次验证开没开；「改密码」只关心成没成 */
+/** 「读状态」带回登录保护阀值 + 二次验证开没开 + 是否经由公网中继进入；「改密码」只关心成没成 */
 type PasswordResult =
-	{ ok: true; set: boolean; guard: LoginGuardSettings; totp: boolean } | { ok: false; error: string };
+	| { ok: true; set: boolean; guard: LoginGuardSettings; totp: boolean; viaRelay: boolean }
+	| { ok: false; error: string };
 type PasswordSaveResult = { ok: true } | { ok: false; error: string };
 
 /** 把服务端回的两个数字读出来；旧版服务端没这两项时用默认值（不报错） */
@@ -53,8 +54,14 @@ export async function fetchAccessPasswordStatus(): Promise<PasswordResult> {
 		const response = await fetch("/api/auth/password", { cache: "no-store", credentials: "same-origin" });
 		const body = await readBody(response);
 		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
-		// 旧版服务端没有 totp 这一项：当成没开（不报错）
-		return { ok: true, set: body.set === true, guard: guardOf(body), totp: body.totp === true };
+		// 旧版服务端没有 totp / viaRelay 时安全回落为 false
+		return {
+			ok: true,
+			set: body.set === true,
+			guard: guardOf(body),
+			totp: body.totp === true,
+			viaRelay: body.viaRelay === true,
+		};
 	} catch {
 		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
 	}
@@ -90,12 +97,18 @@ export async function saveAccessPassword(
 }
 
 /** 登录活动中的一条（设置 → 远程 的那一列） */
+export type LoginActivityChannel = "relay_web" | "direct_web" | "mobile_app" | "basic";
+
 export type LoginActivityEntry = {
 	at: number;
 	address: string;
-	kind: "success" | "failure" | "locked";
+	kind: "success" | "failure" | "locked" | "revoked";
 	attempts?: number;
 	lockMinutes?: number;
+	viaRelay?: boolean;
+	channel?: LoginActivityChannel;
+	device?: string;
+	detail?: string;
 };
 
 type LoginActivityResult = { ok: true; entries: LoginActivityEntry[] } | { ok: false; error: string };
@@ -112,14 +125,25 @@ export async function fetchLoginActivity(): Promise<LoginActivityResult> {
 			if (item === null || typeof item !== "object") continue;
 			const record = item as Record<string, unknown>;
 			const kind = record.kind;
-			if (kind !== "success" && kind !== "failure" && kind !== "locked") continue;
+			if (kind !== "success" && kind !== "failure" && kind !== "locked" && kind !== "revoked") continue;
 			if (typeof record.at !== "number" || typeof record.address !== "string") continue;
+			const channel =
+				record.channel === "relay_web" ||
+				record.channel === "direct_web" ||
+				record.channel === "mobile_app" ||
+				record.channel === "basic"
+					? record.channel
+					: undefined;
 			entries.push({
 				at: record.at,
 				address: record.address,
 				kind,
 				...(typeof record.attempts === "number" ? { attempts: record.attempts } : {}),
 				...(typeof record.lockMinutes === "number" ? { lockMinutes: record.lockMinutes } : {}),
+				...(record.viaRelay === true ? { viaRelay: true } : {}),
+				...(channel ? { channel } : {}),
+				...(typeof record.device === "string" && record.device !== "" ? { device: record.device } : {}),
+				...(typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {}),
 			});
 		}
 		return { ok: true, entries };
@@ -354,6 +378,98 @@ export async function revokeAllPairedDevices(): Promise<
 > {
 	try {
 		const response = await fetch("/api/auth/devices/revoke-all", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true, revoked: typeof body.revoked === "number" ? body.revoked : 0 };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 远程浏览器登录会话管理（公网中继网址 / 网页直连，支持像设备一样单端踢下线）
+// ---------------------------------------------------------------------------
+
+export type WebSession = {
+	id: string;
+	loginAddress: string;
+	address: string;
+	viaRelay: boolean;
+	device: string;
+	host?: string;
+	createdAt: number;
+	lastUsedAt: number;
+	expiresAt: number;
+};
+
+export async function fetchWebSessions(): Promise<
+	{ ok: true; sessions: WebSession[]; currentSessionId?: string } | { ok: false; error: string }
+> {
+	try {
+		const response = await fetch("/api/auth/web-sessions", { cache: "no-store", credentials: "same-origin" });
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		const raw = Array.isArray(body.sessions) ? body.sessions : [];
+		const sessions: WebSession[] = [];
+		for (const item of raw) {
+			if (item === null || typeof item !== "object") continue;
+			const rec = item as Record<string, unknown>;
+			if (
+				typeof rec.id !== "string" ||
+				typeof rec.address !== "string" ||
+				typeof rec.device !== "string" ||
+				typeof rec.createdAt !== "number" ||
+				typeof rec.lastUsedAt !== "number" ||
+				typeof rec.expiresAt !== "number"
+			) {
+				continue;
+			}
+			sessions.push({
+				id: rec.id,
+				loginAddress: typeof rec.loginAddress === "string" && rec.loginAddress !== "" ? rec.loginAddress : rec.address,
+				address: rec.address,
+				viaRelay: rec.viaRelay === true,
+				device: rec.device,
+				...(typeof rec.host === "string" && rec.host !== "" ? { host: rec.host } : {}),
+				createdAt: rec.createdAt,
+				lastUsedAt: rec.lastUsedAt,
+				expiresAt: rec.expiresAt,
+			});
+		}
+		const currentSessionId =
+			typeof body.currentSessionId === "string" && body.currentSessionId !== "" ? body.currentSessionId : undefined;
+		return { ok: true, sessions, ...(currentSessionId ? { currentSessionId } : {}) };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function revokeWebSession(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+	try {
+		const response = await fetch(`/api/auth/web-sessions/${encodeURIComponent(id)}`, {
+			method: "DELETE",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
+		return { ok: true };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function revokeAllWebSessions(): Promise<
+	{ ok: true; revoked: number } | { ok: false; error: string }
+> {
+	try {
+		const response = await fetch("/api/auth/web-sessions/revoke-all", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: "{}",

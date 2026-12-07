@@ -53,7 +53,7 @@ import {
 	type DshUpdate,
 } from "./dsh-map.js";
 
-type Binding = { sessionId: string; cwd: string; live: boolean; config: DshConfigOption[] };
+type Binding = { sessionId: string; cwd: string; live: boolean; ephemeral?: boolean; config: DshConfigOption[] };
 type ActiveTurn = {
 	onEvent: (event: EngineEvent) => void;
 	ended: boolean;
@@ -232,21 +232,24 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
 		const conversationId = bySession.get(sessionId);
 		if (!conversationId) return;
+		const binding = bindingOf(conversationId);
 		const update = (params.update ?? {}) as DshUpdate;
 		if (update.sessionUpdate === "tool_call" && typeof update.toolCallId === "string") {
 			rememberTool(update.toolCallId, update);
-			subagents.onToolStart(conversationId, {
-				toolCallId: update.toolCallId,
-				toolName: update.title,
-				title: update.title,
-				rawInput: update.rawInput,
-			});
+			if (!binding?.ephemeral) {
+				subagents.onToolStart(conversationId, {
+					toolCallId: update.toolCallId,
+					toolName: update.title,
+					title: update.title,
+					rawInput: update.rawInput,
+				});
+			}
 		}
 		if (update.sessionUpdate === "config_option_update") {
-			applyConfig(bindingOf(conversationId) ?? undefined, (update as { configOptions?: unknown }).configOptions);
+			applyConfig(binding ?? undefined, (update as { configOptions?: unknown }).configOptions);
 		}
 		const event = updateToEvent(update);
-		if (event?.type === "tool_end" && typeof update.toolCallId === "string") {
+		if (event?.type === "tool_end" && typeof update.toolCallId === "string" && !binding?.ephemeral) {
 			subagents.onToolEnd(conversationId, {
 				toolCallId: update.toolCallId,
 				status: event.status,
@@ -306,7 +309,8 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
+			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
+			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
 			const created = await client.request<{ sessionId?: string; configOptions?: DshConfigOption[] }>("session/new", {
 				cwd: sessionOptions.workspace,
 				mcpServers,
@@ -317,6 +321,7 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 				sessionId,
 				cwd: sessionOptions.workspace,
 				live: true,
+				...(sessionOptions.ephemeral ? { ephemeral: true } : {}),
 				config: created.configOptions ?? [],
 			};
 			bindings.set(sessionOptions.sessionId, binding);
@@ -343,7 +348,7 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			bySession.set(sessionId, openOptions.sessionId);
 		},
 
-		async sendMessage(sessionId, text, onEvent) {
+		async sendMessage(sessionId, text, onEvent, sendOptions) {
 			const binding = await ensureLive(sessionId).catch((error: unknown) => {
 				throw new Error(friendlyDshError(error));
 			});
@@ -362,18 +367,32 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			});
 			const turn: ActiveTurn = { onEvent, ended: false, settled: finished };
 			active.set(sessionId, turn);
+
+			const model = currentModelId(binding.config);
+			if (model) onEvent({ type: "model", model });
+
+			const prompt: Array<Record<string, unknown>> = [];
+			if (text.trim() !== "") prompt.push({ type: "text", text });
+			for (const image of sendOptions?.images ?? []) {
+				prompt.push({ type: "image", data: image.data, mimeType: image.mimeType });
+			}
+			if (prompt.length === 0) {
+				active.delete(sessionId);
+				throw new Error("这条消息是空的（没有文本也没有图片）");
+			}
+
 			try {
 				const result = await client.request<{ stopReason?: string }>(
 					"session/prompt",
-					{ sessionId: binding.sessionId, prompt: [{ type: "text", text }] },
+					{ sessionId: binding.sessionId, prompt },
 					// 一轮跑很久是正常的（有工具调用）：给 30 分钟，别用默认 30 秒掐掉
 					{ timeoutMs: 30 * 60 * 1000 },
 				);
 				const reason = stopReasonToTurnEnd(result?.stopReason);
-				subagents.onTurnEnd(sessionId, reason);
+				if (!binding.ephemeral) subagents.onTurnEnd(sessionId, reason);
 				if (!turn.ended) onEvent({ type: "turn_end", reason });
 			} catch (error) {
-				subagents.onTurnEnd(sessionId, "error");
+				if (!binding.ephemeral) subagents.onTurnEnd(sessionId, "error");
 				throw error;
 			} finally {
 				turn.ended = true;

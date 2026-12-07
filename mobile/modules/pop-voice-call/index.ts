@@ -5,6 +5,8 @@
  */
 import { requireOptionalNativeModule, type EventSubscription } from "expo-modules-core";
 
+export type AndroidAsrMode = "auto" | "server" | "system";
+
 export type VoiceSessionConfig = {
 	/** 识别语言，默认 `zh-CN` */
 	locale?: string;
@@ -35,6 +37,10 @@ export type VoiceSessionConfig = {
 	ttsProvider?: string;
 	ttsVoice?: string;
 	ttsRate?: number;
+	/** 仅做纯语音听写（只吐识别文字到输入框，不启动锁屏自治对话与 TTS） */
+	dictationOnly?: boolean;
+	/** Android 语音识别策略：auto（默认，系统不可用或失败时自动降级电脑端）/ server（电脑端 ASR）/ system（系统语音） */
+	asrMode?: AndroidAsrMode;
 };
 
 export type PopVoiceCallEvents = {
@@ -45,10 +51,16 @@ export type PopVoiceCallEvents = {
 	onSpeakStart: { source: "audio" | "system" };
 	onSpeakEnd: { cancelled: boolean };
 	onRemoteControl: { action: "toggle" | "play" | "pause" | "skip" | "hangup" };
-	onPhaseChange: { phase: "idle" | "listening" | "thinking" | "speaking" };
+	onPhaseChange: { phase: "idle" | "listening" | "transcribing" | "thinking" | "speaking" };
 	onSubtitle: { text: string; fullText?: string };
 	onNativeApproval: { requestId: string; toolName: string; argsSummary: string };
 	onSessionError: { code: string; message: string };
+	onAsrModeChange: {
+		mode: AndroidAsrMode;
+		active: "system" | "server";
+		fallback: boolean;
+		detail?: string;
+	};
 };
 
 type NativePopVoiceCallModule = {
@@ -56,6 +68,7 @@ type NativePopVoiceCallModule = {
 		ok: boolean;
 		onDeviceSupported?: boolean;
 		nativeLoopActive?: boolean;
+		activeAsr?: "system" | "server";
 	}>;
 	stopSession(): Promise<void>;
 	updateNativeLoop?(patch: {
@@ -73,6 +86,7 @@ type NativePopVoiceCallModule = {
 	stopSpeaking(): Promise<void>;
 	setSpeakerEnabled?(enabled: boolean): void;
 	setSensitivity?(speechThresholdDb: number, bargeInThresholdDb: number): void;
+	setAsrMode?(mode: AndroidAsrMode): void;
 	setArtwork?(uri: string | null): void;
 	updateNowPlaying(title: string, subtitle?: string, isPlaying?: boolean): void;
 	copyText?(text: string): void;
@@ -93,6 +107,7 @@ export const PopVoiceCall = {
 		ok: boolean;
 		onDeviceSupported?: boolean;
 		nativeLoopActive?: boolean;
+		activeAsr?: "system" | "server";
 	}> {
 		if (!nativeModule) return { ok: false };
 		return nativeModule.startSession(config ?? {});
@@ -145,6 +160,10 @@ export const PopVoiceCall = {
 
 	setSensitivity(speechThresholdDb: number, bargeInThresholdDb: number): void {
 		nativeModule?.setSensitivity?.(speechThresholdDb, bargeInThresholdDb);
+	},
+
+	setAsrMode(mode: AndroidAsrMode): void {
+		nativeModule?.setAsrMode?.(mode);
 	},
 
 	setArtwork(uri?: string | null): void {

@@ -39,11 +39,13 @@ export type WsAsrBridge = {
 	endUtterance(timeoutMs?: number, engine?: AsrEngine): Promise<string>;
 };
 
-export type WsAuthorizeResult = boolean | { ok: boolean; deviceId?: string };
+export type WsAuthorizeResult = boolean | { ok: boolean; deviceId?: string; sessionId?: string };
 
 export type WebSocketRoutesHandle = {
-	/** 踢下线指定设备时立即关闭它当前挂着的全部 WebSocket 连接 */
+	/** 踢下线指定手机设备时立即关闭它当前挂着的全部 WebSocket 连接 */
 	disconnectDevice(deviceId: string): number;
+	/** 踢下线指定远程浏览器会话时立即关闭它当前挂着的全部 WebSocket 连接 */
+	disconnectSession(sessionId: string): number;
 };
 
 export function registerWebSocketRoutes(
@@ -84,20 +86,22 @@ export function registerWebSocketRoutes(
 	});
 	/** 已配对设备的活跃 WS 连接表：用于桌面端点击「踢下线」时秒断连接 */
 	const deviceSockets = new Map<string, Set<WebSocket>>();
+	/** 远程浏览器会话的活跃 WS 连接表：用于踢掉公网中继 / 远程浏览器会话时秒断连接 */
+	const sessionSockets = new Map<string, Set<WebSocket>>();
 
-	function trackDeviceSocket(deviceId: string | undefined, ws: WebSocket): void {
-		if (!deviceId) return;
-		let set = deviceSockets.get(deviceId);
+	function trackSocket(map: Map<string, Set<WebSocket>>, key: string | undefined, ws: WebSocket): void {
+		if (!key) return;
+		let set = map.get(key);
 		if (!set) {
 			set = new Set();
-			deviceSockets.set(deviceId, set);
+			map.set(key, set);
 		}
 		set.add(ws);
 		const untrack = () => {
-			const bucket = deviceSockets.get(deviceId);
+			const bucket = map.get(key);
 			if (!bucket) return;
 			bucket.delete(ws);
-			if (bucket.size === 0) deviceSockets.delete(deviceId);
+			if (bucket.size === 0) map.delete(key);
 		};
 		ws.on("close", untrack);
 		ws.on("error", untrack);
@@ -122,6 +126,7 @@ export function registerWebSocketRoutes(
 		const auth = options.authorize(request);
 		const allowed = typeof auth === "boolean" ? auth : auth.ok;
 		const deviceId = typeof auth === "boolean" ? undefined : auth.deviceId;
+		const sessionId = typeof auth === "boolean" ? undefined : auth.sessionId;
 		if (!allowed) {
 			// 101 之前拒：给一个明确的 403，前端据此退回 SSE（那里有 cookie 登录页那一套）
 			socket.write("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
@@ -129,7 +134,8 @@ export function registerWebSocketRoutes(
 			return;
 		}
 		wss.handleUpgrade(request, socket, head, (ws) => {
-			trackDeviceSocket(deviceId, ws);
+			trackSocket(deviceSockets, deviceId, ws);
+			trackSocket(sessionSockets, sessionId, ws);
 			handleConnection(ws, request, query);
 		});
 	});
@@ -348,19 +354,26 @@ export function registerWebSocketRoutes(
 		return null;
 	}
 
+	function disconnectBucket(map: Map<string, Set<WebSocket>>, key: string, reason: string): number {
+		const bucket = map.get(key);
+		if (!bucket) return 0;
+		let closed = 0;
+		for (const ws of [...bucket]) {
+			if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+				ws.close(4001, reason);
+				closed += 1;
+			}
+		}
+		map.delete(key);
+		return closed;
+	}
+
 	return {
 		disconnectDevice(deviceId) {
-			const bucket = deviceSockets.get(deviceId);
-			if (!bucket) return 0;
-			let closed = 0;
-			for (const ws of [...bucket]) {
-				if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-					ws.close(4001, "device revoked");
-					closed += 1;
-				}
-			}
-			deviceSockets.delete(deviceId);
-			return closed;
+			return disconnectBucket(deviceSockets, deviceId, "device revoked");
+		},
+		disconnectSession(sessionId) {
+			return disconnectBucket(sessionSockets, sessionId, "session revoked");
 		},
 	};
 }

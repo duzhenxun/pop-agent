@@ -45,33 +45,36 @@
 .proj-menu {
 	display: flex;
 	flex-direction: column;
-	gap: 1px;
+	gap: 2px;
 	margin: 2px 0 6px 6px;
-	padding: 4px;
-	border: 1px solid var(--border-strong, var(--border));
-	border-radius: 8px;
-	background: var(--bg-elev-2);
-	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+	padding: 5px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--popover-bg, var(--bg-elev));
+	box-shadow: var(--popover-shadow);
 }
 
 .proj-menu-item {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 7px;
 	width: 100%;
 	border: none;
-	border-radius: 6px;
+	border-radius: 7px;
 	background: none;
 	color: var(--text-dim);
 	font: inherit;
-	font-size: 14px;
+	font-size: 13.5px;
 	text-align: left;
-	padding: 5px 8px;
+	padding: 5.5px 9px;
 	cursor: pointer;
+	transition:
+		background 0.1s ease,
+		color 0.1s ease;
 }
 
 .proj-menu-item:hover:not(:disabled) {
-	background: var(--bg-elev);
+	background: color-mix(in srgb, var(--accent) 9%, var(--bg-elev));
 	color: var(--text);
 }
 

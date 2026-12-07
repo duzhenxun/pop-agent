@@ -4,7 +4,16 @@ import { setDraft } from "../store.ts";
 import type { PromptTemplate, QuickPhrase } from "../types.ts";
 import { setSettings, generateTemplatePrompt } from "../ws.ts";
 
-import { isBuiltin, localizePhrase, localizeTemplate, removeTemplate, visibleTemplates } from "../templates-lib.ts";
+import {
+	isBuiltin,
+	localizePhrase,
+	localizeTemplate,
+	removeTemplate,
+	setNewChatShown,
+	visibleTemplates,
+} from "../templates-lib.ts";
+import { COMPOSER_ITEM_KEY, COMPOSER_TOGGLES, composerItemDefault } from "../ui-prefs.ts";
+import { usePrefFlags } from "../use-pref-flags.ts";
 import { useLanguage, useT } from "../use-language.ts";
 
 /**
@@ -61,6 +70,15 @@ export function TemplateGallery({
 	const { language } = useLanguage();
 	useEscapeToClose(onClose);
 	/**
+	 * 「快捷指令要不要在对话框里显示」（= 输入框上方那一排 chip）。
+	 *
+	 * 2026-12-05 用户：「快捷指令，加一个是否在会话中显示复选框」—— 这个开关本来藏在
+	 * 设置 → 界面 → 对话窗口 里，人在这儿改短语时根本想不到去那儿找。
+	 * 读写的是**同一个本机偏好 key**（`COMPOSER_ITEM_KEY("quick")`），两处天然同步：
+	 * 这里勾一下，设置面板里的勾选框也跟着变，输入框上方那一排立刻出现 / 消失。
+	 */
+	const [composerShown, setComposerShown] = usePrefFlags(COMPOSER_TOGGLES, COMPOSER_ITEM_KEY, composerItemDefault);
+	/**
 	 * 快捷指令：**一条一张卡片、带 × 删除，底部一个输入框 + 添加**（2026-11-23 用户：
 	 * 「这个改成添加。输入框变小一点。添加上的上面有个 X 可以删除」）。
 	 *
@@ -107,7 +125,12 @@ export function TemplateGallery({
 						✕
 					</button>
 				</div>
-				<div className="tpl-hint">{t("点击卡片直接填入输入框，✏️ 可编辑或删除，也能新增自己的模板")}</div>
+				<div className="tpl-hint">
+					{t(
+						"点击卡片直接填入输入框，✏️ 可编辑或删除，也能新增自己的模板；勾选「新会话显示」的卡片才会出现在新会话空白页",
+						"Click a card to put it in the input; ✏️ to edit or delete, and you can add your own. Only checked cards show on a new session page",
+					)}
+				</div>
 				<div className="tpl-grid">
 					{visibleTemplates(templates).map((template) => {
 						const shown = localizeTemplate(template, language);
@@ -128,6 +151,27 @@ export function TemplateGallery({
 								<button type="button" className="tpl-edit" onClick={() => onEdit(template)} title={t("编辑", "Edit")}>
 									✏️
 								</button>
+								{/*
+								 * 「新会话显示」：勾上（默认）就会出现在新会话空白页的卡片墙上。
+								 * 放卡片底部一行小字而不是右上角：右上角是 ✏️ 的地盘，两个图标挤在一起容易点错。
+								 * 勾一下立刻 `set_settings`（跟快捷指令的增删一样，没有保存按钮）。
+								 */}
+								<label
+									className="tpl-card-show"
+									title={t(
+										"勾上：新会话空白页会出现这张卡（不勾也还在提示词弹窗里）",
+										"Checked: this card shows on a new session page (unchecked, it stays in the prompts dialog)",
+									)}
+								>
+									<input
+										type="checkbox"
+										checked={template.showInNewChat !== false}
+										onChange={(event) =>
+											setSettings({ templates: setNewChatShown(templates, template.id, event.target.checked) })
+										}
+									/>
+									{t("新会话显示", "On new session")}
+								</label>
 							</div>
 						);
 					})}
@@ -142,6 +186,21 @@ export function TemplateGallery({
 				{/* ---- 快捷指令（以前是输入框上方那颗「✏️ 编辑」弹窗，2026-11-23 并进来）---- */}
 				<div className="tpl-head tpl-head-sub">
 					<strong className="tpl-title">{t("快捷指令", "Quick commands")}</strong>
+					{/* 「是否在会话中显示」：勾上才在输入框上方排一排 chip（默认关，主入口就在上面这排模板隔壁） */}
+					<label
+						className="tpl-check"
+						title={t(
+							"勾上：输入框上方多出一排快捷指令，点一下直接发送（等同设置 → 对话窗口里的同一项）",
+							"Checked: a row of quick commands appears above the input; click one to send it (same switch as Settings → Chat)",
+						)}
+					>
+						<input
+							type="checkbox"
+							checked={composerShown.quick}
+							onChange={(event) => setComposerShown("quick", event.target.checked)}
+						/>
+						{t("在会话中显示", "Show in the conversation")}
+					</label>
 					<span className="topbar-spacer" />
 					{/* 没有「保存」按钮：改完自动存（防抖 400ms + 关窗补发一次） */}
 					<span className="settings-sub">{t("改完自动保存", "Saved automatically")}</span>
@@ -283,6 +342,8 @@ export function TemplateEditor({
 			description: description.trim(),
 			icon: template?.icon ?? "✳️",
 			text: text.trim(),
+			// 「新会话显示」不在这张表单里：原样带着走，否则改一次标题就把人家关掉的卡重新放回新会话页
+			...(template?.showInNewChat === false ? { showInNewChat: false } : {}),
 		};
 		const next = template ? library.map((item) => (item.id === template.id ? draft : item)) : [...library, draft];
 		return next;

@@ -104,11 +104,11 @@ html.is-mobile-shell {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	padding: 8px 10px;
-	border: 1px solid var(--border-strong, var(--border));
+	padding: 8px 11px;
+	border: 1px solid var(--border);
 	border-radius: 10px;
-	background: var(--bg-elev);
-	box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
+	background: var(--popover-bg, var(--bg-elev));
+	box-shadow: var(--popover-shadow);
 }
 
 /* 「连接感」：指着下方上下文胶囊的小尾巴（与模型选择器那枚同一套做法）。
@@ -121,9 +121,9 @@ html.is-mobile-shell {
 	width: 10px;
 	height: 10px;
 	margin-left: -5px;
-	background: var(--bg-elev);
-	border-right: 1px solid var(--border-strong, var(--border));
-	border-bottom: 1px solid var(--border-strong, var(--border));
+	background: var(--popover-bg, var(--bg-elev));
+	border-right: 1px solid var(--border);
+	border-bottom: 1px solid var(--border);
 	border-bottom-right-radius: 2px;
 	transform: rotate(45deg);
 	pointer-events: none;

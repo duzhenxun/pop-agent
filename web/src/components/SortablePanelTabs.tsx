@@ -11,11 +11,12 @@ const DRAG_CLASS = "is-panel-tab-dragging";
 
 type DragState = {
 	key: PanelKey;
+	axis: "x" | "y";
 	baseOrder: PanelKey[];
 	previewOrder: PanelKey[];
 	boxes: Map<PanelKey, PanelTabBox>;
 	gap: number;
-	dx: number;
+	delta: number;
 	phase: "dragging" | "settling";
 };
 
@@ -41,9 +42,9 @@ export function SortablePanelTabs({
 	label: (key: PanelKey) => string;
 	onSelect: (key: PanelKey) => void;
 	onOrderChange: (next: PanelKey[]) => void;
-	onHeadPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-	onHeadDoubleClick: () => void;
-	headTitle: string;
+	onHeadPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
+	onHeadDoubleClick?: () => void;
+	headTitle?: string;
 }) {
 	const t = useT();
 	const headRef = useRef<HTMLDivElement>(null);
@@ -103,11 +104,11 @@ export function SortablePanelTabs({
 			const current = dragRef.current;
 			const draggedBox = current?.boxes.get(key);
 			if (!current || !draggedBox) return;
-			const dx = latestX - startX;
-			const center = draggedBox.left + draggedBox.width / 2 + dx;
+			const delta = current.axis === "y" ? latestY - startY : latestX - startX;
+			const center = draggedBox.left + draggedBox.width / 2 + delta;
 			const target = panelTabTargetIndex(baseOrder, key, center, current.boxes);
 			const previewOrder = movePanel(baseOrder, key, target);
-			updateDrag({ ...current, dx, previewOrder, phase: "dragging" });
+			updateDrag({ ...current, delta, previewOrder, phase: "dragging" });
 			notify(previewOrder);
 		};
 
@@ -146,19 +147,30 @@ export function SortablePanelTabs({
 				const dx = latestX - startX;
 				const dy = latestY - startY;
 				if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAG_THRESHOLD) return;
-				// 触屏上的竖向手势留给页面滚动；明确的横向手势才进入排序。
-				if (Math.abs(dy) > Math.abs(dx)) {
-					cleanup();
-					return;
-				}
 				const head = headRef.current;
 				if (!head) return;
+				const headStyle = window.getComputedStyle(head);
+				const axis: "x" | "y" = headStyle.flexDirection.startsWith("column") ? "y" : "x";
+				// 触屏下与主轴正交的手势留给滚动；桌面鼠标允许略微偏斜，避免竖排起手误取消拖拽。
+				if (moveEvent.pointerType !== "mouse") {
+					if (axis === "x" && Math.abs(dy) > Math.abs(dx)) {
+						cleanup();
+						return;
+					}
+					if (axis === "y" && Math.abs(dx) > Math.abs(dy)) {
+						cleanup();
+						return;
+					}
+				}
 				const boxes = new Map<PanelKey, PanelTabBox>();
 				for (const panelKey of baseOrder) {
 					const node = head.querySelector<HTMLElement>(`[data-panel-key="${panelKey}"]`);
 					if (!node) continue;
 					const rect = node.getBoundingClientRect();
-					boxes.set(panelKey, { left: rect.left, width: rect.width });
+					boxes.set(
+						panelKey,
+						axis === "y" ? { left: rect.top, width: rect.height } : { left: rect.left, width: rect.width },
+					);
 				}
 				if (boxes.size !== baseOrder.length) {
 					cleanup();
@@ -171,14 +183,15 @@ export function SortablePanelTabs({
 					// document 级监听已经能兜住；不支持 pointer capture 也不影响排序。
 				}
 				document.documentElement.classList.add(DRAG_CLASS);
-				const gap = Number.parseFloat(window.getComputedStyle(head).columnGap) || 0;
+				const gap = Number.parseFloat(axis === "y" ? headStyle.rowGap : headStyle.columnGap) || 0;
 				updateDrag({
 					key,
+					axis,
 					baseOrder,
 					previewOrder: baseOrder,
 					boxes,
 					gap,
-					dx,
+					delta: axis === "y" ? dy : dx,
 					phase: "dragging",
 				});
 			}
@@ -253,8 +266,8 @@ export function SortablePanelTabs({
 		const base = drag.boxes.get(key);
 		const target = targetLayout.get(key);
 		if (!base || target === undefined) return undefined;
-		const x = key === drag.key && drag.phase === "dragging" ? drag.dx : target - base.left;
-		return `translate3d(${x}px, 0, 0)`;
+		const offset = key === drag.key && drag.phase === "dragging" ? drag.delta : target - base.left;
+		return drag.axis === "y" ? `translate3d(0, ${offset}px, 0)` : `translate3d(${offset}px, 0, 0)`;
 	};
 
 	return (
@@ -297,7 +310,17 @@ export function SortablePanelTabs({
 						<span className="big-tab-icon" aria-hidden="true">
 							<PanelIcon name={key} />
 						</span>
-						{label(key)}
+						<span className="big-tab-label">{label(key)}</span>
+						<span className="big-tab-grip" aria-hidden="true">
+							<svg viewBox="0 0 10 14" width="10" height="14" fill="currentColor">
+								<circle cx="3" cy="3" r="1.15" />
+								<circle cx="7" cy="3" r="1.15" />
+								<circle cx="3" cy="7" r="1.15" />
+								<circle cx="7" cy="7" r="1.15" />
+								<circle cx="3" cy="11" r="1.15" />
+								<circle cx="7" cy="11" r="1.15" />
+							</svg>
+						</span>
 					</button>
 				);
 			})}

@@ -7,11 +7,19 @@
 import type { AudioRecorder } from "expo-audio";
 import * as Haptics from "expo-haptics";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Modal, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { PopVoiceCall } from "../../modules/pop-voice-call";
 import type { PopAgentClient, TtsProviderInfo, TtsVoiceOption } from "../api/client";
 import { MarkdownText } from "../components/MarkdownText";
-import { DEFAULT_TTS_PREFS, loadTtsPrefs, saveTtsPrefs, type TtsPrefs } from "../storage/hosts";
+import {
+	type AndroidAsrMode,
+	DEFAULT_TTS_PREFS,
+	loadAndroidAsrMode,
+	loadTtsPrefs,
+	saveAndroidAsrMode,
+	saveTtsPrefs,
+	type TtsPrefs,
+} from "../storage/hosts";
 import { DARK_THEME, LIGHT_THEME, type AppTheme } from "../theme";
 import type { ApprovalDecision, Snapshot } from "../types";
 import {
@@ -91,6 +99,9 @@ export function VoiceCallModal({
 	const [liveSpokenLine, setLiveSpokenLine] = useState("");
 	const [spokenSubtitle, setSpokenSubtitle] = useState("");
 	const [error, setError] = useState("");
+	const [asrMode, setAsrMode] = useState<AndroidAsrMode>("auto");
+	const [activeAsr, setActiveAsr] = useState<"system" | "server">("system");
+	const [asrNotice, setAsrNotice] = useState("");
 	const [sessionsOpen, setSessionsOpen] = useState(false);
 	const [creatingSession, setCreatingSession] = useState(false);
 	// 默认保持和刚开始聆听时一样干净（只留居中光球与状态），点底部「文案」才展开完整 Markdown 卡片
@@ -211,6 +222,7 @@ export function VoiceCallModal({
 	useEffect(() => {
 		if (!visible) return;
 		setError("");
+		setAsrNotice("");
 		setTranscript("");
 		setLiveSpokenLine("");
 		setSpokenSubtitle("");
@@ -263,50 +275,81 @@ export function VoiceCallModal({
 				PopVoiceCall.addListener("onSessionError", (e) => {
 					setError(e.message);
 				}),
+				PopVoiceCall.addListener("onAsrModeChange", (e) => {
+					setAsrMode(e.mode);
+					setActiveAsr(e.active);
+					if (e.fallback && e.detail) {
+						setError("");
+						setAsrNotice(e.detail);
+					} else {
+						setAsrNotice("");
+					}
+				}),
 			];
 
 			let cancelled = false;
 			const preset = SENSITIVITY_PRESETS[sensitivityRef.current];
-			void loadTtsPrefs()
-				.then((loadedTts) => {
-					if (cancelled) return;
-					setTtsPrefs(loadedTts);
-					ttsPrefsRef.current = loadedTts;
-					return PopVoiceCall.startSession({
-						locale: "zh-CN",
-						silenceMs: 1800,
-						speechThresholdDb: preset.speechDb,
-						bargeInThresholdDb: preset.bargeInDb,
-						preferOnDevice: true,
-						title: "PopAgent 语音对话",
-						artist: host.name,
-						baseUrl: host.baseUrl,
-						token: host.token,
-						clientId: `ios-voice-${host.deviceId}`,
-						...(activeEngineRef.current ? { engine: activeEngineRef.current } : {}),
-						...(activeConversationIdRef.current ? { conversationId: activeConversationIdRef.current } : {}),
-						autoLoop: autoLoopRef.current,
-						speakerEnabled: speakerEnabledRef.current,
-						ttsProvider: loadedTts.provider,
-						...(loadedTts.voice ? { ttsVoice: loadedTts.voice } : {}),
-						ttsRate: loadedTts.rate,
-					});
-				})
-				.then(async (res) => {
-					if (cancelled || !res) return;
-					if (!res.ok) {
-						setError("原生锁屏语音会话启动失败");
-						return;
-					}
-					setNativeAutonomous(res.nativeLoopActive === true);
-					setAudioReady(true);
-					setPhase("listening");
-					await PopVoiceCall.startListening();
-				})
-				.catch((err) => {
-					if (cancelled) return;
-					setError(err instanceof Error ? err.message : "启动原生语音失败");
+			const ensureAndroidMicPermission = async (): Promise<boolean> => {
+				if (Platform.OS !== "android") return true;
+				const granted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+				if (granted) return true;
+				const status = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
+					title: "需要麦克风权限",
+					message: "语音通话需要访问麦克风以聆听你的语音并支持锁屏对话。",
+					buttonPositive: "允许",
+					buttonNegative: "取消",
 				});
+				return status === PermissionsAndroid.RESULTS.GRANTED;
+			};
+			void (async () => {
+				const micOk = await ensureAndroidMicPermission();
+				if (cancelled) return;
+				if (!micOk) {
+					setError("未授予麦克风权限，请在系统设置中开启后重试");
+					return;
+				}
+				const [loadedTts, loadedAsrMode] = await Promise.all([
+					loadTtsPrefs(),
+					Platform.OS === "android" ? loadAndroidAsrMode() : Promise.resolve<AndroidAsrMode>("auto"),
+				]);
+				if (cancelled) return;
+				setTtsPrefs(loadedTts);
+				ttsPrefsRef.current = loadedTts;
+				if (Platform.OS === "android") setAsrMode(loadedAsrMode);
+				const res = await PopVoiceCall.startSession({
+					locale: "zh-CN",
+					silenceMs: 1800,
+					speechThresholdDb: preset.speechDb,
+					bargeInThresholdDb: preset.bargeInDb,
+					preferOnDevice: true,
+					title: "PopAgent 语音对话",
+					artist: host.name,
+					baseUrl: host.baseUrl,
+					token: host.token,
+					clientId: `${Platform.OS}-voice-${host.deviceId}`,
+					...(activeEngineRef.current ? { engine: activeEngineRef.current } : {}),
+					...(activeConversationIdRef.current ? { conversationId: activeConversationIdRef.current } : {}),
+					autoLoop: autoLoopRef.current,
+					speakerEnabled: speakerEnabledRef.current,
+					ttsProvider: loadedTts.provider,
+					...(loadedTts.voice ? { ttsVoice: loadedTts.voice } : {}),
+					ttsRate: loadedTts.rate,
+					...(Platform.OS === "android" ? { asrMode: loadedAsrMode } : {}),
+				});
+				if (cancelled || !res) return;
+				if (!res.ok) {
+					setError("原生锁屏语音会话启动失败");
+					return;
+				}
+				if (res.activeAsr) setActiveAsr(res.activeAsr);
+				setNativeAutonomous(res.nativeLoopActive === true);
+				setAudioReady(true);
+				setPhase("listening");
+				await PopVoiceCall.startListening();
+			})().catch((err) => {
+				if (cancelled) return;
+				setError(err instanceof Error ? err.message : "启动原生语音失败");
+			});
 
 			return () => {
 				cancelled = true;
@@ -609,7 +652,9 @@ export function VoiceCallModal({
 							<Text style={styles.statusPillText}>
 								{audioReady
 									? nativeAutonomous
-										? "Swift 锁屏自治"
+										? Platform.OS === "ios"
+											? "Swift 锁屏自治"
+											: "原生锁屏自治"
 										: nativeMode
 											? "原生锁屏语音"
 											: "语音预览"
@@ -663,11 +708,13 @@ export function VoiceCallModal({
 								<Text style={[styles.orbText, dialogueVisible && styles.orbTextCompact]}>
 									{phase === "listening"
 										? "聆听"
-										: phase === "speaking"
-											? "播报"
-											: phase === "thinking"
-												? "思考"
-												: "通话"}
+										: phase === "transcribing"
+											? "识别"
+											: phase === "speaking"
+												? "播报"
+												: phase === "thinking"
+													? "思考"
+													: "通话"}
 								</Text>
 							</View>
 						</View>
@@ -684,6 +731,7 @@ export function VoiceCallModal({
 								</Text>
 							) : null
 						) : null}
+						{asrNotice && !error ? <Text style={styles.asrNoticeText}>{asrNotice}</Text> : null}
 						{error ? <Text style={styles.errorText}>{error}</Text> : null}
 					</View>
 
@@ -755,6 +803,34 @@ export function VoiceCallModal({
 						</Pressable>
 						{nativeMode ? (
 							<>
+								{Platform.OS === "android" ? (
+									<Pressable
+										style={[
+											styles.modeChip,
+											activeAsr === "server" ? styles.modeChipTeal : styles.modeChipActive,
+										]}
+										onPress={() => {
+											const order: AndroidAsrMode[] = ["auto", "server", "system"];
+											const next = order[(order.indexOf(asrMode) + 1) % order.length];
+											setAsrMode(next);
+											setError("");
+											setAsrNotice("");
+											void saveAndroidAsrMode(next);
+											PopVoiceCall.setAsrMode(next);
+											void Haptics.selectionAsync();
+										}}
+									>
+										<Text style={styles.modeChipText}>
+											{asrMode === "server"
+												? "识别：电脑端"
+												: asrMode === "system"
+													? "识别：系统"
+													: activeAsr === "server"
+														? "识别：自动(电脑)"
+														: "识别：自动(系统)"}
+										</Text>
+									</Pressable>
+								) : null}
 								<Pressable
 									style={[styles.modeChip, autoLoop && styles.modeChipActive]}
 									onPress={() => {
@@ -1089,6 +1165,7 @@ const styles = StyleSheet.create({
 		marginTop: 4,
 	},
 	errorText: { color: "#f87171", fontSize: 12.5, textAlign: "center", paddingHorizontal: 12 },
+	asrNoticeText: { color: "#7dd3fc", fontSize: 12, textAlign: "center", paddingHorizontal: 12 },
 	dialogueCard: {
 		flex: 1,
 		backgroundColor: "#0f172a",

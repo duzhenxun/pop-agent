@@ -2,24 +2,22 @@ import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Platform, StyleSheet } from "react-native";
+import { Alert, AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { PopAgentClient, type ConnectionState } from "./src/api/client";
 import { exchangePairingCode, parsePairingUri } from "./src/api/pairing";
 import { handleNotificationResponse, registerHostPushTokens } from "./src/notifications/push";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
-import { WebWorkspaceScreen } from "./src/screens/WebWorkspaceScreen";
+import { ProjectsScreen } from "./src/screens/ProjectsScreen";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
 import {
 	loadActiveHostId,
 	loadPairedHosts,
 	loadThemeMode,
-	loadUiMode,
 	removePairedHost,
 	saveActiveHostId,
 	saveThemeMode,
-	saveUiMode,
-	type UiMode,
 	upsertPairedHost,
 } from "./src/storage/hosts";
 import { getTheme, type ThemeMode } from "./src/theme";
@@ -34,12 +32,22 @@ Notifications.setNotificationHandler({
 	}),
 });
 
+/** 底部 tab。顺序就是使用频率：对话 → 项目 → 设置 */
+const TABS: { key: AppTab; label: string }[] = [
+	{ key: "chat", label: "对话" },
+	{ key: "projects", label: "项目" },
+	{ key: "settings", label: "设置" },
+];
+
+type AppTab = "chat" | "projects" | "settings";
+
 export default function App() {
 	const [ready, setReady] = useState(false);
 	const [hosts, setHosts] = useState<PairedHost[]>([]);
 	const [activeHostId, setActiveHostId] = useState<string | null>(null);
 	const [showPairing, setShowPairing] = useState(false);
-	const [uiMode, setUiMode] = useState<UiMode>("web");
+	/** 底部三个 tab：对话 / 项目 / 设置（2026-12-05 起不再有「原生 / 完整 H5」双模式） */
+	const [tab, setTab] = useState<AppTab>("chat");
 	const [themeMode, setThemeMode] = useState<ThemeMode>("light");
 
 	const [connection, setConnection] = useState<ConnectionState>("disconnected");
@@ -53,18 +61,16 @@ export default function App() {
 		[hosts, activeHostId],
 	);
 
-	// 1. 启动时从 Keychain / Keystore 恢复已配对主机、界面模式与亮暗主题（默认清亮白 + 完整 H5）
+	// 1. 启动时从 Keychain / Keystore 恢复已配对主机与亮暗主题（默认清亮白 + 对话页）
 	useEffect(() => {
 		void (async () => {
-			const [savedHosts, savedActive, savedMode, savedTheme] = await Promise.all([
+			const [savedHosts, savedActive, savedTheme] = await Promise.all([
 				loadPairedHosts(),
 				loadActiveHostId(),
-				loadUiMode(),
 				loadThemeMode(),
 			]);
 			setHosts(savedHosts);
 			setActiveHostId(savedActive ?? savedHosts[0]?.id ?? null);
-			setUiMode(savedMode);
 			setThemeMode(savedTheme);
 			setReady(true);
 		})();
@@ -182,11 +188,6 @@ export default function App() {
 		if (activeHostId === id) setActiveHostId(next[0]?.id ?? null);
 	};
 
-	const handleChangeUiMode = (mode: UiMode) => {
-		setUiMode(mode);
-		void saveUiMode(mode);
-	};
-
 	const handleToggleTheme = () => {
 		const next: ThemeMode = themeMode === "light" ? "dark" : "light";
 		setThemeMode(next);
@@ -199,7 +200,10 @@ export default function App() {
 
 	return (
 		<SafeAreaProvider>
-			<SafeAreaView style={[styles.safe, { backgroundColor: !activeHost || showPairing ? "#0b1120" : theme.bg }]} edges={["top", "bottom"]}>
+			<SafeAreaView
+				style={[styles.safe, { backgroundColor: !activeHost || showPairing ? "#0b1120" : theme.bg }]}
+				edges={["top", "bottom"]}
+			>
 				<StatusBar style={!activeHost || showPairing ? "light" : theme.statusBar} />
 				{!activeHost || showPairing || !clientRef.current ? (
 					<PairingScreen
@@ -209,30 +213,74 @@ export default function App() {
 						onDeleteHost={(id) => void handleDeleteHost(id)}
 						onCancel={activeHost ? () => setShowPairing(false) : undefined}
 					/>
-				) : uiMode === "web" ? (
-					<WebWorkspaceScreen
-						host={activeHost}
-						client={clientRef.current}
-						connection={connection}
-						connectionDetail={connectionDetail}
-						snapshot={snapshot}
-						theme={theme}
-						onOpenHosts={() => setShowPairing(true)}
-						onSwitchToNative={() => handleChangeUiMode("native")}
-					/>
 				) : (
-					<ChatScreen
-						host={activeHost}
-						client={clientRef.current}
-						connection={connection}
-						connectionDetail={connectionDetail}
-						snapshot={snapshot}
-						streamingExtra={streamingExtra}
-						theme={theme}
-						onOpenHosts={() => setShowPairing(true)}
-						onSwitchToFullWeb={() => handleChangeUiMode("web")}
-						onToggleTheme={handleToggleTheme}
-					/>
+					<View style={styles.shell}>
+						{/*
+						 * 三屏**同时挂载**、只切可见性（display:none）：对话页里有草稿、附件、
+						 * 滚动位置和语音/画布弹层，切到「项目」看一眼再回来不能变成空白页。
+						 * 卸载重挂会把这些状态全丢掉，而它们都不在服务端快照里。
+						 */}
+						<View style={styles.screenArea}>
+							<View style={[styles.screen, tab !== "chat" && styles.screenHidden]}>
+								<ChatScreen
+									host={activeHost}
+									client={clientRef.current}
+									connection={connection}
+									connectionDetail={connectionDetail}
+									snapshot={snapshot}
+									streamingExtra={streamingExtra}
+									theme={theme}
+									onOpenHosts={() => setShowPairing(true)}
+									onToggleTheme={handleToggleTheme}
+								/>
+							</View>
+							<View style={[styles.screen, tab !== "projects" && styles.screenHidden]}>
+								<ProjectsScreen
+									client={clientRef.current}
+									snapshot={snapshot}
+									theme={theme}
+									onOpenChat={() => setTab("chat")}
+								/>
+							</View>
+							<View style={[styles.screen, tab !== "settings" && styles.screenHidden]}>
+								<SettingsScreen
+									host={activeHost}
+									client={clientRef.current}
+									connection={connection}
+									connectionDetail={connectionDetail}
+									snapshot={snapshot}
+									theme={theme}
+									onOpenHosts={() => setShowPairing(true)}
+									onToggleTheme={handleToggleTheme}
+								/>
+							</View>
+						</View>
+						<View style={[styles.tabbar, { backgroundColor: theme.bg, borderTopColor: theme.border }]}>
+							{TABS.map((item) => {
+								const active = tab === item.key;
+								return (
+									<Pressable
+										key={item.key}
+										style={styles.tabItem}
+										onPress={() => setTab(item.key)}
+										accessibilityRole="tab"
+										accessibilityState={{ selected: active }}
+									>
+										<View style={[styles.tabIndicator, { backgroundColor: active ? theme.accent : "transparent" }]} />
+										<Text
+											style={[
+												styles.tabLabel,
+												{ color: active ? theme.accent : theme.textFaint },
+												active && styles.tabLabelActive,
+											]}
+										>
+											{item.label}
+										</Text>
+									</Pressable>
+								);
+							})}
+						</View>
+					</View>
 				)}
 			</SafeAreaView>
 		</SafeAreaProvider>
@@ -241,4 +289,22 @@ export default function App() {
 
 const styles = StyleSheet.create({
 	safe: { flex: 1, backgroundColor: "#0b1120" },
+	shell: { flex: 1 },
+	/** 三屏共用的舞台：tab 条之外的那一整块，绝对定位的子屏都落在这里 */
+	screenArea: { flex: 1 },
+	screen: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+	screenHidden: { display: "none" },
+	/**
+	 * 底部 tab 条：与 web 手机壳的顶栏同一套规矩 —— 只隔一条 hairline 边、选中态用 accent 说话，
+	 * 不做「一块色块托底」那种重样式（web 那边也没有）。
+	 */
+	tabbar: {
+		flexDirection: "row",
+		borderTopWidth: StyleSheet.hairlineWidth,
+		paddingBottom: 2,
+	},
+	tabItem: { flex: 1, alignItems: "center", justifyContent: "center", paddingTop: 6, paddingBottom: 4, gap: 3 },
+	tabIndicator: { width: 22, height: 3, borderRadius: 2 },
+	tabLabel: { fontSize: 12.5, letterSpacing: 0.2 },
+	tabLabelActive: { fontWeight: "600" },
 });

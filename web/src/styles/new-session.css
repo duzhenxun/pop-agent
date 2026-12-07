@@ -25,21 +25,22 @@
 	min-width: 0;
 	max-width: 200px;
 	padding: 1px 7px;
-	border: 1px solid var(--border-strong);
+	border: 1px solid color-mix(in srgb, var(--border-strong) 55%, var(--border));
 	border-radius: 7px;
-	background: var(--bg-elev);
-	color: var(--text);
+	background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
+	color: var(--text-dim);
 	font: inherit;
 	font-size: calc(var(--chat-ui-font-size, 12px) * 0.8621);
 	/* 不写 line-height：跟 `.tool-chip` 一样继承外层，两颗胶囊高度才会真的一样（21px） */
 	cursor: pointer;
 	transition:
-		background 0.12s ease,
-		border-color 0.12s ease,
-		color 0.12s ease;
+		background 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
 }
 
 .new-scope-chip:hover {
+	background: var(--bg-elev-2);
 	border-color: var(--accent-dim);
 	color: var(--text);
 }

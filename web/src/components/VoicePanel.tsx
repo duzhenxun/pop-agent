@@ -41,6 +41,7 @@ import { voiceChannelOf } from "../voice-cue-logic.ts";
 import { forgetLocalUnavailable, saveVoiceInputSettings, useVoiceInputSettings } from "../voice-input.ts";
 import { useAppSelector } from "../store.ts";
 import { useT } from "../use-language.ts";
+import { MicGlyph } from "./VoiceInputBadge.tsx";
 import {
 	PET_ANIMALS,
 	PET_ENABLED_KEY,
@@ -511,10 +512,12 @@ export function VoicePanel() {
 	};
 
 	return (
-		<div className="voice-panel">
-			<section className="voice-section">
-				{/* 不再单独起一个「声音提示」小标题：这一块的开关与细项已经说清了自己是什么，
-				 * 多一行标题只是把内容往下推（用户要求去掉）。 */}
+		<div className="settings-stack voice-panel">
+			<section className="settings-panel voice-section">
+				<div className="settings-head">
+					<span>{t("声音提示", "Sound cues")}</span>
+					<span className="settings-sub">{t("任务开始、插队、完成、出错与审批提醒", "Chimes for start, steer, done, error & approval")}</span>
+				</div>
 				<label className="voice-row">
 					<span className="voice-row-label">
 						<span aria-hidden="true">🔊</span> {t("启用声音", "Enable sounds")}
@@ -550,7 +553,11 @@ export function VoicePanel() {
 				))}
 			</section>
 
-			<section className="voice-section">
+			<section className="settings-panel voice-section">
+				<div className="settings-head">
+					<span>{t("语音播报", "Speech & reading")}</span>
+					<span className="settings-sub">{t("引擎、音色、语速与朗读小宠物", "Engine, voice, rate & reading pet")}</span>
+				</div>
 				<label className="voice-row">
 					<span className="voice-row-label">
 						<span aria-hidden="true">🔊</span>{" "}
@@ -863,12 +870,13 @@ export function VoicePanel() {
 				) : null}
 			</section>
 
-			{/* 语音输入：听 → 文字。和上面那套「文字 → 声音」没共用的开关，所以单开一节。 */}
-			<section className="voice-section">
-				<div className="voice-row">
-					<span className="voice-row-label">
-						<span aria-hidden="true">🎤</span> {t("语音输入（点麦克风浮条说话）", "Voice input (tap the mic bubble)")}
+			{/* 语音输入：听 → 文字。和上面那套「文字 → 声音」没共用的开关，所以单开一张卡。 */}
+			<section className="settings-panel voice-section">
+				<div className="settings-head">
+					<span className="voice-row-label-with-icon">
+						<MicGlyph className="voice-inline-mic-icon" /> {t("语音输入", "Voice input")}
 					</span>
+					<span className="settings-sub">{t("麦克风听写、识别引擎与发送策略", "Mic dictation, ASR engine & send behavior")}</span>
 				</div>
 				<label className="voice-row">
 					<span className="voice-row-label">

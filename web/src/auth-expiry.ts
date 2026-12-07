@@ -15,8 +15,14 @@
  *   - 网络错误 / 5xx：服务端可能只是重启中 → 交给 ws.ts 的退避重连。
  */
 
-/** 登录页地址：已经是它就不再跳（否则「登录页自己被 401」会自己套娃） */
+/** 登录页地址：公网中继子路径下保持 `/h/<hostId>/login`，其余走 `/login` */
 export function loginPageUrl(): string {
+	try {
+		const match = /^\/h\/[^/]+/.exec(location.pathname);
+		if (match) return `${match[0]}/login`;
+	} catch {
+		// 非浏览器环境（单测）
+	}
 	return "/login";
 }
 

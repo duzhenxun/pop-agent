@@ -2,7 +2,6 @@
 node_modules/
 dist/
 web/dist/
-electron-dist/
 release/
 # 例外：Agent Computer helper（桌面操作 + 本地语音识别）。电脑控制面板里的「下载 Agent Computer.app」
 # 直接指 raw/main 上的这个 zip（见 server/computer/paths.ts），文件不在就是 404，功能装不上。
@@ -45,6 +44,11 @@ xhs/
 # 跑法不变（`node --import tsx --test tests/unit/*.test.ts`）；历史提交里仍然在，需要时可捞回。
 tests/
 
-# 云中继本地 Wrangler 状态与移动端本地编辑器配置
+# 云中继本地 Wrangler 状态与移动端本地编辑器配置/构建产物
 .wrangler/
 mobile/.claude/
+mobile/modules/*/android/build/
+
+# Tauri Rust 构建产物
+src-tauri/target/
+src-tauri/gen/

@@ -1,9 +1,8 @@
 /**
- * 「设置 → 远程」里的官方公网中继、手机 App 扫码配对与已配对设备管理：
- *   1. 点击「生成配对二维码」时，若尚未开启公网中继，自动连接官方默认中继（`https://relay.xs25.cn`），
- *      把专属公网入口写入一次性二维码，手机扫码零配置直连；
- *   2. 折叠提供「自定义中继地址」给自建中继的高级用户；
- *   3. 已配对设备支持随时单端「踢下线」，立刻吊销 Token 并断开对应 WebSocket。
+ * 「设置 → 远程」里的两张独立卡片：
+ *   1. 「公网中继（网页访问）」：连接官方/自建公网中继后直接展示可点击打开、一键复制的公网访问网址
+ *      （供未安装手机 App 的人通过浏览器 + 访问密码使用），并在同卡片展示已登录的远程浏览器设备，支持随时单端踢下线；
+ *   2. 「手机 App 配对与设备（独立扫码）」：专供手机 App 扫码配对签发独立设备令牌（与浏览器网址分离），同样支持单端踢下线。
  */
 import qrcode from "qrcode-generator";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,12 +10,16 @@ import {
 	createPairingTicket,
 	fetchPairedDevices,
 	fetchRelayStatus,
+	fetchWebSessions,
 	revokeAllPairedDevices,
+	revokeAllWebSessions,
 	revokePairedDevice,
+	revokeWebSession,
 	saveRelayConfig,
 	type PairedDevice,
 	type PairingTicket,
 	type RelayStatus,
+	type WebSession,
 } from "../access-password.ts";
 import { useT } from "../use-language.ts";
 
@@ -25,6 +28,18 @@ function qrSvg(text: string): string {
 	qr.addData(text);
 	qr.make();
 	return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+}
+
+function isPrivateLanIp(address: string): boolean {
+	const ip = address.trim().toLowerCase();
+	if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("127.") || ip === "::1") return true;
+	if (ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:")) return true;
+	const match = /^172\.(\d+)\./.exec(ip);
+	if (match) {
+		const second = Number(match[1]);
+		return second >= 16 && second <= 31;
+	}
+	return false;
 }
 
 function formatTime(at: number): string {
@@ -43,16 +58,25 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export function DevicePairingSettings({
-	local,
+	canManage,
 	onToast,
+	onActivityChanged,
 }: {
-	local: boolean;
+	/** 非中继访问（本机或直连域名 / 局域网）均可操作中继开关、生成配对码与全部踢下线 */
+	canManage: boolean;
 	onToast: (text: string) => void;
+	/** 踢下线设备/会话后刷新下方登录活动 */
+	onActivityChanged?: () => void;
 }) {
 	const t = useT();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
+	const [webSessions, setWebSessions] = useState<WebSession[]>([]);
+	const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+	const [webLoading, setWebLoading] = useState(false);
+	const [webError, setWebError] = useState("");
+	const [webBusy, setWebBusy] = useState(false);
 	const [relay, setRelay] = useState<RelayStatus | null>(null);
 	const [customRelayUrl, setCustomRelayUrl] = useState("");
 	const [showAdvanced, setShowAdvanced] = useState(false);
@@ -76,6 +100,20 @@ export function DevicePairingSettings({
 		});
 	}, []);
 
+	const loadWebSessions = useCallback((silent = false) => {
+		if (!silent) setWebLoading(true);
+		void fetchWebSessions().then((result) => {
+			if (!silent) setWebLoading(false);
+			if (!result.ok) {
+				setWebError(result.error);
+				return;
+			}
+			setWebError("");
+			setWebSessions(result.sessions);
+			setCurrentSessionId(result.currentSessionId ?? null);
+		});
+	}, []);
+
 	const loadRelay = useCallback(() => {
 		void fetchRelayStatus().then((result) => {
 			if (!result.ok) return;
@@ -86,8 +124,9 @@ export function DevicePairingSettings({
 
 	useEffect(() => {
 		loadDevices();
+		loadWebSessions();
 		loadRelay();
-	}, [loadDevices, loadRelay]);
+	}, [loadDevices, loadWebSessions, loadRelay]);
 
 	// 二维码展示期间：1 秒更新倒计时，每 3 秒静默轮询一次设备列表以感知扫码成功
 	useEffect(() => {
@@ -107,6 +146,7 @@ export function DevicePairingSettings({
 				knownIdsRef.current = new Set(result.devices.map((item) => item.id));
 				if (added) {
 					setTicket(null);
+					onActivityChanged?.();
 					onToast(t(`设备「${added.name}」已配对成功`, `Device "${added.name}" paired`));
 				}
 			});
@@ -115,7 +155,7 @@ export function DevicePairingSettings({
 			clearInterval(timer);
 			clearInterval(poll);
 		};
-	}, [ticket, onToast, t]);
+	}, [ticket, onToast, onActivityChanged, t]);
 
 	const toggleRelay = async (enable: boolean) => {
 		setRelayBusy(true);
@@ -137,7 +177,7 @@ export function DevicePairingSettings({
 		}
 		onToast(
 			result.connected
-				? t("已连上公网中继，现在可扫码外网直连", "Connected to public relay — ready for remote QR pairing")
+				? t("已连上公网中继，公网访问网址已生成", "Connected to public relay — web URL ready")
 				: t("正在后台重连公网中继（请确认中继服务已上线）", "Connecting to public relay in background"),
 		);
 	};
@@ -146,7 +186,7 @@ export function DevicePairingSettings({
 		setBusy(true);
 		let chosenServerUrl: string | undefined = relay?.publicUrl ?? undefined;
 		// 本机一键扫码体验：未开启中继时自动连上官方默认中继，连不上再自动回退局域网地址
-		if (local && (!relay || !relay.enabled || relay.state !== "connected")) {
+		if (canManage && (!relay || !relay.enabled || relay.state !== "connected")) {
 			const targetUrl = customRelayUrl.trim() || relay?.defaultRelayUrl || undefined;
 			const connectedRes = await saveRelayConfig({
 				enabled: true,
@@ -190,6 +230,7 @@ export function DevicePairingSettings({
 				knownIdsRef.current = new Set(next.map((item) => item.id));
 				return next;
 			});
+			onActivityChanged?.();
 			onToast(t(`已踢下线：${device.name}`, `Revoked: ${device.name}`));
 		});
 	};
@@ -204,14 +245,43 @@ export function DevicePairingSettings({
 			}
 			setDevices([]);
 			knownIdsRef.current = new Set();
+			onActivityChanged?.();
 			onToast(t(`已清空 ${result.revoked} 台已配对设备`, `Revoked all ${result.revoked} paired devices`));
+		});
+	};
+
+	const kickWebSession = (session: WebSession) => {
+		setWebBusy(true);
+		void revokeWebSession(session.id).then((result) => {
+			setWebBusy(false);
+			if (!result.ok) {
+				onToast(result.error);
+				return;
+			}
+			setWebSessions((prev) => prev.filter((item) => item.id !== session.id));
+			onActivityChanged?.();
+			onToast(t(`已踢下线：${session.device} (${session.address})`, `Revoked: ${session.device} (${session.address})`));
+		});
+	};
+
+	const kickAllWebSessions = () => {
+		setWebBusy(true);
+		void revokeAllWebSessions().then((result) => {
+			setWebBusy(false);
+			if (!result.ok) {
+				onToast(result.error);
+				return;
+			}
+			loadWebSessions(true);
+			onActivityChanged?.();
+			onToast(t(`已踢下线 ${result.revoked} 个远程网页设备`, `Revoked ${result.revoked} web sessions`));
 		});
 	};
 
 	const relayStateText = (() => {
 		if (!relay) return t("读取中…", "Loading…");
 		if (!relay.enabled || relay.state === "disabled") {
-			return t("未开启（点生成二维码会自动连官方中继）", "Off (auto-connects when generating QR)");
+			return t("未开启", "Off");
 		}
 		if (relay.state === "connected") {
 			return t(`已在线 · ${relay.relayUrl ?? relay.defaultRelayUrl}`, `Online · ${relay.relayUrl ?? relay.defaultRelayUrl}`);
@@ -222,180 +292,305 @@ export function DevicePairingSettings({
 		return relay.lastError ? t(`连接异常：${relay.lastError}`, `Error: ${relay.lastError}`) : t("连接失败", "Error");
 	})();
 
+	const showPublicUrl = Boolean(relay?.enabled && relay.publicUrl);
+
 	return (
 		<>
-			<div className="settings-row">
-				<span className="settings-field">{t("公网中继", "Public Relay")}</span>
-				<span className="settings-hint">{relayStateText}</span>
-				{local ? (
-					<>
-						{relay?.enabled ? (
+			<div className="settings-panel">
+				<div className="settings-head">
+					<span>{t("公网中继（网页访问）", "Public Relay (Web Access)")}</span>
+					<span className="settings-sub">{relayStateText}</span>
+					<span className="topbar-spacer" />
+					{canManage ? (
+						<>
+							{relay?.enabled ? (
+								<button
+									type="button"
+									className="btn btn-tiny"
+									onClick={() => void toggleRelay(false)}
+									disabled={relayBusy}
+								>
+									{relayBusy ? t("处理中…", "Working…") : t("断开中继", "Disconnect")}
+								</button>
+							) : (
+								<button
+									type="button"
+									className="btn btn-tiny"
+									onClick={() => void toggleRelay(true)}
+									disabled={relayBusy}
+								>
+									{relayBusy ? t("连接中…", "Connecting…") : t("连接官方中继", "Connect relay")}
+								</button>
+							)}
 							<button
 								type="button"
 								className="btn btn-tiny"
-								onClick={() => void toggleRelay(false)}
-								disabled={relayBusy}
+								onClick={() => setShowAdvanced((v) => !v)}
 							>
-								{relayBusy ? t("处理中…", "Working…") : t("断开中继", "Disconnect")}
+								{showAdvanced ? t("收起高级", "Hide") : t("自建地址", "Custom URL")}
 							</button>
-						) : (
-							<button
-								type="button"
-								className="btn btn-tiny"
-								onClick={() => void toggleRelay(true)}
-								disabled={relayBusy}
-							>
-								{relayBusy ? t("连接中…", "Connecting…") : t("连接官方中继", "Connect relay")}
-							</button>
-						)}
-						<button
-							type="button"
-							className="btn btn-tiny"
-							onClick={() => setShowAdvanced((v) => !v)}
-						>
-							{showAdvanced ? t("收起高级", "Hide") : t("自建地址", "Custom URL")}
-						</button>
-					</>
-				) : null}
-			</div>
-			{local && showAdvanced ? (
-				<div className="settings-row">
-					<span className="settings-field">{t("中继地址", "Relay URL")}</span>
-					<input
-						className="settings-input settings-password-input"
-						type="text"
-						value={customRelayUrl}
-						placeholder={relay?.defaultRelayUrl ?? "https://relay.xs25.cn"}
-						aria-label={t("公网中继服务地址", "Public relay server URL")}
-						onChange={(event) => setCustomRelayUrl(event.target.value)}
-					/>
-					<button
-						type="button"
-						className="btn btn-tiny"
-						onClick={() => void toggleRelay(true)}
-						disabled={relayBusy}
-					>
-						{t("保存并重连", "Save & connect")}
-					</button>
+						</>
+					) : null}
 				</div>
-			) : null}
-			<div className="settings-row">
-				<span className="settings-field">{t("手机 App 配对", "Mobile App Pairing")}</span>
-				{local ? (
-					<button type="button" className="btn btn-tiny" onClick={() => void generate()} disabled={busy || relayBusy}>
-						{busy
-							? t("连接并生成中…", "Generating…")
-							: ticket
-								? t("刷新二维码", "Refresh QR")
-								: t("生成手机配对二维码", "Show pairing QR")}
-					</button>
-				) : (
-					<span className="settings-hint">
-						{t("只能在运行服务的电脑本机生成配对二维码", "Pairing QR codes can only be generated on the host machine")}
-					</span>
-				)}
-			</div>
-			<div className="settings-hint">
-				{local
-					? t(
-							"手机 App 扫码后自动通过官方中继加密转发回本机（中继不存会话与代码），每台手机获发独立令牌并可随时踢下线；二维码 2 分钟有效且用完即废。",
-							"Scanning pairs your phone via the official relay (stateless passthrough, zero cloud storage). Each phone gets an independently revocable token; QR codes expire in 2 minutes and are single-use.",
-						)
-					: t(
-							"下方可查看当前已配对设备，随时踢下线任意不再使用的手机。",
-							"Review paired mobile devices below and revoke any device you no longer use.",
-						)}
-			</div>
-			{ticket !== null ? (
-				<div className="totp-setup">
-					<div className="totp-qr" dangerouslySetInnerHTML={{ __html: qrSvg(ticket.payload) }} />
-					<div className="totp-steps">
-						<div className="totp-step">
-							<span className="totp-step-index">1</span>
-							<span>
-								{t(
-									`打开手机 App 扫描左侧二维码（剩余 ${remainingSec} 秒，一次性有效）`,
-									`Scan with the mobile app (${remainingSec}s left, single-use)`,
-								)}
+
+				{showPublicUrl && relay?.publicUrl ? (
+					<div className="relay-entry-box">
+						<div className="relay-entry-main">
+							<span className="relay-entry-label">
+								{t("公网访问网址（没装手机 App 时直接浏览器打开）", "Public web URL (open in any browser without the app)")}
 							</span>
+							<a
+								className="relay-entry-link mono"
+								href={relay.publicUrl}
+								target="_blank"
+								rel="noreferrer"
+								title={t("在新标签页打开公网访问入口", "Open public web URL in a new tab")}
+							>
+								{relay.publicUrl}
+							</a>
 						</div>
-						{ticket.serverUrl ? (
-							<div className="totp-step">
-								<span className="totp-step-index">2</span>
-								<span>
-									{t("接入入口：", "Endpoint: ")}
-									<code>{ticket.serverUrl}</code>
-								</span>
-							</div>
-						) : null}
-						<div className="totp-secret">
-							<code>{ticket.code}</code>
+						<div className="relay-entry-actions">
+							<a className="btn btn-tiny relay-open-btn" href={relay.publicUrl} target="_blank" rel="noreferrer">
+								{t("打开网页", "Open")}
+							</a>
 							<button
 								type="button"
 								className="btn btn-tiny"
 								onClick={() => {
-									void copyText(ticket.payload).then((ok) => {
+									if (!relay.publicUrl) return;
+									void copyText(relay.publicUrl).then((ok) => {
 										onToast(
 											ok
-												? t("配对链接已复制", "Pairing link copied")
+												? t("公网访问网址已复制", "Public web URL copied")
 												: t("复制失败，请手动选中", "Copy failed — select it manually"),
 										);
 									});
 								}}
 							>
-								{t("复制链接", "Copy link")}
-							</button>
-							<button type="button" className="btn btn-tiny" onClick={() => setTicket(null)}>
-								{t("关闭", "Close")}
+								{t("复制网址", "Copy URL")}
 							</button>
 						</div>
 					</div>
-				</div>
-			) : null}
-			<div className="settings-row">
-				<span className="settings-field">
-					{t("已配对设备", "Paired devices")} ({devices.length})
-				</span>
-				<button type="button" className="btn btn-tiny" onClick={() => loadDevices()} disabled={loading}>
-					{loading ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}
-				</button>
-				{local && devices.length > 1 ? (
-					<button type="button" className="btn btn-tiny" onClick={kickAll} disabled={busy}>
-						{t("全部踢下线", "Revoke all")}
-					</button>
+				) : (
+					<div className="settings-hint">
+						{t(
+							"连上公网中继后会分配专属公网网址，没有安装手机 App 时可直接用浏览器打开并输入访问密码使用；与下方「手机 App 扫码配对」相互独立。",
+							"Connecting assigns a dedicated public URL for browsers without the mobile app (protected by your access password), separate from Mobile App QR pairing below.",
+						)}
+					</div>
+				)}
+
+				{canManage && showAdvanced ? (
+					<div className="settings-row">
+						<span className="settings-field">{t("中继地址", "Relay URL")}</span>
+						<input
+							className="settings-input settings-password-input"
+							type="text"
+							value={customRelayUrl}
+							placeholder={relay?.defaultRelayUrl ?? "https://relay.xs25.cn"}
+							aria-label={t("公网中继服务地址", "Public relay server URL")}
+							onChange={(event) => setCustomRelayUrl(event.target.value)}
+						/>
+						<button
+							type="button"
+							className="btn btn-tiny"
+							onClick={() => void toggleRelay(true)}
+							disabled={relayBusy}
+						>
+							{t("保存并重连", "Save & connect")}
+						</button>
+					</div>
 				) : null}
 			</div>
-			{error !== "" ? (
-				<div className="settings-hint">{error}</div>
-			) : devices.length === 0 ? (
+
+			<div className="settings-panel">
+				<div className="settings-head">
+					<span>{t("已登录的网页设备", "Signed-in Web Browsers")}</span>
+					<span className="settings-sub">
+						{t(
+							`当前 ${webSessions.length} 台（含公网中继 / 内网 IP / 远程 IP 直连）`,
+							`${webSessions.length} active (relay, LAN & direct remote)`,
+						)}
+					</span>
+					<span className="topbar-spacer" />
+					<button type="button" className="btn btn-tiny" onClick={() => loadWebSessions()} disabled={webLoading}>
+						{webLoading ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}
+					</button>
+					{canManage && webSessions.length > 0 ? (
+						<button type="button" className="btn btn-tiny" onClick={kickAllWebSessions} disabled={webBusy}>
+							{t("全部踢下线", "Revoke all")}
+						</button>
+					) : null}
+				</div>
 				<div className="settings-hint">
-					{t("暂无已配对的手机设备。", "No paired mobile devices yet.")}
+					{t(
+						"通过公网中继网址、内网 IP 或远程 IP/域名登录的浏览器都会登记在这里：绑定登录时的 IP 与浏览器特征防 Cookie 盗用，踢下线后立刻作废 Cookie 并断开连接。",
+						"All remote browsers (public relay, LAN IP, or direct remote IP/domain) are listed here. Each session is bound to its device traits to block cookie replay and can be revoked immediately.",
+					)}
 				</div>
-			) : (
-				<div className="settings-activity">
-					{devices.map((device) => (
-						<div className="settings-row" key={device.id}>
-							<span className="settings-field">
-								{device.name}
-								{device.platform ? ` (${device.platform})` : ""}
-							</span>
-							<span className="settings-hint">
-								{t("最近活跃：", "Last active: ")}
-								{formatTime(device.lastUsedAt)}
-								{device.lastAddress ? ` · ${device.lastAddress}` : ""}
-							</span>
-							<button
-								type="button"
-								className="btn btn-tiny"
-								onClick={() => kickOne(device)}
-								disabled={busy}
-							>
-								{t("踢下线", "Revoke")}
-							</button>
+				{webError !== "" ? (
+					<div className="settings-hint">{webError}</div>
+				) : webSessions.length === 0 ? (
+					<div className="settings-hint">
+						{t("暂无已登录的远程网页设备。", "No signed-in remote browsers yet.")}
+					</div>
+				) : (
+					<div className="settings-activity">
+						{webSessions.map((session) => {
+							const isCurrent = currentSessionId === session.id;
+							const ipMoved = session.loginAddress !== session.address;
+							const isLan = !session.viaRelay && isPrivateLanIp(session.address);
+							const channelText = session.viaRelay
+								? t("公网中继", "Relay")
+								: isLan
+									? t("内网直连", "LAN")
+									: t("远程直连", "Direct");
+							const channelClass = session.viaRelay
+								? "remote-channel-relay"
+								: isLan
+									? "remote-channel-lan"
+									: "remote-channel-direct";
+							return (
+								<div className="remote-device-row" key={session.id}>
+									<span className={`remote-channel-tag ${channelClass}`}>{channelText}</span>
+									<span className="remote-device-name">
+										{session.device}
+										{isCurrent ? ` (${t("当前", "Current")})` : ""}
+									</span>
+									<span className="remote-device-ip mono">
+										{ipMoved ? `${session.loginAddress} → ${session.address}` : session.address}
+									</span>
+									<span className="remote-device-meta">
+										{!session.viaRelay && session.host ? `${session.host} · ` : ""}
+										{t("活跃：", "Active: ")}
+										{formatTime(session.lastUsedAt)}
+									</span>
+									<button
+										type="button"
+										className="btn btn-tiny"
+										onClick={() => kickWebSession(session)}
+										disabled={webBusy}
+									>
+										{t("踢下线", "Revoke")}
+									</button>
+								</div>
+							);
+						})}
+					</div>
+				)}
+			</div>
+
+			<div className="settings-panel">
+				<div className="settings-head">
+					<span>{t("手机 App 配对与设备", "Mobile App Pairing & Devices")}</span>
+					<span className="settings-sub">
+						{t(`已配对 ${devices.length} 台`, `${devices.length} paired`)}
+					</span>
+					<span className="topbar-spacer" />
+					{canManage ? (
+						<button type="button" className="btn btn-tiny" onClick={() => void generate()} disabled={busy || relayBusy}>
+							{busy
+								? t("连接并生成中…", "Generating…")
+								: ticket
+									? t("刷新二维码", "Refresh QR")
+									: t("生成手机配对二维码", "Show pairing QR")}
+						</button>
+					) : null}
+				</div>
+				<div className="settings-hint">
+					{canManage
+						? t(
+								"专供手机 App 使用（与上方浏览器公网网址相互独立）：App 扫码后签发独立设备令牌免密直连，每台手机可随时单端踢下线；二维码 2 分钟有效且用完即废。",
+								"Dedicated to the Mobile App (separate from the browser web URL above). Each paired phone gets an independently revocable token; QR codes expire in 2 minutes and are single-use.",
+							)
+						: t(
+								"通过公网中继访问时不能生成配对二维码；请在本机或直连地址操作。下方仍可查看并移除已配对设备。",
+								"Pairing QR codes cannot be generated over the public relay; use a local or direct address. You can still review and revoke paired devices below.",
+							)}
+				</div>
+				{ticket !== null ? (
+					<div className="totp-setup">
+						<div className="totp-qr" dangerouslySetInnerHTML={{ __html: qrSvg(ticket.payload) }} />
+						<div className="totp-steps">
+							<div className="totp-step">
+								<span className="totp-step-index">1</span>
+								<span>
+									{t(
+										`打开手机 App 扫描左侧二维码（剩余 ${remainingSec} 秒，一次性有效）`,
+										`Scan with the mobile app (${remainingSec}s left, single-use)`,
+									)}
+								</span>
+							</div>
+							<div className="totp-secret">
+								<code>{ticket.code}</code>
+								<button
+									type="button"
+									className="btn btn-tiny"
+									onClick={() => {
+										void copyText(ticket.payload).then((ok) => {
+											onToast(
+												ok
+													? t("配对链接已复制", "Pairing link copied")
+													: t("复制失败，请手动选中", "Copy failed — select it manually"),
+											);
+										});
+									}}
+								>
+									{t("复制配对链接", "Copy pairing link")}
+								</button>
+								<button type="button" className="btn btn-tiny" onClick={() => setTicket(null)}>
+									{t("关闭", "Close")}
+								</button>
+							</div>
 						</div>
-					))}
+					</div>
+				) : null}
+				<div className="settings-row">
+					<span className="settings-field">
+						{t("已配对手机设备", "Paired mobile devices")} ({devices.length})
+					</span>
+					<button type="button" className="btn btn-tiny" onClick={() => loadDevices()} disabled={loading}>
+						{loading ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}
+					</button>
+					{canManage && devices.length > 1 ? (
+						<button type="button" className="btn btn-tiny" onClick={kickAll} disabled={busy}>
+							{t("全部踢下线", "Revoke all")}
+						</button>
+					) : null}
 				</div>
-			)}
+				{error !== "" ? (
+					<div className="settings-hint">{error}</div>
+				) : devices.length === 0 ? (
+					<div className="settings-hint">
+						{t("暂无已配对的手机设备。", "No paired mobile devices yet.")}
+					</div>
+				) : (
+					<div className="settings-activity">
+						{devices.map((device) => (
+							<div className="remote-device-row" key={device.id}>
+								<span className="remote-channel-tag remote-channel-app">{t("手机 App", "App")}</span>
+								<span className="remote-device-name">
+									{device.name}
+									{device.platform ? ` (${device.platform})` : ""}
+								</span>
+								{device.lastAddress ? <span className="remote-device-ip mono">{device.lastAddress}</span> : null}
+								<span className="remote-device-meta">
+									{t("最近活跃：", "Active: ")}
+									{formatTime(device.lastUsedAt)}
+								</span>
+								<button
+									type="button"
+									className="btn btn-tiny"
+									onClick={() => kickOne(device)}
+									disabled={busy}
+								>
+									{t("踢下线", "Revoke")}
+								</button>
+							</div>
+						))}
+					</div>
+				)}
+			</div>
 		</>
 	);
 }

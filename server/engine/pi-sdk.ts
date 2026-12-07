@@ -620,30 +620,32 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		workspace: string,
 		sessionManager: ReturnType<typeof SessionManager.inMemory>,
 		sessionPath: string | null = null,
+		sessionFlags: { readOnly?: boolean } = {},
 	): Promise<SessionHandle> {
+		const readOnly = sessionFlags.readOnly === true;
 		const agentDir = options.agentDir ?? getAgentDir();
 		// 子会话要按父会话归档：会话文件名在 createAgentSession 之后才确定，所以用一个懒引用
 		const parentSessionPath = () => sessionManager.getSessionFile() ?? sessionPath;
 		const extensionFactories: InlineExtension[] = [makeApprovalExtension(workspace, sessionId)];
 		// 子代理开着、且有可用模板时，才把「什么时候派活」这段拼进系统提示
 		const subagentReady =
-			sessionId !== PREWARM_ID && readSubagentSettings(agentDir).enabled && enabledSubagentSpecs(agentDir).length > 0;
-		// 预热会话不暴露 Agent 工具：它不下发提示词，给它一个委派入口只会误伤
-		// 定时任务工具：只给真会话（预热会话不下发提示词，给它一个建任务的入口只会误伤）
-		if (sessionId !== PREWARM_ID && options.cron) {
+			!readOnly &&
+			sessionId !== PREWARM_ID &&
+			readSubagentSettings(agentDir).enabled &&
+			enabledSubagentSpecs(agentDir).length > 0;
+		// 预热会话与只读交叉验证会话不暴露写/副作用扩展（定时任务、外观、画布、后台任务、子代理）
+		if (!readOnly && sessionId !== PREWARM_ID && options.cron) {
 			extensionFactories.push(
 				makeCronToolExtension({ port: options.cron, conversationId: sessionId, workspace }),
 			);
 		}
-		// 外观字号工具：同样只给真会话
-		if (sessionId !== PREWARM_ID && options.appearance) {
+		if (!readOnly && sessionId !== PREWARM_ID && options.appearance) {
 			extensionFactories.push(makeAppearanceToolExtension({ port: options.appearance }));
 		}
-		// 画布工具：把「接下来要做什么」画到右侧画布上（画布按会话存，所以带上 sessionId）
-		if (sessionId !== PREWARM_ID && options.canvas) {
+		if (!readOnly && sessionId !== PREWARM_ID && options.canvas) {
 			extensionFactories.push(makeCanvasToolExtension({ port: options.canvas, conversationId: sessionId }));
 		}
-		if (sessionId !== PREWARM_ID && options.backgroundTasks) {
+		if (!readOnly && sessionId !== PREWARM_ID && options.backgroundTasks) {
 			extensionFactories.push(
 				makeBackgroundTaskToolExtension({
 					port: options.backgroundTasks,
@@ -652,7 +654,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				}),
 			);
 		}
-		if (sessionId !== PREWARM_ID) {
+		if (!readOnly && sessionId !== PREWARM_ID) {
 			extensionFactories.push(
 				makeSubagentToolExtension({
 					port: subagents,
@@ -670,13 +672,14 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			// 不显式加上的话 `/skill:xxx` 不会被展开成技能正文（见 PiSdkEngineOptions.skillPaths）
 			...(options.skillPaths && options.skillPaths.length > 0 ? { additionalSkillPaths: options.skillPaths } : {}),
 			extensionFactories,
-			// 教模型「下一步建议」的写法（ADR-0022）：纯文本标记，不需要调用任何工具
-			// 「动手前先说话」：过程默认折叠，不写正文用户就不知道它在干什么
-			appendSystemPrompt: [
-				suggestionGuidance(options.thinkCount?.() ?? null),
-				NARRATE_GUIDANCE,
-				...(subagentReady ? [SUBAGENT_GUIDANCE] : []),
-			],
+			// 教模型「下一步建议」的写法（ADR-0022）：只读验证会话不注入，免得建议标记混进评审结果
+			appendSystemPrompt: readOnly
+				? []
+				: [
+						suggestionGuidance(options.thinkCount?.() ?? null),
+						NARRATE_GUIDANCE,
+						...(subagentReady ? [SUBAGENT_GUIDANCE] : []),
+					],
 		});
 		await resourceLoader.reload();
 
@@ -686,6 +689,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			resourceLoader,
 			// ADR-0021 §2：转录的事实源就是 SDK 自己的会话文件（新建或打开的那个）
 			sessionManager,
+			// 只读验证硬隔离：只开放只读检索工具，不暴露 bash / edit / write
+			...(readOnly ? { tools: ["read", "grep", "find", "ls"] as never } : {}),
 		});
 
 		const subscriptions = new Set<() => void>();
@@ -935,7 +940,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			const { sessionId, workspace, ephemeral, fork } = sessionOptions;
+			const { sessionId, workspace, ephemeral, readOnly, fork } = sessionOptions;
 
 			// ── 派生（分支）：与 pi 自己 `/fork` 的做法一致（见 SDK 的 agent-session-runtime）──
 			// 关键是**另开一个 manager 读同一个文件**：`createBranchedSession` 会把它自己指向新文件，
@@ -985,7 +990,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			// ── 临时会话 = pi 的 `--no-session`：纯内存，不建文件、不进历史 ──
 			if (ephemeral) {
 				const sessionManager = SessionManager.inMemory(workspace, { id: sessionId });
-				await startSession(sessionId, workspace, sessionManager);
+				await startSession(sessionId, workspace, sessionManager, null, { readOnly });
 				return { sessionPath: null };
 			}
 
@@ -994,7 +999,9 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			const sessionManager = SessionManager.create(workspace, options.sessionDir, {
 				id: sessionOptions.sessionId,
 			});
-			const handle = await startSession(sessionOptions.sessionId, sessionOptions.workspace, sessionManager);
+			const handle = await startSession(sessionOptions.sessionId, sessionOptions.workspace, sessionManager, null, {
+				readOnly,
+			});
 			return { sessionPath: handle.sessionPath };
 		},
 

@@ -27,6 +27,8 @@ type SubagentBridge = {
 	engineChanged(): void;
 	/** 把当前会话的子代理全部停掉（删会话 / 关引擎时用） */
 	stopAll(conversationId: string): Promise<void>;
+	/** 写入/更新一条宿主编排的外部子代理运行记录（例如跨引擎交叉验证卡片），并可选注册停止回调 */
+	upsertExternal(run: SubagentRunView, onInterrupt?: () => Promise<void> | void): void;
 	interrupt(runId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
 	saveProfile(
 		profile: SubagentProfileView,
@@ -60,6 +62,8 @@ export function createSubagentBridge(options: {
 }): SubagentBridge {
 	const { state } = options;
 	let unsubscribe: (() => void) | null = null;
+	/** 宿主外部编排子代理（如跨引擎交叉验证）的停止回调：runId -> stop */
+	const externalInterrupts = new Map<string, () => Promise<void> | void>();
 
 	const reload = (): void => {
 		state.subagentProfiles = listSubagentProfileViews(options.agentDir);
@@ -83,7 +87,12 @@ export function createSubagentBridge(options: {
 		if (run.status === "failed" && previous?.status !== "failed" && wasLive) {
 			options.onNotice?.(`子代理「${run.label}」失败：${run.error ?? "未知错误"}`, "warn");
 		}
-		const next = [run, ...list.filter((item) => item.id !== run.id)].slice(0, KEEP_PER_CONVERSATION);
+		// 已存在的运行记录原地更新，绝不因为收到流式/工具更新就挪到队首（避免多张并行卡片互换位置）
+		const existingIndex = list.findIndex((item) => item.id === run.id);
+		const next =
+			existingIndex >= 0
+				? list.map((item, idx) => (idx === existingIndex ? run : item))
+				: [run, ...list].slice(0, KEEP_PER_CONVERSATION);
 		state.subagentsByConversation = { ...state.subagentsByConversation, [run.conversationId]: next };
 		options.pushSnapshot();
 	};
@@ -119,13 +128,34 @@ export function createSubagentBridge(options: {
 			const list = state.subagentsByConversation[conversationId] ?? [];
 			for (const run of list) {
 				if (run.status !== "running" && run.status !== "queued") continue;
-				await options.engine.subagents?.interrupt(run.id).catch(() => undefined);
+				const ext = externalInterrupts.get(run.id);
+				if (ext) {
+					externalInterrupts.delete(run.id);
+					await Promise.resolve(ext()).catch(() => undefined);
+				} else {
+					await options.engine.subagents?.interrupt(run.id).catch(() => undefined);
+				}
 			}
 			const { [conversationId]: _dropped, ...rest } = state.subagentsByConversation;
 			state.subagentsByConversation = rest;
 		},
 
+		upsertExternal(run, onInterrupt) {
+			if (run.status === "running" || run.status === "queued") {
+				if (onInterrupt) externalInterrupts.set(run.id, onInterrupt);
+			} else {
+				externalInterrupts.delete(run.id);
+			}
+			applyRun(run);
+		},
+
 		async interrupt(runId) {
+			const ext = externalInterrupts.get(runId);
+			if (ext) {
+				externalInterrupts.delete(runId);
+				await Promise.resolve(ext());
+				return { ok: true };
+			}
 			const port = options.engine.subagents;
 			if (!port) return fail("subagent.unsupported", "当前引擎没有子代理");
 			const known = Object.values(state.subagentsByConversation)
@@ -174,6 +204,7 @@ export function createSubagentBridge(options: {
 		dispose() {
 			unsubscribe?.();
 			unsubscribe = null;
+			externalInterrupts.clear();
 		},
 	};
 }

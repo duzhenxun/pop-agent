@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	fetchEngineQuota,
+	getCachedEngineQuota,
 	lookupModelSpec,
 	probeModel,
 	resetModelSpec,
@@ -85,7 +86,16 @@ export function EngineModelsPanel(props: {
 		quota: EngineQuotaView | null;
 		loading: boolean;
 		error: string | null;
-	}>({ engine: "", supported: false, quota: null, loading: false, error: null });
+	}>(() => {
+		const initialCached = QUOTA_ENGINES.has(engine) ? getCachedEngineQuota(engine) : null;
+		return {
+			engine,
+			supported: engine === "agy" || initialCached !== null,
+			quota: initialCached,
+			loading: false,
+			error: null,
+		};
+	});
 
 	const loadQuota = useCallback(
 		async (targetEngine: string, force: boolean) => {
@@ -93,14 +103,16 @@ export function EngineModelsPanel(props: {
 				setQuotaState({ engine: targetEngine, supported: false, quota: null, loading: false, error: null });
 				return;
 			}
+			const localCached = getCachedEngineQuota(targetEngine);
 			setQuotaState((prev) => ({
 				engine: targetEngine,
-				supported: prev.engine === targetEngine ? prev.supported : targetEngine === "agy",
-				quota: prev.engine === targetEngine ? prev.quota : null,
+				supported: prev.engine === targetEngine ? prev.supported : targetEngine === "agy" || localCached !== null,
+				quota: prev.engine === targetEngine ? (prev.quota ?? localCached) : localCached,
 				loading: true,
 				error: null,
 			}));
 			const result = await fetchEngineQuota(force);
+			const needsFollowUp = !force && result.ok && result.supported === true && result.quota?.refreshing === true;
 			setQuotaState((prev) => {
 				if (prev.engine !== targetEngine) return prev;
 				if (!result.ok) {
@@ -115,10 +127,29 @@ export function EngineModelsPanel(props: {
 					engine: targetEngine,
 					supported,
 					quota: supported ? (result.quota ?? null) : null,
-					loading: false,
+					loading: needsFollowUp,
 					error: null,
 				};
 			});
+			// SWR 秒出：服务端已返回旧缓存并在后台拉新，前端无感跟进复用同一条 inflight 请求更新最新数据
+			if (needsFollowUp) {
+				const fresh = await fetchEngineQuota(true);
+				setQuotaState((prev) => {
+					if (prev.engine !== targetEngine) return prev;
+					if (!fresh.ok) {
+						// 已有旧缓存可看时，静默失败不盖掉旧数据
+						return { ...prev, loading: false };
+					}
+					const supported = fresh.supported === true;
+					return {
+						engine: targetEngine,
+						supported,
+						quota: supported ? (fresh.quota ?? prev.quota) : null,
+						loading: false,
+						error: null,
+					};
+				});
+			}
 		},
 		[t],
 	);

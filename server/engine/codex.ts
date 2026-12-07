@@ -49,7 +49,24 @@ type Binding = {
 	workspace: string;
 	/** 这个 thread 在本进程里是否已「加载」（新建过 / resume 过）；没加载过要先 resume 才能开回合 */
 	live: boolean;
+	/** 一次性无会话验证线程：跳过子代理追踪，避免对 ephemeral thread 调 thread/turns/list */
+	ephemeral?: boolean;
 };
+
+const EPHEMERAL_VERIFY_DEVELOPER_INSTRUCTIONS = [
+	"你正在执行一次性独立交叉验证任务：",
+	"1. 严禁互相吹捧或客套，不要顺着原回答附和；只按你自己的独立逻辑与实测/查询数据核验；",
+	"2. 严禁派生子代理（不要调用 spawn_agent / collab 等任何多代理工具），必须由当前会话直接完成；",
+	"3. 可以自由读取文件、联网查询、编写或运行临时验证脚本（临时文件优先放 /tmp），但不要修改用户项目源码；",
+	"4. 合并工具调用减少串行往返，目标 1–2 分钟内收敛，结论先行。",
+].join("\n");
+
+const READONLY_VERIFY_DEVELOPER_INSTRUCTIONS = [
+	"你正在执行一次性只读交叉验证任务：",
+	"1. 严禁派生子代理（不要调用 spawn_agent / collab 等任何多代理工具），必须由当前会话直接完成；",
+	"2. 严禁修改文件或执行写操作；",
+	"3. 控制工具步数与耗时（目标 2 分钟内收敛）：如联网请求或外部命令被只读沙箱拦截，不要反复重试，立即基于已有内容和可核验数据输出完整结论。",
+].join("\n");
 
 type ActiveTurn = {
 	turnId: string | null;
@@ -262,7 +279,7 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		// item 自己带 senderThreadId；没有就用当前通知的 threadId 反查到的会话
 		const sender = (item as { senderThreadId?: string }).senderThreadId;
 		const owner = conversationId ?? (sender ? byThread.get(sender) : undefined);
-		if (!owner) return;
+		if (!owner || bindings.get(owner)?.ephemeral) return;
 		subagents.ingest(owner, item as never);
 	};
 
@@ -474,8 +491,11 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		version: () => client.version(),
 
 		async createSession(sessionOptions: EngineSessionOptions) {
-			// 对齐原生：新会话落在 codex 的 project 里（没有就建一个，幂等键按目录）
-			const projectId = await ensureCodexProject(client, sessionOptions.workspace);
+			const ephemeral = sessionOptions.ephemeral === true;
+			const readOnly = sessionOptions.readOnly === true;
+			const isolated = ephemeral || readOnly;
+			// 对齐原生：普通会话落在 codex 的 project 里；临时/只读校验会话不建 project、不挂载 MCP 写工具、不落盘
+			const projectId = isolated ? null : await ensureCodexProject(client, sessionOptions.workspace);
 			/**
 			 * 子代理（多代理）与工作台 MCP（`canvas` / `background_task`）**按会话**开启：
 			 *   - `config.agents.*` / `features.multi_agent*` / `mcp_servers.pop_canvas` 都是
@@ -483,31 +503,45 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			 *   - `developerInstructions` 里告诉模型画布、后台任务和子代理的用法。
 			 */
 			const plan = policy();
-			const mcpServers = options.mcpServers?.(sessionOptions.sessionId) ?? [];
+			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
 			const mcpConfig = codexMcpConfig(mcpServers);
 			const response = await client.request<{ thread?: { id?: string } }>("thread/start", {
 				cwd: sessionOptions.workspace,
 				...(projectId ? { projectId } : {}),
+				...(ephemeral ? { ephemeral: true } : {}),
+				// 只读显式要求时用 read-only 沙盒；跨引擎验证（ephemeral && !readOnly）按全部放行不进沙盒跑，允许自由执行验证脚本与联网
+				...(readOnly ? { sandbox: "read-only" } : ephemeral ? { sandbox: "danger-full-access" } : {}),
 				config: {
-					...codexMultiAgentConfig({
-						enabled: plan.enabled,
-						concurrency: plan.concurrency,
-						profiles: plan.enabled
-							? plan.profiles.map((profile) => ({
-									id: profile.id,
-									label: profile.label,
-									description: profile.description,
-								}))
-							: [],
-					}),
+					...(isolated
+						? { features: { multi_agent: false, multi_agent_v2: false } }
+						: codexMultiAgentConfig({
+								enabled: plan.enabled,
+								concurrency: plan.concurrency,
+								profiles: plan.enabled
+									? plan.profiles.map((profile) => ({
+											id: profile.id,
+											label: profile.label,
+											description: profile.description,
+										}))
+									: [],
+							})),
 					...mcpConfig,
 				},
-				developerInstructions: buildDeveloperInstructions(mcpServers.length > 0, plan),
+				developerInstructions: readOnly
+					? READONLY_VERIFY_DEVELOPER_INSTRUCTIONS
+					: ephemeral
+						? EPHEMERAL_VERIFY_DEVELOPER_INSTRUCTIONS
+						: buildDeveloperInstructions(mcpServers.length > 0, plan),
 			});
 			const threadId = response?.thread?.id;
 			if (!threadId) throw new Error("codex 没有返回 thread id");
-			options.aliasSession?.(sessionOptions.sessionId, threadId);
-			const binding: Binding = { threadId, workspace: sessionOptions.workspace, live: true };
+			if (!isolated) options.aliasSession?.(sessionOptions.sessionId, threadId);
+			const binding: Binding = {
+				threadId,
+				workspace: sessionOptions.workspace,
+				live: true,
+				...(ephemeral ? { ephemeral: true } : {}),
+			};
 			bindings.set(sessionOptions.sessionId, binding);
 			byThread.set(threadId, sessionOptions.sessionId);
 			return { sessionPath: null, engineSessionId: threadId };

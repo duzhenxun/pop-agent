@@ -415,13 +415,13 @@ export function CronEditor({
 			</section>
 			<div className="cron-actions">
 				<button
-					className="btn btn-primary"
+					className="btn btn-tiny btn-primary"
 					type="submit"
 					disabled={busy || !cronDraftReady(draft, workspaces) || !currentPreview || Boolean(currentPreview.error)}
 				>
 					{busy ? t("保存中…", "Saving…") : t("保存", "Save")}
 				</button>
-				<button className="btn" type="button" disabled={busy} onClick={onCancel}>
+				<button className="btn btn-tiny" type="button" disabled={busy} onClick={onCancel}>
 					{t("取消", "Cancel")}
 				</button>
 			</div>

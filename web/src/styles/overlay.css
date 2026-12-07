@@ -15,30 +15,27 @@
 	padding: var(--gap);
 }
 
-/* 大面板的头部是「标题栏」：可以拖着移动面板（见 use-modal-move.ts） */
-.big-modal-head {
+/* 设置 / 模型 / 技能 / 定时任务 / MCP 等工作台面板：铺满整页，不再是带遮罩和边框的悬浮弹窗 */
+.modal-backdrop.big-modal-backdrop {
+	inset: 0;
+	padding: 0;
+	background: var(--bg);
+	align-items: stretch;
+	justify-content: stretch;
+}
+
+/* 左侧竖排导航项支持点击切换与上下拖拽排序，悬停给 grab 手势提示 */
+.big-modal-head .big-tab {
 	cursor: grab;
 }
 
-.big-modal-head:active {
+.big-modal-head .big-tab.big-tab-dragging,
+.big-modal-head .big-tab.big-tab-settling {
 	cursor: grabbing;
 }
 
-/* 头部里的 tab 仍然是可点的按钮，别让它继承 grab 的"在拖东西"错觉 */
-.big-modal-head .big-tab {
-	cursor: pointer;
-}
-
-/*
- * 弹窗**四周那圈内边距**（`.modal` 的 16px，加上头部与正文之间那条 gap）也算拖动面：
- * 鼠标放在上面就是 «可以拖» 的小手，按下去真的会移动面板（用户 2026-10-30：
- * 「鼠标放在这些区域都可以变成一个可以移动这个弹窗的小手」）。
- *
- * 光标是继承的：根上给 grab，正文 / 提示区显式要回 auto，否则里面每一处都会变成小手。
- * 读文字的地方（正文）必须保持浏览器的默认行为（文本光标 + 能选中）。
- */
 .modal.big-modal {
-	cursor: grab;
+	cursor: default;
 }
 
 .big-modal-body,
@@ -181,6 +178,100 @@ html.is-modal-moving * {
 .modal-hint {
 	margin: 12px 0 0;
 	color: var(--text-faint);
-	font-size: 14px;
+	font-size: 13.5px;
+	line-height: 1.55;
 	overflow-wrap: anywhere;
+}
+
+.engine-install-modal {
+	width: min(600px, 100%);
+}
+
+.engine-install-section {
+	margin: 12px 0 0;
+}
+
+.engine-install-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 8px;
+}
+
+.engine-install-section-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.engine-install-doc-link {
+	font-size: 12.5px;
+	color: var(--accent);
+	text-decoration: none;
+}
+
+.engine-install-doc-link:hover {
+	text-decoration: underline;
+}
+
+.engine-install-cmd-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.engine-install-cmd-card {
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 8px 10px;
+}
+
+.engine-install-cmd-label {
+	font-size: 12px;
+	color: var(--text-faint);
+	margin-bottom: 5px;
+}
+
+.engine-install-cmd-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.engine-install-cmd-code {
+	flex: 1;
+	min-width: 0;
+	font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+	font-size: 12.5px;
+	color: var(--text);
+	overflow-x: auto;
+	white-space: pre;
+	user-select: all;
+}
+
+.engine-install-guide-list {
+	margin: 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13.5px;
+	color: var(--text-dim);
+	line-height: 1.55;
+}
+
+.engine-install-note {
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+	color: var(--text-dim);
+}
+
+.engine-install-actions {
+	margin-top: 16px;
+	flex-wrap: wrap;
 }

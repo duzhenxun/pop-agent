@@ -13,6 +13,9 @@ const THEME_MODE_KEY = "pop_agent_theme_mode_v1";
 const VOICE_AVATAR_KEY = "pop_agent_voice_avatar_v1";
 const TTS_PREFS_KEY = "pop_agent_tts_prefs_v1";
 const PROCESS_PREFS_KEY = "pop_agent_process_prefs_v1";
+const ANDROID_ASR_MODE_KEY = "pop_agent_android_asr_mode_v1";
+
+export type AndroidAsrMode = "auto" | "server" | "system";
 
 export type ProcessPrefs = {
 	thinkingOpen: boolean;
@@ -198,4 +201,18 @@ export async function loadProcessPrefs(): Promise<ProcessPrefs> {
 
 export async function saveProcessPrefs(prefs: ProcessPrefs): Promise<void> {
 	await SecureStore.setItemAsync(PROCESS_PREFS_KEY, JSON.stringify(prefs));
+}
+
+export async function loadAndroidAsrMode(): Promise<AndroidAsrMode> {
+	try {
+		const raw = await SecureStore.getItemAsync(ANDROID_ASR_MODE_KEY);
+		if (raw === "server" || raw === "system" || raw === "auto") return raw;
+		return "auto";
+	} catch {
+		return "auto";
+	}
+}
+
+export async function saveAndroidAsrMode(mode: AndroidAsrMode): Promise<void> {
+	await SecureStore.setItemAsync(ANDROID_ASR_MODE_KEY, mode);
 }

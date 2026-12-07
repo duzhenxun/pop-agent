@@ -1,9 +1,5 @@
-/* 推送面板（独立 Tab）：本机注册 + 设备清单。从 statusbar.css 拆出来（ADR-0014 分区 / 400 行护栏） */
-/* 推送面板（独立 Tab）：设备清单 */
+/* 推送面板（独立整页）：外层复用 .settings-stack + .settings-panel */
 .push-panel {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
 	min-height: 0;
 }
 
@@ -91,27 +87,9 @@
 	display: none;
 }
 
-/* ---- 推送面板：本机注册（注册 / 取消订阅）---- */
-.push-env,
-.push-devices {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: 10px;
-	background: var(--bg-elev);
-}
-
-/* 设备清单这张卡片：标题行与底部按钮行贴边，中间列表自己滚 */
+/* ---- 推送面板：卡片内细节（外框由 .settings-panel 提供）---- */
 .push-devices .push-list {
 	max-height: 46vh;
-}
-
-.push-env-title {
-	font-size: 15px;
-	font-weight: 650;
-	color: var(--text);
 }
 
 .push-env-chips {
@@ -152,21 +130,13 @@
 	gap: 6px;
 }
 
-/* 「注册推送」是这一段的主操作，给它一点重量 */
-.push-env-actions .btn-primary-tiny {
-	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-	background: color-mix(in srgb, var(--accent) 14%, transparent);
-	color: var(--accent);
-	font-weight: 600;
-}
-
 /* ---- 推送面板：服务端 VAPID（公钥指纹 / 来源 / 联系方式）----
    这是**服务端**的配置，跟上面那排「本机能力」不是一回事，所以用两条独立的小行：
    左边固定标签（对齐），右边控件；手机上整行折起来（标签换到上一行）。 */
 .push-config-row {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 	flex-wrap: wrap;
 }
 
@@ -184,12 +154,6 @@
 .push-config-input {
 	flex: 1 1 12em;
 	min-width: 8em;
-	padding: 3px 8px;
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	background: var(--bg);
-	color: var(--text);
-	font-size: 14px;
 }
 
 .push-config-input:disabled {

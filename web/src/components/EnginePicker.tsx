@@ -15,6 +15,7 @@ import { setEngine } from "../ws.ts";
 import type { EngineOption } from "../types.ts";
 import { useT } from "../use-language.ts";
 import { EngineInstallDialog } from "./EngineInstallDialog.tsx";
+import { EngineLogo } from "./EngineLogo.tsx";
 
 function Chevron() {
 	return (
@@ -109,24 +110,53 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	 * 属于面板打开时的新鲜数据，不该每帧都推。没查到就当作「已装」（不挡人切换）。
 	 */
 	const [missing, setMissing] = useState<Record<string, boolean>>({});
+	const statusLoadedRef = useRef(false);
+	const statusPromiseRef = useRef<Promise<Record<string, boolean>> | null>(null);
 	/** 用户点了一个没装的引擎：弹出安装确认（**不主动弹**，只有点了才会有） */
 	const [installFor, setInstallFor] = useState<EngineOption | null>(null);
-	const refreshEngineStatus = () => {
-		void fetch("/api/engines")
-			.then(async (response) => (response.ok ? ((await response.json()) as { engines: { name: string; installed: boolean }[] }) : null))
+	const refreshEngineStatus = (): Promise<Record<string, boolean>> => {
+		const req = fetch("/api/engines")
+			.then(async (response) =>
+				response.ok ? ((await response.json()) as { engines: { name: string; installed: boolean }[] }) : null,
+			)
 			.then((body) => {
-				if (!body) return;
+				if (!body) return missing;
 				const next: Record<string, boolean> = {};
 				for (const engine of body.engines) if (!engine.installed) next[engine.name] = true;
+				statusLoadedRef.current = true;
 				setMissing(next);
+				return next;
 			})
-			.catch(() => undefined);
+			.catch(() => missing)
+			.finally(() => {
+				if (statusPromiseRef.current === req) statusPromiseRef.current = null;
+			});
+		statusPromiseRef.current = req;
+		return req;
 	};
 
-	// 每次打开面板都问一次「谁还没装」：用户可能刚在终端里装好了
+	// 挂载时预拉一次 + 每次打开面板刷新：避免首次点开菜单还没回包时点到未安装引擎绕过安装引导
 	useEffect(() => {
-		if (open) refreshEngineStatus();
+		void refreshEngineStatus();
+	}, []);
+
+	useEffect(() => {
+		if (open) void refreshEngineStatus();
 	}, [open]);
+
+	const handleSelectEngine = async (engine: EngineOption) => {
+		setOpen(false);
+		if (engine.name === activeName) return;
+		const latestMissing = statusLoadedRef.current
+			? missing
+			: await (statusPromiseRef.current ?? refreshEngineStatus());
+		// 没装就先引导安装 —— 直接切过去只会报错，等于白跑一趟
+		if (latestMissing[engine.name]) {
+			setInstallFor(engine);
+			return;
+		}
+		setEngine(engine.name);
+	};
 
 	// 打开后量一次坐标：居中 + 小尾巴指着胶囊中心（与状态栏模型菜单、子代理浮层同一套算法）
 	useLayoutEffect(() => {
@@ -194,12 +224,9 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	if (engines.length === 0) return null;
 
 	const label = t(active?.label ?? activeName);
-	/**
-	 * 兜底：快照里没有这个引擎（老服务端 / 刚切过去一瞬）。**同样按首字母大写**拼，
-	 * 否则兜底那一刻会冒出 `OPENCODE` 这种全大写，跟其它行不一致（用户 2026-11-24）。
-	 */
-	const badge =
-		active?.badge ?? activeName.charAt(0).toUpperCase() + activeName.slice(1);
+	const activeVersion = active
+		? versionLabelOf(active, true, snapshot?.versions.engine)
+		: engineVersionText(snapshot?.versions.engine);
 
 	const triggerTitle = otherPendingApproval
 		? t(
@@ -223,11 +250,15 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 				title={triggerTitle}
 				aria-haspopup="listbox"
 				aria-expanded={open}
-				aria-label={t(`智能体引擎：${label}`, `Agent engine: ${label}`)}
+				aria-label={t(
+					`智能体引擎：${activeVersion ? `${label} ${activeVersion}` : label}`,
+					`Agent engine: ${activeVersion ? `${label} ${activeVersion}` : label}`,
+				)}
 			>
-				{/* 短标签本身就是标识（用户 2026-11-24：「图标改掉」）——
-				    那个通用机器人头对分辨引擎没有任何帮助，五个引擎长得一模一样。 */}
-				<span className="engine-picker-badge">{badge}</span>
+				{/* 与下拉列表完全一致：显示统一引擎 Logo、全称与版本号 */}
+				<EngineLogo engine={activeName} size={placement === "statusbar" ? 15 : 16} className="engine-picker-logo" />
+				<span className="engine-picker-badge">{label}</span>
+				{activeVersion ? <span className="engine-picker-version">{activeVersion}</span> : null}
 				{otherPendingApproval ? (
 					<span className="engine-picker-dot engine-picker-dot-approval" aria-hidden="true" />
 				) : otherRunningCount > 0 ? (
@@ -269,24 +300,10 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 									role="option"
 									aria-selected={isActive}
 									className={`engine-option${isActive ? " engine-option-on" : ""}`}
-									onClick={() => {
-										setOpen(false);
-										if (isActive) return;
-										// 没装就先问「要不要装」—— 直接切过去只会立刻报错，等于白跑一趟
-										if (missing[engine.name]) {
-											setInstallFor(engine);
-											return;
-										}
-										setEngine(engine.name);
-									}}
+									onClick={() => void handleSelectEngine(engine)}
 								>
 									<span className="engine-option-top">
-										{/*
-										 * 行里**不再单独列短标签**（用户 2026-11-24：「图标改掉」）：
-										 * 去掉机器人头之后，短标签 + 名称并排会读成「Codex Codex」「Claude Claude Code」，
-										 * 同一件事说两遍。名称本身已经按首字母大写（Pi / Codex / Opencode / Claude Code），
-										 * 短标签只在底部状态栏那颗小芯片上保留（那里横向空间只够几个字母）。
-										 */}
+										<EngineLogo engine={engine.name} size={18} className="engine-option-logo" />
 										<span className="engine-option-label">{t(engine.label)}</span>
 										{missing[engine.name] ? (
 											<span className="engine-option-version">{t("未安装", "not installed")}</span>
@@ -307,12 +324,6 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 										<span className="engine-option-tail">{isActive ? <Check /> : null}</span>
 									</span>
 									{engine.description ? <span className="engine-option-desc">{t(engine.description)}</span> : null}
-									<span className="engine-option-caps">
-										{engine.capabilities.approvals ? t("审批拦截", "Approval gate") : t("自行授权", "Self-approved")}
-										{engine.capabilities.modelSwitch ? ` · ${t("模型可切", "switchable models")}` : ""}
-										{engine.capabilities.thinkingLevel ? ` · ${t("思考强度", "thinking level")}` : ""}
-										{engine.capabilities.resume ? ` · ${t("可续历史", "resumable history")}` : ""}
-									</span>
 								</button>
 							);
 						})}
@@ -324,7 +335,13 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 				<EngineInstallDialog
 					engine={{ name: installFor.name, label: installFor.label }}
 					onClose={() => setInstallFor(null)}
-					onInstalled={refreshEngineStatus}
+					onInstalled={() => void refreshEngineStatus()}
+					onSwitch={() => {
+						const target = installFor.name;
+						setInstallFor(null);
+						void refreshEngineStatus();
+						setEngine(target);
+					}}
 				/>
 			) : null}
 		</div>

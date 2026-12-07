@@ -23,11 +23,12 @@ data class AndroidLoopConfig(
   val baseUrl: String,
   val token: String,
   val clientId: String,
+  @Volatile var engine: String? = null,
   @Volatile var conversationId: String? = null,
   @Volatile var autoLoop: Boolean = true,
-  val ttsProvider: String? = null,
-  val ttsVoice: String? = null,
-  val ttsRate: Double? = null
+  @Volatile var ttsProvider: String? = null,
+  @Volatile var ttsVoice: String? = null,
+  @Volatile var ttsRate: Double? = null
 )
 
 interface AndroidNativeLoopCallbacks {
@@ -116,10 +117,50 @@ class PopVoiceCallNativeLoop(private val callbacks: AndroidNativeLoopCallbacks) 
     ws = null
   }
 
-  fun updateConfig(conversationId: String?, autoLoop: Boolean?) {
+  fun updateConfig(
+    engine: String? = null,
+    conversationId: String? = null,
+    autoLoop: Boolean? = null,
+    ttsProvider: String? = null,
+    ttsVoice: String? = null,
+    ttsRate: Double? = null
+  ) {
     val cfg = config ?: return
-    if (conversationId != null) cfg.conversationId = conversationId
+    val engineChanged = !engine.isNullOrEmpty() && engine != cfg.engine
+    val convChanged = !conversationId.isNullOrEmpty() && conversationId != cfg.conversationId
+    if (!engine.isNullOrEmpty()) cfg.engine = engine
+    if (!conversationId.isNullOrEmpty()) cfg.conversationId = conversationId
     if (autoLoop != null) cfg.autoLoop = autoLoop
+    if (ttsProvider != null) cfg.ttsProvider = ttsProvider.ifEmpty { null }
+    if (ttsVoice != null) cfg.ttsVoice = ttsVoice.ifEmpty { null }
+    if (ttsRate != null && ttsRate in 0.5..2.0) cfg.ttsRate = ttsRate
+    if (active.get() && (engineChanged || convChanged)) {
+      lastSpokenMsgId = null
+      bindTargetContextAsync(cfg)
+    }
+  }
+
+  private fun bindTargetContextAsync(cfg: AndroidLoopConfig) {
+    executor.execute {
+      val eng = cfg.engine?.trim().orEmpty()
+      if (eng.isNotEmpty()) {
+        val body = JSONObject().apply {
+          put("id", "android-native-${reqSeq.incrementAndGet()}")
+          put("type", "set_engine")
+          put("payload", JSONObject().apply { put("engine", eng) })
+        }
+        postRpc(cfg, body)
+      }
+      val conv = cfg.conversationId?.trim().orEmpty()
+      if (conv.isNotEmpty()) {
+        val body = JSONObject().apply {
+          put("id", "android-native-${reqSeq.incrementAndGet()}")
+          put("type", "switch_conversation")
+          put("payload", JSONObject().apply { put("conversationId", conv) })
+        }
+        postRpc(cfg, body)
+      }
+    }
   }
 
   fun cancelCurrentSpeech() {
@@ -194,6 +235,7 @@ class PopVoiceCallNativeLoop(private val callbacks: AndroidNativeLoopCallbacks) 
 
     ws = httpClient.newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
+        bindTargetContextAsync(cfg)
         executor.execute {
           val getState = JSONObject().apply {
             put("id", "android-native-${reqSeq.incrementAndGet()}")

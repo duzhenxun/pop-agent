@@ -11,7 +11,7 @@
  *
  * 选项（也可用同名环境变量，命令行优先）：
  *   -p, --port <n>        POP_AGENT_PORT       默认 9090
- *   -H, --host <addr>     POP_AGENT_HOST       默认 127.0.0.1
+ *   -H, --host <addr>     POP_AGENT_HOST       默认 0.0.0.0（局域网可连；无密码时远程被拦住）
  *   -P, --password <pwd>  POP_AGENT_PASSWORD   非本机访问时的登录密码（写进 <dataDir>/password，之后以那份为准）
  *                                              给了就存进数据目录，下次重启不必再给
  *       --allow-host <h>  POP_AGENT_ALLOWED_HOSTS  给「发给本机」的跨源请求额外放行的域名（一般用不到）
@@ -60,7 +60,7 @@ const USAGE = `用法: pop-agent [命令] [选项]        （pop-agent / pop 两
 
 选项（也可以用环境变量）:
   -p, --port <n>       监听端口            POP_AGENT_PORT（默认 9090）
-  -H, --host <addr>    监听地址            POP_AGENT_HOST（默认 127.0.0.1）
+  -H, --host <addr>    监听地址            POP_AGENT_HOST（默认 0.0.0.0；只想本机用 127.0.0.1）
   -P, --password <pwd> 访问密码            POP_AGENT_PASSWORD（给了就存进数据目录；之后一律以数据目录那份为准）
       --allow-host <h> 跨源白名单（少见）    POP_AGENT_ALLOWED_HOSTS（可多次 / 逗号分隔）
       --data-dir <dir> 数据目录            POP_AGENT_DATA_DIR（默认 ~/.pop-agent）

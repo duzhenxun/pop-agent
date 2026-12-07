@@ -36,7 +36,8 @@ import { DEFAULT_APPEARANCE } from "./session/settings.js";
 import { createComputerRouter } from "./computer/routes.js";
 import { createTtsRouter, ttsJsonErrorHandler } from "./tts/routes.js";
 import { createTtsService } from "./tts/service.js";
-import { approvalModeOf } from "./snapshot/state.js";
+import { approvalModeOf, forgetApprovalModeOf, setApprovalModeOf } from "./snapshot/state.js";
+import { createCrossEngineVerifier } from "./session/cross-engine-verify.js";
 import { createAgentRunner } from "./cron/agent-run.js";
 import { createTextCompleter, type OneShotTarget } from "./session/one-shot.js";
 import { createEnabledStore, isModelEnabled } from "./providers/enabled-models.js";
@@ -59,7 +60,7 @@ import { createPushStore, notifyApprovalRequired, notifyTurnFinished } from "./p
 import { createMobilePushStore } from "./push/mobile-push.js";
 import { loadOrCreateRelayConfig } from "./relay/config.js";
 import { registerRelayRoutes } from "./relay/routes.js";
-import { createRelayTunnelClient } from "./relay/tunnel-client.js";
+import { createRelayTunnelClient, isViaRelayRequest } from "./relay/tunnel-client.js";
 import { registerAuxRoutes } from "./http/aux-routes.js";
 // ADR-0047：右侧「网页」页的代理（绕开 X-Frame-Options / CSP frame-ancestors）
 import { registerWebProxyRoutes } from "./web-proxy/proxy-routes.js";
@@ -91,6 +92,7 @@ import { createLoginGuard } from "./http/login-guard.js";
 import { createLoginActivity } from "./http/login-activity.js";
 import { createTotpStore } from "./http/totp-store.js";
 import { createDeviceTokenStore } from "./http/device-tokens.js";
+import { createWebSessionStore, extractClientTraits } from "./http/web-sessions.js";
 import { BRAND_NAME } from "./brand.js";
 import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
 import { clientContextMiddleware, currentClientId } from "./http/client-context.js";
@@ -297,9 +299,52 @@ const backgroundTaskNotifier = createBackgroundTaskNotifier({
 });
 const backgroundTasks = createBackgroundTaskManager({
 	onChanged: () => poolRef.current?.pushAllSnapshots(),
-	onNotice: (text, level) => poolRef.current?.forClient().notify(text, level),
+	onNotice: (text, level, conversationId) => {
+		const target = conversationId ? poolRef.current?.findByConversation(conversationId) : null;
+		(target ?? poolRef.current?.forClient())?.notify(text, level);
+	},
 	onSettled: (event) => backgroundTaskNotifier.notify(event),
 	onTriggered: (event) => backgroundTaskNotifier.notifyTrigger(event),
+});
+const NATIVE_NO_SESSION_ENGINES = new Set(["pi", "codex", "claude", "fake"]);
+const crossEngineVerifier = createCrossEngineVerifier({
+	publishRun: (run, onInterrupt) => {
+		const target = poolRef.current?.findByConversation(run.conversationId);
+		target?.upsertSubagentRun(run, onInterrupt);
+	},
+	uploadStore: {
+		read: (id) => uploadStore.read(id),
+		pathOf: (id) => uploadStore.pathOf(id),
+	},
+	resolveEngine: (name) => {
+		const entry = engineWiring.catalog.get(name);
+		if (!entry) return null;
+		const pool = poolRef.current;
+		if (!pool) return null;
+		const targetRuntime = pool.forEngine(entry.descriptor.name);
+		return {
+			name: entry.descriptor.name,
+			label: entry.descriptor.label,
+			engine: entry.engine,
+			nativeNoSession: NATIVE_NO_SESSION_ENGINES.has(entry.descriptor.name),
+			prepareVerifySession: (sessionId) => setApprovalModeOf(targetRuntime.state(), sessionId, "allow"),
+			cleanupSessionMeta: (sessionId) => forgetApprovalModeOf(targetRuntime.state(), sessionId),
+		};
+	},
+	canDeliver: (conversationId) => !shuttingDown && poolRef.current?.findByConversation(conversationId) !== null,
+	deliverResult: async (conversationId, text) => {
+		const rt = poolRef.current?.findByConversation(conversationId);
+		if (!rt || shuttingDown) return;
+		const result = await rt.sendMessage(text, undefined, "queue", conversationId);
+		if (!result.ok) {
+			throw new Error(`${result.error.code}: ${result.error.message}`);
+		}
+	},
+	notify: (text, level, conversationId) => {
+		const target = conversationId ? poolRef.current?.findByConversation(conversationId) : null;
+		(target ?? poolRef.current?.forClient())?.notify(text, level);
+	},
+	log: (text, meta) => logger.warn(text, meta),
 });
 const canvasMcpBridge = createCanvasMcpBridge({
 	port: () => config.port,
@@ -512,6 +557,11 @@ let lastSnapshotLogAt = 0;
 const sharedSettingsStore = createFileSettingsStore(config.dataDir);
 const sharedRuleStore = createFileRuleStore(config.dataDir);
 
+const agyUsageFetcher = createAgyUsageFetcher({
+	bin: config.agyBin,
+	cacheFile: join(config.dataDir, "agy-usage-cache.json"),
+});
+
 const runtimePool = createRuntimePool({
 	defaultEngine: resolved.descriptor.name,
 	catalog: engineCatalog,
@@ -630,7 +680,33 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 	await handleMessage(socket, raw, {
 		runtime: targetRuntime,
 		...(clientId ? { clientId } : {}),
-		setEngine: (engineName, requester) => runtimePool.setClientEngine(requester, engineName),
+		setEngine: (engineName, requester) => {
+			if (engineName === "agy") agyUsageFetcher.warm();
+			return runtimePool.setClientEngine(requester, engineName);
+		},
+		verifyWithEngines: async (payload, requester) => {
+			const state = targetRuntime.state();
+			const conversationId =
+				payload.conversationId ?? targetRuntime.clientView.activeFor(requester, state.activeId) ?? null;
+			if (!conversationId) {
+				return { ok: false, error: { code: "verify.no_conversation", message: "当前还没有活动会话可供对比验证" } };
+			}
+			const sourceEntry = engineWiring.catalog.get(state.engine);
+			const messages = state.messages[conversationId] ?? [];
+			const started = await crossEngineVerifier.start({
+				conversationId,
+				workspace: workspaceOfConversation(conversationId),
+				sourceEngineName: state.engine,
+				sourceEngineLabel: sourceEntry?.descriptor.label ?? state.engine,
+				messages,
+				enabledEngines: state.settings.enabledEngines ?? [],
+				engines: payload.engines,
+				instruction: payload.instruction,
+				rawText: payload.rawText,
+				...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+			});
+			return started.ok ? { ok: true, result: started.result } : started;
+		},
 		afterSettingsChange: () => runtimePool.syncSettingsFrom(targetRuntime.state().engine),
 		reply,
 		sender: {
@@ -676,11 +752,19 @@ const loginActivity = createLoginActivity({ file: join(config.dataDir, "login-ac
 const totpStore = createTotpStore(join(config.dataDir, "totp.json"));
 /** 手机 App 设备 Bearer Token（0600 落盘）与一次性扫码配对：踢下线时同步关闭对应 WS */
 let disconnectDeviceWs: (deviceId: string) => void = () => {};
+let disconnectSessionWs: (sessionId: string) => void = () => {};
 const deviceTokenStore = createDeviceTokenStore({
 	file: join(config.dataDir, "device-tokens.json"),
 	onRevoke: (deviceId) => {
 		disconnectDeviceWs(deviceId);
 		mobilePushStore.removeByDeviceId(deviceId);
+	},
+});
+/** 远程浏览器独立可吊销会话（0600 落盘）：绑定登录 IP 与设备特征，踢下线时秒断对应 WS */
+const webSessionStore = createWebSessionStore({
+	file: join(config.dataDir, "web-sessions.json"),
+	onRevoke: (sessionId) => {
+		disconnectSessionWs(sessionId);
 	},
 });
 const defaultLanHost = localAddresses.find((addr) => !addr.includes(":"));
@@ -693,6 +777,7 @@ registerAuthRoutes(app, {
 	activity: loginActivity,
 	totp: totpStore,
 	deviceTokens: deviceTokenStore,
+	webSessions: webSessionStore,
 	defaultServerUrl: defaultPairServerUrl,
 	hostLabel: hostname(),
 	issuer: BRAND_NAME,
@@ -706,6 +791,7 @@ app.use(
 		brandName: BRAND_NAME,
 		totpEnabled: () => totpStore.status().enabled,
 		deviceTokens: deviceTokenStore,
+		webSessions: webSessionStore,
 		guard: loginGuard,
 		activity: loginActivity,
 		originPolicy: policy,
@@ -951,7 +1037,6 @@ const mcpStores: Record<string, McpStore> = {
 const mcpStoreFor = (engineName: string): McpStore =>
 	mcpStores[engineName] ?? createNoneMcpStore(engineName, `${engineName} 没有接入 MCP 面板`);
 
-const agyUsageFetcher = createAgyUsageFetcher({ bin: config.agyBin });
 const codexUsageFetcher = createCodexUsageFetcher({ client: engineWiring.codexClient });
 
 const auxRoutes = registerAuxRoutes(app, {
@@ -1084,15 +1169,28 @@ const wsRoutes = registerWebSocketRoutes(httpServer, {
 			cookie: request.headers.cookie,
 			totpEnabled: totpStore.status().enabled,
 			deviceTokens: deviceTokenStore,
+			webSessions: webSessionStore,
+			viaRelay: isViaRelayRequest(request),
+			traits: extractClientTraits(request.headers),
 			guard: loginGuard,
 			activity: loginActivity,
 		});
 		if (evaluated.outcome !== "allow") return false;
-		return evaluated.deviceId ? { ok: true, deviceId: evaluated.deviceId } : true;
+		if (evaluated.deviceId || evaluated.sessionId) {
+			return {
+				ok: true,
+				...(evaluated.deviceId ? { deviceId: evaluated.deviceId } : {}),
+				...(evaluated.sessionId ? { sessionId: evaluated.sessionId } : {}),
+			};
+		}
+		return true;
 	},
 });
 disconnectDeviceWs = (deviceId) => {
 	wsRoutes.disconnectDevice(deviceId);
+};
+disconnectSessionWs = (sessionId) => {
+	wsRoutes.disconnectSession(sessionId);
 };
 
 // 客户端请求分发在 ws/handle-message.ts（index 只负责装配）
@@ -1231,6 +1329,8 @@ async function main(): Promise<void> {
 	const conversations = defaultRuntime.state().conversations;
 	await cron.start();
 	void runProviderRequest({ type: "list_providers" }, () => {}); // 启动先填一次 provider 列表
+	// 启动时若已注册 agy 引擎，后台静默预热额度缓存（不阻塞启动，失败静默忽略）
+	if (engineWiring.catalog.get("agy")) agyUsageFetcher.warm({ minIntervalMs: 0 });
 	logger.info("会话索引已装载", { conversations: conversations.length });
 
 	/**
@@ -1325,7 +1425,7 @@ async function main(): Promise<void> {
 	}
 
 	logger.info("pop-agent 已启动", {
-		url: `http://${config.host}:${config.port}`,
+		url: `http://${shownHostOf(config.host)}:${config.port}`,
 		workspace: config.workspace,
 		dataDir: config.dataDir,
 		engine: config.engine,

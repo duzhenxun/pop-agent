@@ -7,27 +7,29 @@
 
 .md-pre pre {
 	margin: 0;
-	padding: 10px 12px;
+	padding: 11px 14px;
 	overflow-x: auto;
-	background: var(--bg);
+	background: color-mix(in srgb, var(--bg-elev) 82%, var(--bg));
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: 10px;
 	font-size: 1em; /* 跟正文一起缩放（--chat-font-size） */
-	line-height: 1.55;
+	line-height: 1.58;
 }
 
-/* 语言标签：贴在代码块右上角，不挡字（右侧留 8px，滚动手感不变） */
+/* 语言标签：贴在代码块右上角，精致小胶囊不挡字 */
 .md-lang {
 	position: absolute;
-	top: 6px;
-	right: 8px;
+	top: 7px;
+	right: 9px;
 	z-index: 1;
-	padding: 0 6px;
+	padding: 1px 7px;
 	border-radius: 999px;
-	background: var(--bg-elev-2);
+	background: color-mix(in srgb, var(--bg-elev-2) 85%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 	color: var(--text-faint);
-	font-size: 13px;
-	letter-spacing: 0.04em;
+	font-size: 11.5px;
+	font-family: var(--mono);
+	letter-spacing: 0.03em;
 	text-transform: lowercase;
 	pointer-events: none;
 }
@@ -184,30 +186,43 @@
 	font-size: 14px;
 }
 
-/* ---- 表格（GFM 表格）：之前完全没有样式，看起来像一堆竖线文字 ---- */
+/* ---- 表格（GFM 表格）：圆角卡片质感 + 清晰表头与轻悬停 ---- */
 .md table {
 	display: block;
 	width: max-content;
 	max-width: 100%;
 	overflow-x: auto; /* 宽表格自己横向滚动，不撑破消息气泡 */
-	/* 同 `.md pre`：横滑到自己为止（否则手机上滑到表尾会触发侧滑返回 / 回弹） */
 	overscroll-behavior-x: contain;
-	border-collapse: collapse;
-	margin: 10px 0;
-	font-size: 1em; /* 跟正文一起缩放 */
-	line-height: 1.5;
+	border-collapse: separate;
+	border-spacing: 0;
+	border: 1px solid var(--border);
+	border-radius: 9px;
+	margin: 12px 0;
+	font-size: 0.96em;
+	line-height: 1.52;
+	background: var(--bg);
 }
 
 .md thead {
-	background: var(--bg-elev-2);
+	background: color-mix(in srgb, var(--bg-elev-2) 72%, var(--bg-elev));
 }
 
 .md th,
 .md td {
-	border: 1px solid var(--border);
-	padding: 5px 10px;
+	border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+	padding: 6.5px 12px;
 	text-align: left;
 	vertical-align: top;
+}
+
+.md th:last-child,
+.md td:last-child {
+	border-right: none;
+}
+
+.md tbody tr:last-child td {
+	border-bottom: none;
 }
 
 .md th {
@@ -217,7 +232,11 @@
 }
 
 .md tbody tr:nth-child(even) td {
-	background: color-mix(in srgb, var(--bg-elev-2) 45%, transparent);
+	background: color-mix(in srgb, var(--bg-elev) 52%, transparent);
+}
+
+.md tbody tr:hover td {
+	background: color-mix(in srgb, var(--accent) 4.5%, var(--bg-elev));
 }
 
 /* 单元格里的行内代码不要换行成一坨 */
@@ -230,23 +249,28 @@
    报告类回复常贴一段产物清单；以前只能自己去文件树里翻，现在点一下就能看。 */
 .md-path {
 	display: inline;
-	padding: 0 2px;
+	padding: 0.06em 0.28em;
 	border: none;
-	border-radius: 4px;
+	border-radius: 5px;
 	background: none;
-	color: var(--accent);
+	color: var(--md-link-fg, var(--accent));
 	font: inherit;
 	font-family: var(--mono);
+	font-size: 0.92em;
+	font-weight: 500;
 	text-align: left;
 	cursor: pointer;
 	text-decoration: underline;
 	text-decoration-style: dotted;
-	text-underline-offset: 2px;
+	text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
+	text-underline-offset: 2.5px;
+	transition: background 0.12s ease, text-decoration-color 0.12s ease;
 }
 
 .md-path:hover {
-	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	background: color-mix(in srgb, var(--md-link-fg, var(--accent)) 9%, transparent);
 	text-decoration-style: solid;
+	text-decoration-color: currentColor;
 }
 
 /* 路径清单（目录树 / 产物列表）：逐行渲染，保留等宽与换行 */

@@ -51,7 +51,7 @@
 .preview-resizer:hover::after,
 .preview-resizer:active::after,
 .is-resizing .preview-resizer::after {
-	background: var(--accent);
+	background: var(--accent-dim);
 }
 
 /* 对调（面板在左）时手柄挂在面板右边缘：细线跟着换到那边 */
@@ -415,7 +415,7 @@
 		0 5px 12px -4px rgb(0 0 0 / 42%);
 }
 
-:root[data-shell="electron-mac"] .app-split .preview-tabs > * {
+:root[data-shell="desktop-mac"] .app-split .preview-tabs > * {
 	transform: translateY(2px);
 }
 

@@ -735,6 +735,20 @@ export function setEngine(engine: string): void {
 }
 
 /**
+ * 跨引擎并行交叉验证：在后台以子 Agent 卡片 + 无会话只读模式调起一个或多个引擎评审上一轮问答，
+ * 支持透传图片/文件附件，全部完成后聚合结果回流到当前会话。
+ */
+export function verifyWithEngines(payload: {
+	engines: string[];
+	instruction?: string;
+	rawText?: string;
+	conversationId?: string;
+	attachments?: AttachmentRef[];
+}): Promise<{ ok: boolean; message?: string }> {
+	return send({ id: `req-${++seq}`, type: "verify_with_engines", payload });
+}
+
+/**
  * 审批模式（P4）：本会话放行 / 照旧询问。
  * 必须带上**当前这条会话**：模式是按会话存的，靠服务端猜（全局 activeId）会把选择记到别人头上。
  */
@@ -1140,7 +1154,18 @@ export type EngineQuotaView = {
 	fetchedAt: number;
 	description?: string;
 	groups: EngineQuotaGroup[];
+	/** 本次为服务端 SWR 秒出的旧缓存 */
+	stale?: boolean;
+	/** 服务端后台正在拉取最新额度 */
+	refreshing?: boolean;
 };
+
+/** 前端进程内按引擎缓存最近一次额度：关掉模型弹窗再打开时首帧即可秒出，不闪白加载 */
+const engineQuotaMemoryCache = new Map<string, EngineQuotaView>();
+
+export function getCachedEngineQuota(engine: string): EngineQuotaView | null {
+	return engineQuotaMemoryCache.get(engine) ?? null;
+}
 
 /** 查询当前引擎的账户剩余额度（agy 走官方 `agy usage --json`） */
 export async function fetchEngineQuota(force = false): Promise<{
@@ -1160,7 +1185,11 @@ export async function fetchEngineQuota(force = false): Promise<{
 		if (!response.ok || !body.ok) {
 			return { ok: false, message: body.error?.message ?? `HTTP ${response.status}` };
 		}
-		return { ok: true, supported: body.supported === true, quota: body.quota ?? null };
+		const quota = body.quota ?? null;
+		if (body.supported === true && quota) {
+			engineQuotaMemoryCache.set(quota.engine, quota);
+		}
+		return { ok: true, supported: body.supported === true, quota };
 	} catch (cause) {
 		return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
 	}

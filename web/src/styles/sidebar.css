@@ -140,7 +140,8 @@
 	white-space: nowrap;
 	border: none;
 	background: none;
-	color: var(--text-dim);
+	/* 平时就足够清晰扎实，不再发浅发灰；置顶与当前选中仍逐级提亮保持层次 */
+	color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 	text-align: left;
 	padding: 0;
 	cursor: pointer;
@@ -224,6 +225,75 @@
 	margin-left: -4px;
 }
 
+.sidebar-icon-on {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+	color: var(--accent);
+}
+
+.sidebar-session-search {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin: 2px 2px 6px;
+	padding: 0 6px 0 8px;
+	height: 28px;
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	background: var(--bg);
+}
+
+.sidebar-session-search:focus-within {
+	border-color: var(--accent);
+}
+
+.sidebar-session-search-input {
+	flex: 1;
+	min-width: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: 12.5px;
+}
+
+.sidebar-session-search-input::placeholder {
+	color: var(--text-faint);
+}
+
+.sidebar-session-search-clear {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--text-faint);
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+	line-height: 1;
+	padding: 0;
+}
+
+.sidebar-session-search-clear:hover {
+	background: var(--bg-elev-2);
+	color: var(--text);
+}
+
+.sidebar-search-proj {
+	flex: none;
+	max-width: 78px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11px;
+	color: var(--text-faint);
+}
+
 /* ---- 多选时抬头里的「已选 N 条 · 归档 · 删除 · ✕」----
  * 出现的条件是「有选中」，位置紧跟在「项目管理」后面（用户 2026-10-29：「不用右键也能操作」）。
  * 宽度很紧，所以：条数用胶囊、两个动作只用两个字、✕ 借用 `.sidebar-icon` 的 22×20。 */
@@ -255,7 +325,8 @@
 	border: 1px solid transparent;
 	border-radius: 6px;
 	background: none;
-	color: var(--text-dim);
+	/* 平时就足够清晰扎实，不再发浅发灰；置顶与当前选中仍逐级提亮保持层次 */
+	color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 	font: inherit;
 	font-size: 12px;
 	line-height: 1;
@@ -409,6 +480,10 @@
 	min-width: 0;
 }
 
+.proj + .proj {
+	margin-top: 2px;
+}
+
 /* 拖到项目上（把会话搬进这个项目）：整块描个边框，一眼看出落在哪儿 */
 .proj.proj-drag-over {
 	outline: 2px dashed var(--accent, #4f8cff);
@@ -445,16 +520,21 @@
 	align-items: center;
 	gap: 6px;
 	cursor: pointer;
-	padding: 2px 6px;
-	border-radius: 6px;
-	color: var(--text-dim);
+	padding: 3.5px 6px;
+	border-radius: 7px;
+	color: color-mix(in srgb, var(--text) 86%, var(--text-dim));
+	font-weight: 600;
 	/* 项目名字号来自「设置 → 外观」（--side-project-font-size，默认 14px = 「标准」那一档） */
 	font-size: var(--side-project-font-size, 14px);
 	min-width: 0;
+	transition:
+		background 0.12s ease,
+		color 0.12s ease;
 }
 
 .proj-head:hover {
-	background: var(--bg-elev-2);
+	background: color-mix(in srgb, var(--bg-elev-2) 72%, var(--bg));
+	color: var(--text);
 }
 
 /* 项目名**不用省略号**（用户：「项目名不要用省略号了，大不了被压住就行了」）：
@@ -498,7 +578,9 @@
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
-	padding: 2px 0 4px 10px;
+	margin-left: 9px;
+	padding: 2px 0 5px 7px;
+	border-left: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
 	min-width: 0;
 }
 
@@ -506,9 +588,14 @@
 	display: flex;
 	align-items: baseline;
 	gap: 6px;
-	padding: 3px 6px;
-	border-radius: 6px;
+	padding: 4px 7px;
+	border-radius: 7px;
+	line-height: 1.42;
 	min-width: 0;
+	transition:
+		background 0.12s ease,
+		border-color 0.12s ease,
+		color 0.12s ease;
 }
 
 .pi-row-title {
@@ -527,7 +614,8 @@
 	white-space: nowrap;
 	mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 22px)), transparent 100%);
 	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 22px)), transparent 100%);
-	color: var(--text-dim);
+	/* 平时就足够清晰扎实，不再发浅发灰；置顶与当前选中仍逐级提亮保持层次 */
+	color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 	/* 字号继承 .pi-row 的 --side-session-font-size，不在这里再写一份 */
 }
 
@@ -544,7 +632,7 @@
 
 /* 置顶的会话：标题比普通行亮一档（置顶已经单独成组，不再加图钉图标） */
 .pi-row-pinned .pi-row-title {
-	color: color-mix(in srgb, var(--text-dim) 35%, var(--text));
+	color: color-mix(in srgb, var(--text) 90%, var(--text-dim));
 }
 
 /* 置顶 + 当前选中：仍是当前会话最亮 */
@@ -571,17 +659,14 @@
 	width: 100%;
 }
 
-/* 悬停：底色走 `--pi-row-fill`（普通行 = `--bg-elev-2`，选中行 = 那层淡蓝，
- * 变量定义在 session-row.css 的 `.pi-row-wrap` / `.pi-row-wrap-active`）。
- * 写死灰底的话，点中的那一行只要鼠标还停在上边就会退回「没选中」的观感。
- * 打开这条只把三条边写开（形状跟以前一样，左也是灰的）：选中行那条会由
- * session-row.css 里更高优先级的 `border-color` 整圈换成淡蓝。 */
+/* 悬停：用轻柔无框色垫替代灰方框闪烁，选中行由 session-row.css 接管主色描边 */
 .pi-row:hover {
-	background: var(--pi-row-fill, var(--bg-elev-2));
-	border-top-color: var(--border);
-	border-right-color: var(--border);
-	border-bottom-color: var(--border);
-	border-left-color: var(--border);
+	background: var(--pi-row-fill, color-mix(in srgb, var(--bg-elev-2) 72%, var(--bg)));
+	border-color: transparent;
+}
+
+.pi-row:hover .pi-row-title {
+	color: var(--text);
 }
 
 /* 选中态（`.pi-row-active`）的底色 / 描边 / 左侧竖条统一在 `session-row.css` ——
@@ -601,7 +686,8 @@
 	 * 注意留 `border: 0` 而不是直接删掉这行：下面的宽高是内容盒尺寸，
 	 * 保底写成 0 免得哪天 box-sizing 变了尺寸跟着跳。 */
 	border: 0;
-	color: var(--text-dim);
+	/* 平时就足够清晰扎实，不再发浅发灰；置顶与当前选中仍逐级提亮保持层次 */
+	color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 	border-radius: 6px;
 	cursor: pointer;
 	font: inherit;
@@ -748,17 +834,17 @@
 /* 品牌那一行也当拖动区（用户 2026-11-23：「光标放这里要变成可拖动的光标」）——
  * 它就在红绿灯下面，是最顺手的抓手；里面只有那颗「新会话」胶囊要能点，
  * 所以只把它的**字形与文字**挖出来（跟顶栏那套一样），胶囊的内边距照样可拖。 */
-:root[data-shell="electron-mac"] .sidebar-brand {
+:root[data-shell="desktop-mac"] .sidebar-brand {
 	-webkit-app-region: drag;
 	cursor: grab;
 }
 
-:root[data-shell="electron-mac"] .sidebar-brand .newchat-pill-icon,
-:root[data-shell="electron-mac"] .sidebar-brand .newchat-pill-label {
+:root[data-shell="desktop-mac"] .sidebar-brand .newchat-pill-icon,
+:root[data-shell="desktop-mac"] .sidebar-brand .newchat-pill-label {
 	-webkit-app-region: no-drag;
 }
 
-:root[data-shell="electron-mac"] .sidebar-brand:active {
+:root[data-shell="desktop-mac"] .sidebar-brand:active {
 	cursor: grabbing;
 }
 

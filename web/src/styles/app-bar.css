@@ -40,17 +40,13 @@
 	/* 左右内边距下放到两段自己身上：左边那段要占满「侧栏宽度」，
 	   而分段线必须正好落在 x = 侧栏宽度 上（顶栏自己有 padding 就会错位） */
 	padding: var(--appbar-pad-y) 0;
-	/* 顶栏与正文之间用清晰的 1px 描边 + 轻微表面层次与贴边柔影区分，带一点干净的立体感 */
-	--appbar-surface: linear-gradient(
-		to bottom,
-		var(--bg) 0%,
-		color-mix(in srgb, var(--bg-elev) 48%, var(--bg)) 100%
-	);
-	--appbar-border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 78%, var(--border));
+	/* 顶栏与正文之间用柔和的 1px 细线 + 极轻柔影区分，不显得生硬 */
+	--appbar-surface: linear-gradient(to bottom, var(--bg) 0%, color-mix(in srgb, var(--bg-elev) 48%, var(--bg)) 100%);
+	--appbar-border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 	--appbar-elevation:
-		inset 0 1px 0 color-mix(in srgb, #ffffff 65%, transparent),
-		0 1px 2px var(--appbar-shadow-line),
-		0 4px 10px -4px var(--appbar-shadow-line);
+		inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
+		0 1px 2px color-mix(in srgb, var(--appbar-shadow-line) 40%, transparent),
+		0 4px 10px -6px color-mix(in srgb, var(--appbar-shadow-line) 45%, transparent);
 	border-bottom: var(--appbar-border-bottom);
 	background: var(--appbar-surface);
 	box-shadow: var(--appbar-elevation);
@@ -61,15 +57,12 @@
 }
 
 :root[data-theme-mode="dark"] .appbar {
-	--appbar-surface: linear-gradient(
-		to bottom,
-		color-mix(in srgb, var(--bg-elev) 42%, var(--bg)) 0%,
-		var(--bg) 100%
-	);
+	--appbar-surface: linear-gradient(to bottom, color-mix(in srgb, var(--bg-elev) 42%, var(--bg)) 0%, var(--bg) 100%);
+	--appbar-border-bottom: 1px solid color-mix(in srgb, var(--border) 48%, transparent);
 	--appbar-elevation:
-		inset 0 1px 0 rgb(255 255 255 / 5%),
-		0 1px 2px var(--appbar-shadow-line),
-		0 5px 12px -4px rgb(0 0 0 / 42%);
+		inset 0 1px 0 rgb(255 255 255 / 4%),
+		0 1px 2px color-mix(in srgb, var(--appbar-shadow-line) 45%, transparent),
+		0 5px 12px -6px rgb(0 0 0 / 28%);
 }
 
 .app-main {
@@ -125,7 +118,7 @@
 html.is-resizing .appbar::after {
 	left: calc(var(--side-w, 0px) - 1px);
 	width: 1px;
-	background: var(--accent);
+	background: var(--accent-dim);
 }
 
 /* ---- 侧栏展开时：顶栏左段不画（**只在桌面壳里**）----
@@ -158,6 +151,67 @@ html.is-resizing .appbar::after {
 	/* 供下面那道分段线定位；`stretch` 让它能拉满顶栏高度（两种状态都画得一样长） */
 	position: relative;
 	align-self: stretch;
+}
+
+/* ---- 「收起 / 展开项目列表」方图标（`.side-toggle`，组件见 components/SideToggle.tsx）----
+ *
+ * 用户 2026-12-05：原来那颗舌形箭头骑在侧栏右边缘的**正中间高度**（`.side-collapse`），
+ * 「这个收起与展开放这个位置不太方便」—— 手画了一枚「圆角方框 + 一道竖线」，要求「还是放顶部吧」。
+ *
+ * 现在它常驻**顶栏左段的最右端**：浏览器的左段本来只按内容撑开（品牌 + 新会话），
+ * 下面那条规则让展开态的它吃满 `--side-w`，于是这颗正好落在侧栏那条分割线的顶端
+ * （就是用户截图里圈出来的那块空白）。合上之后左段回到内容宽度，它仍旧在最右端 —— 位置不跳。
+ * 桌面壳里展开态这一段整段不画（品牌在侧栏顶部），那颗改由 `.sidebar-brand-toggle` 承担。 */
+.side-toggle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: calc(26px * var(--ab));
+	height: calc(26px * var(--ab));
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: calc(7px * var(--ab));
+	background: none;
+	color: var(--text-dim);
+	line-height: 1;
+	cursor: pointer;
+}
+
+.side-toggle svg {
+	display: block;
+	width: calc(16px * var(--ab));
+	height: calc(16px * var(--ab));
+}
+
+.side-toggle:hover {
+	background: var(--bg-elev-2);
+	color: var(--text);
+}
+
+.side-toggle:active {
+	color: var(--accent);
+}
+
+/* 展开态：左段吃满侧栏宽度，把这颗推到分割线顶端（手机不参与：那边左段按内容排、耳朵在抽屉边上） */
+:root:not(.is-mobile-shell) .app:not(.app-collapsed) .appbar-side {
+	width: var(--side-w, auto);
+	justify-content: flex-start;
+	/* 侧栏拖得很窄时（默认 260 就够紧），这一段宁可**比侧栏宽一点**也别把品牌名截成「PopA…」：
+	 * 内容撑不下就按内容走，那颗方图标跟着往右挪几像素 —— 比名字被吃掉好。 */
+	min-width: max-content;
+}
+
+/* 两处都靠 `margin-left: auto` 把自己顶到所在那一行的最右端：
+ * 顶栏左段（浏览器）→ 分割线顶端；侧栏品牌行（壳）→ 侧栏右上角。 */
+.appbar-side .side-toggle,
+.sidebar-brand-toggle {
+	margin-left: auto;
+}
+
+/* 手机：顶栏不放侧栏开关，展开 / 收起统一走屏幕侧边贴边耳柄（.side-expand / .side-collapse） */
+.is-mobile-shell .side-toggle {
+	display: none;
 }
 
 /* ---- 侧栏收起时顶栏那颗「新会话」小图标（`NewChatButton variant="icon"`）----
@@ -1018,19 +1072,19 @@ html.is-resizing .appbar::after {
  * 用户 2026-11-23：「鼠标放顶部，可以移动时，鼠标换成一个小手的样子」。
  * 只加在**壳里**（浏览器里这些区域不是拖动区，不该显示小手）。
  * 按钮 / 输入框自己写着 `cursor: pointer`，会盖掉这条，所以点得到的地方手感不变。 */
-:root[data-shell="electron-mac"] .appbar,
-:root[data-shell="electron-mac"] .appbar-main,
-:root[data-shell="electron-mac"] .appbar-side,
-:root[data-shell="electron-mac"] .appbar-drag,
-:root[data-shell="electron-mac"] .sidebar-drag {
+:root[data-shell="desktop-mac"] .appbar,
+:root[data-shell="desktop-mac"] .appbar-main,
+:root[data-shell="desktop-mac"] .appbar-side,
+:root[data-shell="desktop-mac"] .appbar-drag,
+:root[data-shell="desktop-mac"] .sidebar-drag {
 	cursor: grab;
 }
 
 /* 按下时（真的开始拖）换成抓紧的手 */
-:root[data-shell="electron-mac"] .appbar:active,
-:root[data-shell="electron-mac"] .appbar-main:active,
-:root[data-shell="electron-mac"] .appbar-drag:active,
-:root[data-shell="electron-mac"] .sidebar-drag:active {
+:root[data-shell="desktop-mac"] .appbar:active,
+:root[data-shell="desktop-mac"] .appbar-main:active,
+:root[data-shell="desktop-mac"] .appbar-drag:active,
+:root[data-shell="desktop-mac"] .sidebar-drag:active {
 	cursor: grabbing;
 }
 
@@ -1041,8 +1095,8 @@ html.is-resizing .appbar::after {
  * 照样被算成拖动区。Chromium 这边「矩形相减」并不像我以为的那样能把跨子树的 `no-drag` 减掉，
  * 所以上一版给 `.preview-panel` 加 `no-drag` 并没解决问题。
  * 现在改成挂在两段子元素上：让位出去的那一段根本不在拖动区里，面板里的按钮自然能点。 */
-:root[data-shell="electron-mac"] .appbar-side,
-:root[data-shell="electron-mac"] .appbar-main {
+:root[data-shell="desktop-mac"] .appbar-side,
+:root[data-shell="desktop-mac"] .appbar-main {
 	-webkit-app-region: drag;
 }
 
@@ -1050,7 +1104,7 @@ html.is-resizing .appbar::after {
  * 面板的标签条正压在这块透明区下面（见下面 `.app-split.app-flip.app-collapsed .appbar` 那段）。
  * 这一刻 `.appbar-main` 的矩形正好盖住标签条，设成 drag 就又回到「按钮全点不动」，
  * 所以这一刻让它让开（拖动由 `.appbar-side` 和顶部那条 5px 拖动带承担）。 */
-:root[data-shell="electron-mac"] .app-split.app-flip .appbar-main {
+:root[data-shell="desktop-mac"] .app-split.app-flip .appbar-main {
 	-webkit-app-region: no-drag;
 }
 
@@ -1068,7 +1122,7 @@ html.is-resizing .appbar::after {
  * 代价（只影响桌面壳，浏览器里没有这条规则）：
  *   - 标题上的「双击改名」「右键会话菜单」收不到事件了（改名走侧栏会话行右键，或标题那颗 ✎）；
  *   - 按钮只有图标 / 文字那几像素响应，悬停高亮也只在那几像素出现。 */
-:root[data-shell="electron-mac"]
+:root[data-shell="desktop-mac"]
 	.appbar
 	:is(svg, .side-foot-icon, .side-foot-label, .newchat-pill-icon, .newchat-pill-label) {
 	-webkit-app-region: no-drag;
@@ -1076,7 +1130,7 @@ html.is-resizing .appbar::after {
 
 /* 输入框 / 链接：整个盒子都得能点（改会话名要点进文字里选，外链一按就走），
  * 不跟着上面那条「只留字形」。 */
-:root[data-shell="electron-mac"] .appbar :is(input, textarea, select, a) {
+:root[data-shell="desktop-mac"] .appbar :is(input, textarea, select, a) {
 	-webkit-app-region: no-drag;
 }
 
@@ -1090,8 +1144,8 @@ html.is-resizing .appbar::after {
  *
  * 给面板（和它的文件侧栏）一个 `no-drag`，它的矩形就从拖动区里被减掉，里面的按钮照常能点。
  * 面板本来也不该拖窗（它不是标题栏），所以这条不影响任何已有的手感。 */
-:root[data-shell="electron-mac"] .preview-panel,
-:root[data-shell="electron-mac"] .preview-rail {
+:root[data-shell="desktop-mac"] .preview-panel,
+:root[data-shell="desktop-mac"] .preview-rail {
 	-webkit-app-region: no-drag;
 }
 
@@ -1103,16 +1157,16 @@ html.is-resizing .appbar::after {
  * `.modal-backdrop` 也列上：它是全屏矩形，不列的话顶栏那一条仍是拖窗区，
  * 点它关不掉弹窗（跟改造前的行为不一致）。代价是「弹窗开着时窗口不能拖」——
  * 要移窗口就拖弹窗自己那条标题栏，或者先把它关掉。 */
-:root[data-shell="electron-mac"] .modal-backdrop,
-:root[data-shell="electron-mac"] .modal,
-:root[data-shell="electron-mac"] .proj-menu,
-:root[data-shell="electron-mac"] .pi-menu,
-:root[data-shell="electron-mac"] .toast,
-:root[data-shell="electron-mac"] .image-viewer-backdrop {
+:root[data-shell="desktop-mac"] .modal-backdrop,
+:root[data-shell="desktop-mac"] .modal,
+:root[data-shell="desktop-mac"] .proj-menu,
+:root[data-shell="desktop-mac"] .pi-menu,
+:root[data-shell="desktop-mac"] .toast,
+:root[data-shell="desktop-mac"] .image-viewer-backdrop {
 	-webkit-app-region: no-drag;
 }
 
-:root[data-shell="electron-mac"] .appbar-side {
+:root[data-shell="desktop-mac"] .appbar-side {
 	padding-left: 76px;
 }
 
@@ -1140,7 +1194,7 @@ html.is-resizing .appbar::after {
 	display: none;
 }
 
-:root[data-shell="electron-mac"] .appbar-drag {
+:root[data-shell="desktop-mac"] .appbar-drag {
 	display: block;
 	position: absolute;
 	/* 5px 起：上面的 0~4px 是 macOS 自己的上边缘缩放热区，压在那里的拖动根本不生效 */
@@ -1156,11 +1210,11 @@ html.is-resizing .appbar::after {
  * 否则面板标签条最上面那 5px 又变成拖动区。
  * 选择器必须带上 `:root[data-shell=…]`（否则被上面那条同属性、更高权重的基线规则盖掉，
  * 实测就是「写了等于没写」——拖动带还是横跨整宽）。 */
-:root[data-shell="electron-mac"] .app-split .appbar-drag {
+:root[data-shell="desktop-mac"] .app-split .appbar-drag {
 	right: var(--split-w, 0px);
 }
 
-:root[data-shell="electron-mac"] .app-split.app-flip .appbar-drag {
+:root[data-shell="desktop-mac"] .app-split.app-flip .appbar-drag {
 	right: 0;
 	left: var(--split-w, 0px);
 }
@@ -1243,8 +1297,8 @@ html.is-resizing .appbar::after {
  *
  * 只对桌面壳生效：浏览器里没有原生按钮，下移反而会让顶栏看着偏。
  * 顶部那条 5px 拖动带（`.appbar-drag`）不跟着动 —— 它贴的是窗口上沿。 */
-:root[data-shell="electron-mac"] .appbar > .appbar-main,
-:root[data-shell="electron-mac"] .appbar > .appbar-side {
+:root[data-shell="desktop-mac"] .appbar > .appbar-main,
+:root[data-shell="desktop-mac"] .appbar > .appbar-side {
 	transform: translateY(2px);
 }
 
@@ -1268,10 +1322,29 @@ html.is-resizing .appbar::after {
  */
 :root:not([data-shell]) .appbar {
 	background:
-		linear-gradient(
-			to bottom,
-			var(--bg-elev) 0%,
-			color-mix(in srgb, var(--bg-elev-2) 45%, var(--bg-elev)) 100%
-		) 0 0 / var(--side-w, 0px) 100% no-repeat,
+		linear-gradient(var(--bg-elev), var(--bg-elev)) 0 0 / var(--side-w, 0px) 100% no-repeat,
 		var(--appbar-surface) var(--side-w, 0px) 0 / calc(100% - var(--side-w, 0px)) 100% no-repeat;
+	/* 2026-12-05 用户（圈着侧栏上方那一条）：「这个上面与下面的隐隐与边框线去掉」——
+	 * 顶栏压在侧栏正上方时，它那条 `border-bottom` 加一层 elevation 阴影横着切过去，
+	 * 看起来像把侧栏砍成两段（上面一截是顶栏、下面才是「置顶会话」）。
+	 * 那一段本来就该连成一片：**底边描线与阴影只在对话列那一侧画**（交给 `::before`，见下），
+	 * 侧栏那一侧什么也不画，顶栏的淡灰底直接过渡到侧栏的淡灰底。 */
+	border-bottom: none;
+	box-shadow: none;
+}
+
+/* 对话列（`[--side-w, 100%]`）仍保留原来那条描线 + 轻阴影：正文要跟顶栏有个界限。
+ * 高度只有 1px，但 `box-shadow` 是往下投的，柔散那一层照样看得见。 */
+:root:not([data-shell]) .appbar::before {
+	content: "";
+	position: absolute;
+	left: var(--side-w, 0px);
+	right: 0;
+	bottom: 0;
+	height: 1px;
+	background: color-mix(in srgb, var(--border-strong) 78%, var(--border));
+	box-shadow:
+		0 1px 2px var(--appbar-shadow-line),
+		0 4px 10px -4px var(--appbar-shadow-line);
+	pointer-events: none;
 }

@@ -1,4 +1,4 @@
-import { REPO_URL, UPGRADE_COMMAND } from "../brand.ts";
+import { BRAND_NAME, DEFAULT_BRAND_LOGO, REPO_URL, UPGRADE_COMMAND } from "../brand.ts";
 import { useT } from "../use-language.ts";
 import { useBrandName } from "../use-brand-name.ts";
 /**
@@ -8,8 +8,8 @@ import { useBrandName } from "../use-brand-name.ts";
  * 「这是哪个工具」「什么版本」「现在能干什么」。放在输入框上方，视线不用来回跑；
  * 消息一多这行就自动消失（不长期占地方）。
  *
- * 排版：左图右文（名字大字、版本号小字）；招呼语不在这里 —— 它居中放在对话区
- * （见 App.tsx 的 `.chat-greeting`）。
+ * 排版：左图右文（名字大字、版本号小字）；招呼语不在这里 —— 它由 `NewChatTemplates` 画
+ * （没有模板时是唯一的“大字”，有模板时接在卡片墙下面）。
  *
  * 「开源项目」是链接（新标签打开仓库）、后面跟产品版本号；引擎自身的版本这里不显示
  * （引擎名/版本在顶栏的引擎选择器里看，见 EnginePicker）。
@@ -33,15 +33,17 @@ export function NewChatMeta({
 }) {
 	// 文案全部走 `t()`：这一块是「还没开聊时的门面」，英文界面下不能只剩中文
 	const t = useT();
-	// 抬头用同一个自称：设置 → 外观 里改过名，这里跟着改（隐藏只管顶栏，这里照旧显示）
-	// logo 同理：换过就跟着换；「是否显示」只管顶栏那一处，抬头这里照旧显示（跟名字同一个口径）
-	const { name: brandName, logo: brandLogo } = useBrandName();
+	// 新会话抬头挂着产品版本号与开源仓库链接，始终保留项目自身（或用户自定义）的品牌 Logo 与名称，
+	// 不随顶栏的「引擎名」模式切换（顶栏和标签页仍按当前引擎变）
+	const { custom, customLogo } = useBrandName();
+	const productName = custom || BRAND_NAME;
+	const productLogo = customLogo || DEFAULT_BRAND_LOGO;
 	return (
 		<div className="newchat-meta">
 			<div className="newchat-brand">
-				<img className="newchat-icon" src={brandLogo || "/favicon.svg?v=9"} alt="" aria-hidden="true" />
+				<img className="newchat-icon" src={productLogo} alt="" aria-hidden="true" />
 				<div className="newchat-brand-text">
-					<span className="newchat-name">{brandName}</span>
+					<span className="newchat-name">{productName}</span>
 					<span className="newchat-versions mono">
 						{/* 「开源项目」本身是「去仓库看更新」的入口（新标签打开）：点它才好看 changelog / 提 issue
 						    英文里这条链接就叫 GitHub（见 i18n-en.ts），不直译「开源项目」 */}

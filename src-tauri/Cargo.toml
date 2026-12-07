@@ -1,0 +1,30 @@
+[package]
+name = "pop-agent-desktop"
+version = "0.3.1"
+description = "PopAgent Desktop (Tauri v2)"
+authors = ["duzhenxun"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.94"
+
+[lib]
+name = "pop_agent_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

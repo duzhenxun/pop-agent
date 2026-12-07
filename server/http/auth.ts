@@ -16,11 +16,19 @@
  * 密码是**运行时可改的**（`PasswordStore`）：第一次通过页面设完就落盘并立即生效，不用重启。
  */
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isViaRelayRequest } from "../relay/tunnel-client.js";
 import { isAllowedOrigin, isLoopbackHostHeader, isSameOrigin, type OriginPolicy } from "../util/origin.js";
 import type { DeviceTokenStore } from "./device-tokens.js";
 import type { LoginActivity } from "./login-activity.js";
 import { DEFAULT_LOGIN_GUARD, describeLockout, type LoginGuard } from "./login-guard.js";
 import { renderLoginPage, renderSetupPage } from "./login-page.js";
+import {
+	extractClientTraits,
+	normalizeClientIp,
+	parseUserAgentSummary,
+	type ClientTraits,
+	type WebSessionStore,
+} from "./web-sessions.js";
 
 /** 登录状态的保存时长：**7 天**（每次访问顺延） */
 export const AUTH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
@@ -32,22 +40,71 @@ export const AUTH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
  * 但 cookie 一定会带 —— 有了它，WS 才能稳定通过鉴权。
  */
 const AUTH_COOKIE = "pop-agent-auth";
+const WEB_SESSION_COOKIE_PREFIX = "s.";
 const DEVICE_COOKIE = "pop-agent-dev";
 export const DEVICE_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 function cookieToken(password: string): string {
 	return createHash("sha256").update(`pop-agent:${password}`).digest("hex");
 }
 
+/** 从 Cookie 头里提取独立可吊销浏览器会话令牌（`pop-agent-auth=s.<token>`） */
+export function webSessionTokenFromCookie(cookieHeader: string | undefined): string | null {
+	const raw = tokenFromCookie(cookieHeader);
+	if (!raw || !raw.startsWith(WEB_SESSION_COOKIE_PREFIX)) return null;
+	const token = raw.slice(WEB_SESSION_COOKIE_PREFIX.length).trim();
+	return token === "" ? null : token;
+}
+
 /**
- * 这次请求带的 cookie 是不是「用当前密码登录过」。
- *
- * 给 `/login` 用：已经登录的人再打开登录页，应该直接放回应用 —— 否则会出现
- * 「输了密码、服务器 204 了、页面却又回到登录框」这种看起来没反应的死循环。
+ * 这次请求带的 cookie 是不是「有效已登录态」：
+ *   - 传了 `webSessions` 时只认未吊销的独立会话 `s.<token>`（踢下线后立即失效，绝不接受旧静态哈希重放）；
+ *   - 未传 `webSessions` 时保留兼容旧版静态 `sha256(password)` 校验（供旧单测使用）。
  */
-export function isAuthenticatedCookie(cookieHeader: string | undefined, password: string | null): boolean {
+export function isAuthenticatedCookie(
+	cookieHeader: string | undefined,
+	password: string | null,
+	options?: {
+		webSessions?: WebSessionStore;
+		address?: string;
+		viaRelay?: boolean;
+		traits?: ClientTraits;
+		host?: string;
+	},
+): boolean {
 	if (!password) return false;
+	if (options?.webSessions) {
+		const sessionToken = webSessionTokenFromCookie(cookieHeader);
+		if (sessionToken === null) return false;
+		const verified = options.webSessions.verifyToken(sessionToken, {
+			password,
+			...(options.address ? { address: options.address } : {}),
+			...(typeof options.viaRelay === "boolean" ? { viaRelay: options.viaRelay } : {}),
+			...(options.traits ? { traits: options.traits } : {}),
+			...(options.host ? { host: options.host } : {}),
+		});
+		return verified.ok;
+	}
 	const token = tokenFromCookie(cookieHeader);
 	return token !== null && samePassword(token, cookieToken(password));
+}
+
+/** 写操作是否疑似被跨站伪造（针对凭浏览器 Cookie 鉴权的远程 POST/PUT/PATCH/DELETE 请求） */
+function isCrossSiteCookieMutation(input: {
+	method: string | undefined;
+	origin: string | undefined;
+	host: string | undefined;
+	secFetchSite: string | undefined;
+	policy: OriginPolicy | undefined;
+}): boolean {
+	const method = (input.method ?? "GET").toUpperCase();
+	if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+	if (input.secFetchSite?.trim().toLowerCase() === "cross-site") return true;
+	if (input.origin !== undefined && input.origin !== "") {
+		if (!isSameOrigin(input.origin, input.host) && !(input.policy && isAllowedOrigin(input.origin, input.policy))) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -77,6 +134,18 @@ export function isSecureRequest(request: {
 export function authCookieHeader(password: string, options?: { secure?: boolean }): string {
 	return [
 		`${AUTH_COOKIE}=${cookieToken(password)}`,
+		"Path=/",
+		"HttpOnly",
+		"SameSite=Lax",
+		...(options?.secure === true ? ["Secure"] : []),
+		`Max-Age=${AUTH_COOKIE_MAX_AGE}`,
+	].join("; ");
+}
+
+/** 独立可吊销浏览器会话 Cookie（`pop-agent-auth=s.<token>`，支持单端踢下线） */
+export function webSessionCookieHeader(sessionToken: string, options?: { secure?: boolean }): string {
+	return [
+		`${AUTH_COOKIE}=${WEB_SESSION_COOKIE_PREFIX}${sessionToken}`,
 		"Path=/",
 		"HttpOnly",
 		"SameSite=Lax",
@@ -225,13 +294,13 @@ function wantsLoginPage(method: string | undefined, accept: string | undefined):
  * 最右边是**我们的代理附加的**，才是可信值。同时只在对端本身是回环时才看这个头。
  */
 export function effectiveAddress(peer: string | undefined, forwardedFor: string | undefined): string | undefined {
-	if (!isLoopback(peer) || !forwardedFor) return peer;
+	if (!isLoopback(peer) || !forwardedFor) return peer ? normalizeClientIp(peer) : peer;
 	const parts = forwardedFor
 		.split(",")
 		.map((part) => part.trim())
 		.filter((part) => part !== "");
 	const last = parts[parts.length - 1];
-	return last ?? peer;
+	return last ? normalizeClientIp(last) : peer ? normalizeClientIp(peer) : peer;
 }
 
 /** 从 `Authorization: Basic base64(user:pass)` 里取密码（用户名忽略） */
@@ -289,7 +358,13 @@ export function decide(input: {
 }
 
 export type AuthEvaluation =
-	| { outcome: "allow"; method: "local" | "cookie" | "basic" | "bearer"; deviceId?: string }
+	| {
+			outcome: "allow";
+			method: "local" | "cookie" | "basic" | "bearer";
+			deviceId?: string;
+			sessionId?: string;
+			sessionToken?: string;
+	  }
 	| { outcome: "forbid" }
 	| { outcome: "locked"; retryAfterSeconds: number; message: string }
 	| {
@@ -317,6 +392,9 @@ export function evaluateAuth(input: {
 	cookie?: string | undefined;
 	totpEnabled?: boolean;
 	deviceTokens?: DeviceTokenStore;
+	webSessions?: WebSessionStore;
+	viaRelay?: boolean;
+	traits?: ClientTraits;
 	guard?: LoginGuard;
 	activity?: LoginActivity;
 }): AuthEvaluation {
@@ -344,9 +422,15 @@ export function evaluateAuth(input: {
 		if (matched !== null) {
 			return { outcome: "allow", method: "bearer", deviceId: matched.id };
 		}
-		// 失效的设备 Cookie 不能直接把已用密码登录的浏览器拦死：先看有没有有效密码 Cookie，否则按 invalid_bearer 清理
-		const passCookie = tokenFromCookie(input.cookie);
-		if (!(input.password && passCookie !== null && samePassword(passCookie, cookieToken(input.password)))) {
+		// 失效的设备 Cookie 不能直接把已用密码登录的浏览器拦死：先看有没有有效密码/会话 Cookie，否则按 invalid_bearer 清理
+		const hasValidPassCookie = isAuthenticatedCookie(input.cookie, input.password, {
+			...(input.webSessions ? { webSessions: input.webSessions } : {}),
+			...(input.remoteAddress ? { address: input.remoteAddress } : {}),
+			...(typeof input.viaRelay === "boolean" ? { viaRelay: input.viaRelay } : {}),
+			...(input.traits ? { traits: input.traits } : {}),
+			...(input.host ? { host: input.host } : {}),
+		});
+		if (!hasValidPassCookie) {
 			if (!input.password) return { outcome: "forbid" };
 			return {
 				outcome: "challenge",
@@ -358,9 +442,32 @@ export function evaluateAuth(input: {
 
 	if (!input.password) return { outcome: "forbid" };
 
-	const token = tokenFromCookie(input.cookie);
-	if (token !== null && samePassword(token, cookieToken(input.password))) {
-		return { outcome: "allow", method: "cookie" };
+	if (input.webSessions) {
+		const sessionToken = webSessionTokenFromCookie(input.cookie);
+		if (sessionToken !== null) {
+			const verified = input.webSessions.verifyToken(sessionToken, {
+				password: input.password,
+				...(input.remoteAddress ? { address: input.remoteAddress } : {}),
+				...(typeof input.viaRelay === "boolean" ? { viaRelay: input.viaRelay } : {}),
+				...(input.traits ? { traits: input.traits } : {}),
+				...(input.host ? { host: input.host } : {}),
+			});
+			if (verified.ok) {
+				return { outcome: "allow", method: "cookie", sessionId: verified.session.id, sessionToken };
+			}
+			if (verified.reason === "fingerprint_mismatch" || verified.reason === "channel_mismatch") {
+				return {
+					outcome: "challenge",
+					reason: "invalid_cookie",
+					message: "检测到登录环境变化，为防止 Cookie 被盗用请重新登录",
+				};
+			}
+		}
+	} else {
+		const token = tokenFromCookie(input.cookie);
+		if (token !== null && samePassword(token, cookieToken(input.password))) {
+			return { outcome: "allow", method: "cookie" };
+		}
 	}
 
 	if (hasBasicAuthHeader(input.authorization)) {
@@ -382,6 +489,8 @@ export function evaluateAuth(input: {
 			};
 		}
 		const provided = passwordFromHeader(input.authorization);
+		const viaRelay = input.viaRelay === true;
+		const device = parseUserAgentSummary(input.traits?.userAgent);
 		if (provided !== null && samePassword(provided, input.password)) {
 			input.guard?.clear(address);
 			return { outcome: "allow", method: "basic" };
@@ -394,6 +503,9 @@ export function evaluateAuth(input: {
 				kind: "locked",
 				attempts: after.failures,
 				lockMinutes: input.guard?.policy().lockMinutes ?? DEFAULT_LOGIN_GUARD.lockMinutes,
+				...(viaRelay ? { viaRelay: true } : {}),
+				channel: "basic",
+				device,
 			});
 			return {
 				outcome: "locked",
@@ -401,7 +513,14 @@ export function evaluateAuth(input: {
 				message: describeLockout(after),
 			};
 		}
-		input.activity?.record({ address, kind: "failure", attempts: after?.failures ?? 1 });
+		input.activity?.record({
+			address,
+			kind: "failure",
+			attempts: after?.failures ?? 1,
+			...(viaRelay ? { viaRelay: true } : {}),
+			channel: "basic",
+			device,
+		});
 		const message =
 			after && after.remainingAttempts > 0
 				? `密码不正确（还可以试 ${after.remainingAttempts} 次）`
@@ -409,7 +528,8 @@ export function evaluateAuth(input: {
 		return { outcome: "challenge", reason: "invalid_basic", message };
 	}
 
-	return { outcome: "challenge", reason: token !== null ? "invalid_cookie" : "missing" };
+	const rawToken = tokenFromCookie(input.cookie);
+	return { outcome: "challenge", reason: rawToken !== null ? "invalid_cookie" : "missing" };
 }
 
 /** 把一张自建页面发出去（登录 / 设置密码共用一套 CSP） */
@@ -453,6 +573,8 @@ export function authMiddleware(options: {
 	totpEnabled?: () => boolean;
 	/** 手机 App 设备 Bearer Token 存储（独立于密码 Cookie，支持单端踢下线） */
 	deviceTokens?: DeviceTokenStore;
+	/** 远程浏览器独立可吊销会话存储（含公网中继浏览器访问，支持单端踢下线） */
+	webSessions?: WebSessionStore;
 	/** 与登录页共用同一把防爆破锁：防止绕过 /api/auth/login 用 Basic 无限爆破 */
 	guard?: LoginGuard;
 	/** 记录 Basic 认证失败与锁定 */
@@ -538,6 +660,10 @@ export function authMiddleware(options: {
 		}
 		const authorization = request.headers.authorization;
 		const cookie = request.headers.cookie;
+		const traits = extractClientTraits(request.headers);
+		const secFetchSiteRaw = request.headers["sec-fetch-site"];
+		const secFetchSite = typeof secFetchSiteRaw === "string" ? secFetchSiteRaw : undefined;
+		const viaRelay = isViaRelayRequest(request);
 		const totpOn = options.totpEnabled?.() === true;
 		const secure = isSecureRequest(request);
 		const evaluated = evaluateAuth({
@@ -549,12 +675,33 @@ export function authMiddleware(options: {
 			cookie: typeof cookie === "string" ? cookie : undefined,
 			totpEnabled: totpOn,
 			...(options.deviceTokens ? { deviceTokens: options.deviceTokens } : {}),
+			...(options.webSessions ? { webSessions: options.webSessions } : {}),
+			viaRelay,
+			traits,
 			...(options.guard ? { guard: options.guard } : {}),
 			...(options.activity ? { activity: options.activity } : {}),
 		});
 		if (evaluated.outcome === "allow") {
+			// 防远程 Cookie 跨站伪造（CSRF）：凭浏览器 Cookie 鉴权的写请求必须来自同源，拒绝 cross-site
+			if (
+				evaluated.method === "cookie" &&
+				isCrossSiteCookieMutation({
+					method: request.method,
+					origin,
+					host,
+					secFetchSite,
+					policy: options.originPolicy,
+				})
+			) {
+				response.setHeader("Content-Type", "application/json; charset=utf-8");
+				response.setHeader("Cache-Control", "no-store");
+				response.status(403).end(JSON.stringify({ ok: false, error: "跨站请求被拒绝：禁止跨站伪造写操作" }));
+				return;
+			}
 			// Bearer 设备令牌保持无状态，绝不回种密码 Cookie（确保单端踢下线彻底生效）
-			if (password && evaluated.method !== "bearer") {
+			if (evaluated.method === "cookie" && evaluated.sessionToken) {
+				response.setHeader("Set-Cookie", webSessionCookieHeader(evaluated.sessionToken, { secure }));
+			} else if (password && !options.webSessions && evaluated.method !== "bearer") {
 				response.setHeader("Set-Cookie", authCookieHeader(password, { secure }));
 			}
 			next();

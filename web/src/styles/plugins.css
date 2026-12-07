@@ -1,22 +1,14 @@
 /*
- * 插件面板（一级面板，跟 模型 / 技能 / 推送 / 设置 并列）。
- * 分两组：插件包（全局 / 项目）+ 本机扩展；顶部一条安装栏。
+ * 插件面板（一级整页，复用 .settings-stack + .settings-panel）。
+ * 分组：安装栏 + 插件包（全局 / 项目）+ 本机扩展。
  */
 
 .plugins {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	flex: 1 1 auto;
 	min-height: 0;
 }
 
 .plugins-bar {
-	display: flex;
-	align-items: center;
-	gap: 6px;
 	flex-wrap: wrap;
-	flex: none;
 }
 
 /* ---- 安装栏：源输入 + 作用域 + 安装 ---- */
@@ -31,71 +23,38 @@
 .plugins-install-input {
 	flex: 1 1 auto;
 	min-width: 0;
-	background: var(--bg);
-	color: var(--text);
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	padding: 5px 8px;
 	font-size: 13px;
-}
-
-.plugins-install-input:focus {
-	outline: none;
-	border-color: var(--accent-dim);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .plugins-install-scope {
 	flex: none;
-	background: var(--bg);
+	width: auto;
 	color: var(--text-dim);
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	padding: 4px 6px;
-	font: inherit;
 	font-size: 13px;
 }
 
-.plugins-body {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow: auto;
-	display: flex;
-	flex-direction: column;
-	gap: 14px;
-}
-
 .plugins-group {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
 	min-width: 0;
 }
 
 .plugins-group-head {
-	display: flex;
-	align-items: baseline;
 	flex-wrap: wrap;
-	gap: 8px;
-	font-size: 15px;
-	font-weight: 600;
-	color: var(--text);
 }
 
 .plugin-list {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 8px;
 }
 
 .plugin-row {
 	display: flex;
 	align-items: flex-start;
 	gap: 10px;
-	padding: 8px 10px;
+	padding: 10px 12px;
 	border: 1px solid var(--border);
 	border-radius: 10px;
-	background: var(--bg-soft);
+	background: var(--bg);
 	min-width: 0;
 }
 

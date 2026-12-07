@@ -1,4 +1,4 @@
-import { engineBrandName, UPGRADE_COMMAND } from "./brand.ts";
+import { DEFAULT_BRAND_LOGO, engineBrandName, engineLogoSrc, UPGRADE_COMMAND } from "./brand.ts";
 import { basename } from "./path-utils.ts";
 import { useStickToBottom } from "./stick-to-bottom.ts";
 import { nextAnchorTarget, type AnchorSeen } from "./anchor-target.ts";
@@ -99,6 +99,7 @@ import { APPBAR_ITEMS, APPBAR_TEMPCHAT_DEFAULT, APPBAR_TEMPCHAT_KEY } from "./ui
 import { useAppbarItems } from "./use-appbar-items.ts";
 import { useStoredBool } from "./use-stored-bool.ts";
 import { NewChatButton } from "./components/NewChatButton.tsx";
+import { SideToggle } from "./components/SideToggle.tsx";
 import { TempChatButton } from "./components/TempChatButton.tsx";
 import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
 import { ShortcutSheet } from "./components/ShortcutSheet.tsx";
@@ -113,8 +114,8 @@ import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
 import { useT } from "./use-language.ts";
 import { useBrandName } from "./use-brand-name.ts";
-import { setDefaultBrandName } from "./brand-name.ts";
-import { isElectronShell } from "./shell.ts";
+import { setDefaultBrandLogo, setDefaultBrandName } from "./brand-name.ts";
+import { isDesktopShell } from "./shell.ts";
 import { syncAppearanceFromSnapshot } from "./appearance-sync.ts";
 
 /**
@@ -137,7 +138,7 @@ export function App() {
 	 * 只用来决定「品牌 / 新会话」放哪：**浏览器在顶栏左段**（跟改造前一样），
 	 * **壳里在侧栏顶部**（侧栏收起时回顶栏，且只留一个小图标）。
 	 */
-	const desktopShell = isElectronShell();
+	const desktopShell = isDesktopShell();
 	// 文件面板（M4）：跟着当前会话的工作区走
 	// 侧栏：可收起 + 可拖宽（状态存 localStorage，刷新后保持）
 	const [collapsed, setCollapsed] = useState(() =>
@@ -360,7 +361,17 @@ export function App() {
 	 * 手机上侧栏是抽屉（盖在内容上），不参与分栏，所以给 0。
 	 */
 	useEffect(() => {
-		document.documentElement.style.setProperty("--side-w", collapsed || mobileShell ? "0px" : `${sideWidth}px`);
+		const applySideWidth = () => {
+			if (collapsed || mobileShell) {
+				document.documentElement.style.setProperty("--side-w", "0px");
+				return;
+			}
+			const clamped = Math.min(sideWidth, sidebarMaxWidth(window.innerWidth));
+			document.documentElement.style.setProperty("--side-w", `${clamped}px`);
+		};
+		applySideWidth();
+		window.addEventListener("resize", applySideWidth);
+		return () => window.removeEventListener("resize", applySideWidth);
 	}, [sideWidth, collapsed, mobileShell]);
 	useEffect(() => {
 		writeStored("pop-agent:appbar-hidden", appbarHidden ? "1" : "0");
@@ -465,7 +476,11 @@ export function App() {
 		const next = !previewVisible;
 		setPreviewVisible(next);
 		// 打开时没标签 → 先给落地页；已有标签 → 直接回到上一次那个
-		if (next) setPanelLanding(panelItems.length === 0);
+		if (next) {
+			setPanelLanding(panelItems.length === 0);
+			// 手机上侧栏是全屏覆盖：打开分栏/工作区时顺手收起侧栏，避免被挡住
+			if (currentMobileShell()) setCollapsed(true);
+		}
 		// 收起时必须退出铺开：否则 workspace 和面板都不渲染 = 整块空白
 		if (!next) setPreviewWide(false);
 	}, [previewVisible, panelItems.length]);
@@ -584,15 +599,14 @@ export function App() {
 	 */
 	const snapshot = useAppSelector((state) => state.snapshot);
 	/**
-	 * 顶栏 / 标签页的默认自称跟着**当前引擎**走（用户 2026-11-24：「我用 Pi 就显示 PiAgent」）。
-	 *
-	 * 名字用引擎选择器里那个**蓝色短标签**（badge：PI / CODEX / DSH / OC / CC）派生（OC → OcAgent），
-	 * 所以顶栏跟面板上看到的字母永远一致。只设「默认名」：用户自定义过的名字仍然优先。
+	 * 顶栏 / 标签页在「引擎名」模式下直接复用当前引擎的显示名（label）和统一图标，
+	 * 与底部引擎切换弹窗里看到的名字完全一致，不再单独维护简写。
 	 */
-	const engineBadge = snapshot?.engines.find((item) => item.name === snapshot.engine)?.badge ?? null;
+	const engineLabel = snapshot?.engines.find((item) => item.name === snapshot.engine)?.label ?? null;
 	useEffect(() => {
-		setDefaultBrandName(engineBrandName(snapshot?.engine, engineBadge));
-	}, [snapshot?.engine, engineBadge]);
+		setDefaultBrandName(engineBrandName(snapshot?.engine, engineLabel));
+		setDefaultBrandLogo(engineLogoSrc(snapshot?.engine));
+	}, [snapshot?.engine, engineLabel]);
 	/**
 	 * 外观字号（ADR-0050）：服务端那份变了就应用到浏览器。
 	 *
@@ -1619,6 +1633,35 @@ export function App() {
 		};
 	}, [activeHeading.project, activeHeading.title, brandName, activeTurnRunning, t]);
 
+	/** 浏览器标签页图标也跟顶栏 logo 保持一致（引擎模式下切引擎即换对应 agent 图标） */
+	const brandLogoHref = brand.logo || DEFAULT_BRAND_LOGO;
+	useEffect(() => {
+		const isDataPng = brandLogoHref.startsWith("data:image/png");
+		const isSvg = brandLogoHref.includes(".svg") || brandLogoHref.startsWith("data:image/svg+xml");
+		const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]'));
+		if (links.length === 0) {
+			const link = document.createElement("link");
+			link.rel = "icon";
+			if (isSvg) link.type = "image/svg+xml";
+			else if (isDataPng) link.type = "image/png";
+			link.href = brandLogoHref;
+			document.head.appendChild(link);
+			return;
+		}
+		for (const link of links) {
+			if (isSvg) {
+				link.type = "image/svg+xml";
+				link.removeAttribute("sizes");
+			} else if (isDataPng) {
+				link.type = "image/png";
+				link.removeAttribute("sizes");
+			} else {
+				link.removeAttribute("type");
+			}
+			link.href = brandLogoHref;
+		}
+	}, [brandLogoHref]);
+
 	// 粘底滚动：条数、末条正文长度、流式文本任一变化都算「内容更新」
 	const lastTextLength =
 		messages.at(-1)?.blocks.reduce((sum, block) => sum + (block.kind === "text" ? block.text.length : 0), 0) ?? 0;
@@ -1711,13 +1754,17 @@ export function App() {
 	}, [lastUserId, snapshot?.active.conversationId, scroll.anchorTo]);
 
 	/**
-	 * 侧栏 / 抽屉开关：**顶栏里一颗都不画**（桌面和手机一样，用户：「手机版的也一样哦」）。
+	 * 侧栏 / 抽屉开关：**主入口在顶部**（用户 2026-12-05：「这个收起与展开放这个位置不太方便
+	 * ……还是放顶部吧」，并手画了一枚圆角方框 + 竖线的图标）。
 	 *
-	 * 收起 / 展开就是分割线上那对舌形箭头，两个方向、同一个位置：
-	 *   展开态：`side-collapse`（`<`）骑在分栏线上，跟侧栏顶部对齐；
-	 *   收起态：`side-expand`（`>`）挂在左侧边缘，跟它同一个高度。
-	 * 以前这里还有一颗方图标（现在是全屏那颗在用的 `.appbar-side-btn` 样式），手机上更是只剩它 ——
-	 * 于是同一件事有方图标 / 舌形两种样子、位置还差一整个顶栏高度（用户连着报了三次「要一样」）。
+	 * 现位（`.side-toggle`，见 `SideToggle.tsx`）：
+	 *  - 浏览器：顶栏左段的**最右端**，正好压在「侧栏那条分割线的顶端」；合上之后仍在同一处
+	 *    （那时它变成「展开」），位置不跳。
+	 *  - 桌面壳：侧栏展开时顶栏左段整段不画，那颗画在侧栏顶部 `.sidebar-brand` 的最右端；
+	 *    合上时回顶栏左段。两条用一个组件，长得一模一样。
+	 *
+	 * 旧的分割线中缝舌形箭头（`.side-collapse` / `.side-expand`）只在**顶栏被藏起来**时兜底：
+	 * 那时顶部那颗也随着顶栏一起没了，总不能让人找不着入口。手机仍是抽屉边缘那只耳朵。
 	 */
 
 	/**
@@ -1816,13 +1863,21 @@ export function App() {
 						<>
 							<span className="brand">
 								{brand.logoShown ? (
-									<img className="brand-icon" src={brand.logo || "/favicon.svg?v=9"} alt="" aria-hidden="true" />
+									<img className="brand-icon" src={brand.logo || DEFAULT_BRAND_LOGO} alt="" aria-hidden="true" />
 								) : null}
 								{brand.shown ? <span className="brand-name">{brand.name}</span> : null}
 							</span>
-							<NewChatButton />
+							<NewChatButton
+								onAfterClick={() => {
+									if (currentMobileShell()) setCollapsed(true);
+								}}
+							/>
 						</>
 					)}
+					{/* 收起 / 展开项目列表：**常驻顶部**（浏览器两态都在这；壳里只在侧栏收起时这一段可见）。
+					 * `margin-left: auto` 把它推到左段最右端，而左段宽度 = `--side-w`（见 app-bar.css），
+					 * 于是它正好落在侧栏那条分割线的顶端 —— 用户圈的那处位置。 */}
+					<SideToggle collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
 				</div>
 				{/*
 				 * 标题一侧整组（会话名 + 子代理徽标 + 入口排 + 分栏）单独包一层：它同时是**尺寸容器**
@@ -2043,7 +2098,7 @@ export function App() {
 							<span>{bgRunning > 0 ? t(`后台 ${bgRunning}`, `BG ${bgRunning}`) : t("后台", "BG")}</span>
 						</button>
 					) : null}
-					{splitLifted || wideLifted ? null : (
+					{splitLifted || wideLifted || (mobileShell && !previewVisible) ? null : (
 						<button
 							type="button"
 							className={`side-foot-btn appbar-panel-btn${previewVisible ? " side-foot-btn-on" : ""}`}
@@ -2133,13 +2188,14 @@ export function App() {
 			</div>
 			<div className="app-main">
 				{/*
-				 * 「展开项目列表」：舌形小箭头（`>`），**顶栏在不在、桌面还是手机都一样**。
+				 * 「展开项目列表」舌形小箭头：**只在顶栏被藏起来时兜底**。
 				 *
-				 * 以前它只在「顶栏藏起来、侧栏也收起」时出现（那时顶栏那颗方图标跟着没了，才补一颗兜底）。
-				 * 现在它是唯一那颗：收起之后左边那一栏整块不在了，「把左栏拉回来」一直在这个位置；
-				 * 手机上同理（抽屉开着看 `side-collapse`，关着看这颗），所以不再分平台。
+				 * 主入口现在是顶部那颗方图标（`.side-toggle`，见 `SideToggle.tsx`）：顶栏在的时候它一直在
+				 * 左栏右上角，合上后仍在同一位置（只是图标反过来）。一旦顶栏被藏起来，那颗也跟着没了 ——
+				 * 这个位置就是最后能找到入口的地方，所以只在这种情形下画。
+				 * 手机也不例外：抽屉边缘那两只耳朵是拇指的活，顶栏一藏这里就是唯一的入口。
 				 */}
-				{collapsed ? (
+				{collapsed && (appbarHidden || mobileShell) ? (
 					<button
 						type="button"
 						className="side-expand"
@@ -2181,41 +2237,47 @@ export function App() {
 								piProjects={sidebarProjects}
 								runningIds={sidebarRunningIds}
 								/* 终端入口一律落到**底部终端**（项目菜单的「在终端中打开」走这里） */
-								onOpenTerminal={(cwd: string) => openBottomTerminalAt(cwd)}
+								onOpenTerminal={(cwd: string) => {
+									openBottomTerminalAt(cwd);
+									if (currentMobileShell()) setCollapsed(true);
+								}}
 								/* 项目菜单的「查看文件」：2026-11-23 起不再展开侧栏那块，
 								   而是把面板「文件」页的根切到这个项目并打开它 */
 								onOpenFiles={(cwd: string) => {
 									setFileTreeRoot(cwd);
 									openFilesTool();
+									if (currentMobileShell()) setCollapsed(true);
 								}}
 								/* 侧栏会话右键「分叉」：不必先打开那条会话，服务端从它的当前叶子派生 */
 								canFork={snapshot?.engineCapabilities.forkChat ?? false}
 								onFork={(conversationId) => forkSession(conversationId)}
 								onNewProject={openNewProjectDialog}
-								/* 收起这一栏：**只有分割线上那颗舌形箭头**（侧栏底部那颗小的已去掉） */
+								/* 收起这颗也是 App 传下去的：`.sidebar-brand` 最右端那颗小方图标（桌面壳专用） */
+								onCollapse={() => setCollapsed(true)}
 							/>
 							{/*
-							 * 分割线上那颗「收起」小箭头：**顶栏在不在都画**（用户：「有顶部时，这时也要加一个
-							 * 收起侧边栏的图标呀」）—— 它骑在分栏线上、就在侧栏右上角，是最顺手的那一处（
-							 * 以前只顶栏藏起来时才出现，于是有顶栏时那里空着一个洞）。
+							 * 旧的中缝「收起」舌形箭头：现在只是**兜底**（顶栏被藏起来的时候）。
 							 *
-							 * 此刻的「收起」**只有这一颗**：侧栏底部那颗小方块已按用户要求去掉（「这里这个不要呀」）——
-							 * 同一件事有一个足够顺手的入口就够了，两处两个样子反而让人犹豫点哪颗。
-							 * 手机单栏靠顶栏的抽屉开关，这颗由 CSS 收掉（见 project-icon.css）。
+							 * 主入口已经是顶部那颗方图标（`.side-toggle`，见 `SideToggle.tsx`）：顶栏在的时候它
+							 * 一直待在左栏右上角，合上之后仍在同一位置（只是变「展开」）。顶栏一藏起来，
+							 * 那颗就跟着一起没了 —— 这个位置是最后能找到入口的地方，所以它只在那种情形下画。
+							 * 手机上仍然是抽屉边缘那只耳朵（拇指够得着），所以 `mobileShell` 也算进来。
 							 */}
-							<button
-								type="button"
-								className="side-collapse"
-								title={t("收起项目列表", "Collapse project list")}
-								aria-label={t("收起项目列表", "Collapse project list")}
-								// 别让按下的这一帧被拖拽条接走（否则会变成一次 0 位移的拖动）
-								onPointerDown={(event) => event.stopPropagation()}
-								onClick={() => setCollapsed(true)}
-							>
-								<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
-									<path d="M10 3.6 5.6 8 10 12.4" strokeLinecap="round" strokeLinejoin="round" />
-								</svg>
-							</button>
+							{appbarHidden || mobileShell ? (
+								<button
+									type="button"
+									className="side-collapse"
+									title={t("收起项目列表", "Collapse project list")}
+									aria-label={t("收起项目列表", "Collapse project list")}
+									// 别让按下的这一帧被拖拽条接走（否则会变成一次 0 位移的拖动）
+									onPointerDown={(event) => event.stopPropagation()}
+									onClick={() => setCollapsed(true)}
+								>
+									<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+										<path d="M10 3.6 5.6 8 10 12.4" strokeLinecap="round" strokeLinejoin="round" />
+									</svg>
+								</button>
+							) : null}
 							{/* 拖拽条：右边边缘 6px，双击回到默认宽度 */}
 							<div
 								className="side-resizer"

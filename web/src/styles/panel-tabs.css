@@ -4,8 +4,31 @@
 	cursor: grab;
 	user-select: none;
 	-webkit-user-select: none;
-	/* 横向拖 = 排序，竖向拖仍然交给页面滚动 */
-	touch-action: pan-y;
+	/* 桌面竖排上下拖拽排序时禁止浏览器抢走纵向手势 */
+	touch-action: none;
+}
+
+.big-tab-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.big-tab-grip {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin-left: auto;
+	color: var(--text-faint);
+	opacity: 0.35;
+	transition: opacity 120ms ease;
+}
+
+.big-tab:hover .big-tab-grip,
+.big-tab-dragging .big-tab-grip {
+	opacity: 0.85;
 }
 
 .big-tab-reordering,

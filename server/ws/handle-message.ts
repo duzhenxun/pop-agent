@@ -5,7 +5,7 @@
  * 单源：请求形状校验在 protocol-parse.ts（ADR-0002 纪律①）。
  */
 import { isKnownRequestType, parseClientRequest } from "../protocol-parse.js";
-import type { ProtocolError, Snapshot } from "../protocol.js";
+import type { AttachmentRef, ProtocolError, Snapshot } from "../protocol.js";
 import type { Logger } from "../util/log.js";
 import type { Runtime } from "../session/runtime-types.js";
 
@@ -24,6 +24,17 @@ type HandleDeps = {
 	clientId?: string;
 	/** 多引擎池模式下的按客户端切引擎回调（不传则回落到 runtime.setEngine） */
 	setEngine?: (engine: string, clientId?: string) => Promise<{ ok: true } | { ok: false; error: ProtocolError }>;
+	/** 跨引擎并行交叉验证（子 Agent 卡片 + 方案 A 硬只读/无会话 + 附件透传） */
+	verifyWithEngines?: (
+		payload: {
+			engines: string[];
+			instruction?: string;
+			rawText?: string;
+			conversationId?: string;
+			attachments?: AttachmentRef[];
+		},
+		clientId?: string,
+	) => Promise<{ ok: true; result?: unknown } | { ok: false; error: ProtocolError }>;
 	/** 共享设置改动后的跨引擎内存同步钩子 */
 	afterSettingsChange?: () => void;
 	/**
@@ -110,6 +121,15 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 					deps.setEngine
 						? await deps.setEngine(request.payload.engine, deps.clientId)
 						: await deps.runtime.setEngine(request.payload.engine),
+				);
+				return;
+			case "verify_with_engines":
+				deps.reply(
+					socket,
+					request.id,
+					deps.verifyWithEngines
+						? await deps.verifyWithEngines(request.payload, deps.clientId)
+						: { ok: false, error: { code: "verify.unsupported", message: "当前服务端未启用跨引擎交叉验证" } },
 				);
 				return;
 			case "approve":

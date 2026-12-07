@@ -1,23 +1,12 @@
 /**
- * 本机公网 Relay 状态与配置路由：
+ * 本机公网 Relay 状态与配置路由（已挂在 authMiddleware 之后）：
  *   - `GET  /api/relay/status`：返回中继连接状态与公网入口（供桌面端与已登录远程端查看）；
- *   - `POST /api/relay/config`：仅允许本机修改中继开关与公网地址（带跨站校验）。
+ *   - `POST /api/relay/config`：非中继访问（本机或已登录直连域名 / 局域网）均可修改中继开关与公网地址（带跨站校验）。
  */
 import express, { type Express, type Request } from "express";
-import { effectiveAddress, isLoopback } from "../http/auth.js";
-import { isLoopbackHostHeader, isSameOrigin } from "../util/origin.js";
+import { isSameOrigin } from "../util/origin.js";
 import { DEFAULT_OFFICIAL_RELAY_URL } from "./config.js";
-import type { RelayTunnelClient } from "./tunnel-client.js";
-
-function isLocalOnly(request: Request): boolean {
-	const forwarded = request.headers["x-forwarded-for"];
-	const remote = effectiveAddress(
-		request.socket.remoteAddress,
-		typeof forwarded === "string" ? forwarded : undefined,
-	);
-	const host = typeof request.headers.host === "string" ? request.headers.host : undefined;
-	return isLoopback(remote) && isLoopbackHostHeader(host);
-}
+import { isViaRelayRequest, type RelayTunnelClient } from "./tunnel-client.js";
 
 function isCrossSite(request: Request): boolean {
 	const origin = request.headers.origin;
@@ -34,8 +23,12 @@ export function registerRelayRoutes(app: Express, client: RelayTunnelClient): vo
 
 	app.post("/api/relay/config", express.json({ limit: "2kb" }), async (request, response) => {
 		response.setHeader("Cache-Control", "no-store");
-		if (isCrossSite(request) || !isLocalOnly(request)) {
-			response.status(403).json({ ok: false, error: "公网中继配置只能在运行服务的本机修改" });
+		if (isCrossSite(request)) {
+			response.status(403).json({ ok: false, error: "跨站请求被拒绝：不能修改公网中继配置" });
+			return;
+		}
+		if (isViaRelayRequest(request)) {
+			response.status(403).json({ ok: false, error: "通过公网中继访问时不能修改中继配置，请在本机或直连地址操作" });
 			return;
 		}
 		const body = (request.body ?? {}) as { enabled?: unknown; relayUrl?: unknown; wait?: unknown };

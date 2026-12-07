@@ -16,18 +16,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { readStored, writeStored } from "./ui-prefs.ts";
 
-/** 出厂顺序：界面在最左 —— 第一次打开设置看到的还是「界面」这页。 */
+/** 出厂顺序：Agent 在最左（界面之前）。 */
 export const DEFAULT_SETTINGS_ORDER: readonly SettingsTabId[] = [
+	"agents",
 	"ui",
 	"general",
 	"appearance",
 	"theme",
 	"language",
 	"shortcuts",
-	"remote",
 ];
 
-export type SettingsTabId = "ui" | "general" | "appearance" | "theme" | "language" | "shortcuts" | "remote";
+export type SettingsTabId = "agents" | "ui" | "general" | "appearance" | "theme" | "language" | "shortcuts";
 
 const ORDER_KEY = "pop-agent.settings-tab-order.v1";
 /** 同页通知：拖完一处，别的订阅者（其它面板实例 / 下一次打开）立刻跟上 */
@@ -46,7 +46,16 @@ export function normalizeSettingsOrder(value: unknown): SettingsTabId[] {
 		if (kept.includes(item as SettingsTabId)) continue;
 		kept.push(item as SettingsTabId);
 	}
-	for (const id of DEFAULT_SETTINGS_ORDER) if (!kept.includes(id)) kept.push(id);
+	for (const id of DEFAULT_SETTINGS_ORDER) {
+		if (kept.includes(id)) continue;
+		// 「Agent」是新增且应排在「界面」前面的页签：老用户旧缓存里缺它时自动插在「界面」前，而不是挤到最右
+		if (id === "agents") {
+			const uiIndex = kept.indexOf("ui");
+			kept.splice(uiIndex >= 0 ? uiIndex : 0, 0, id);
+		} else {
+			kept.push(id);
+		}
+	}
 	return kept;
 }
 

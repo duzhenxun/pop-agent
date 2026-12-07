@@ -37,10 +37,10 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 	 * 有运行记录就说明引擎支持 —— 多一道能力位只会在能力位过期时把真实数据藏起来。
 	 */
 	/**
-	 * 本轮全部运行，新的在上（同批派发时看着还是原来的顺序）。
-	 * 不再只取「最新一批」：跑完的那几张必须一直留在这儿，否则用户会以为记录被删了。
+	 * 本轮全部运行按启动先后稳定排列（左早右晚，严格保持 `@` 书写顺序），
+	 * 避免同一毫秒并排启动或运行中频繁更新导致卡片来回互换位置。
 	 */
-	const ordered = [...runs].sort((a, b) => b.startedAt - a.startedAt);
+	const ordered = [...runs].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
 	const totals = totalsOf(ordered, now);
 	const active = totals.running;
 	/** 并发上限：排队卡片要说清楚「在等谁」，不能只写「排队中」 */

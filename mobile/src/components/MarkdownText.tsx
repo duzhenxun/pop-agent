@@ -159,12 +159,9 @@ function renderInline(text: string, theme: AppTheme, baseColor: string, keyPrefi
 			nodes.push(
 				<Text
 					key={key}
-					style={[
-						styles.inlineCode,
-						{ backgroundColor: theme.codeBg, color: theme.codeText, borderColor: theme.codeBorder },
-					]}
+					style={[styles.inlineCode, { backgroundColor: theme.inlineCodeBg, color: theme.inlineCodeText }]}
 				>
-					{` ${code} `}
+					{`\u2009${code}\u2009`}
 				</Text>,
 			);
 		} else if (match[2]) {
@@ -173,7 +170,7 @@ function renderInline(text: string, theme: AppTheme, baseColor: string, keyPrefi
 			nodes.push(
 				<Text
 					key={key}
-					style={[styles.link, { color: theme.accent }]}
+					style={[styles.link, { color: theme.linkText }]}
 					onPress={() => {
 						if (href.startsWith("http://") || href.startsWith("https://")) {
 							void Linking.openURL(href);
@@ -213,15 +210,7 @@ function renderInline(text: string, theme: AppTheme, baseColor: string, keyPrefi
 	return nodes;
 }
 
-export function MarkdownText({
-	text,
-	theme,
-	color,
-}: {
-	text: string;
-	theme: AppTheme;
-	color?: string;
-}) {
+export function MarkdownText({ text, theme, color }: { text: string; theme: AppTheme; color?: string }) {
 	const baseColor = color ?? theme.text;
 	const blocks = parseBlocks(text);
 
@@ -260,10 +249,7 @@ export function MarkdownText({
 					return (
 						<View
 							key={key}
-							style={[
-								styles.quoteBox,
-								{ backgroundColor: theme.quoteBg, borderLeftColor: theme.borderStrong },
-							]}
+							style={[styles.quoteBox, { backgroundColor: theme.quoteBg, borderLeftColor: theme.accentBorder }]}
 						>
 							<Text style={[styles.paragraph, { color: theme.textDim }]} selectable>
 								{renderInline(block.lines.join("\n"), theme, theme.textDim, key)}
@@ -329,7 +315,8 @@ const monoFont = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 const styles = StyleSheet.create({
 	container: { gap: 8 },
-	paragraph: { fontSize: 15, lineHeight: 23 },
+	/** 正文：与 web `.md` 一致 —— 14px / 1.68 行高（chat.css:84-89） */
+	paragraph: { fontSize: 14, lineHeight: 23.5 },
 	heading: { fontWeight: "700", lineHeight: 24, marginTop: 4 },
 	bold: { fontWeight: "700" },
 	italic: { fontStyle: "italic" },
@@ -338,6 +325,7 @@ const styles = StyleSheet.create({
 	inlineCode: {
 		fontFamily: monoFont,
 		fontSize: 13.5,
+		fontWeight: "400",
 		borderRadius: 4,
 	},
 	codeBox: {

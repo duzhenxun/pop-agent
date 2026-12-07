@@ -13,6 +13,35 @@ export function visibleTemplates(templates: PromptTemplate[]): PromptTemplate[] 
 }
 
 /**
+ * **新会话空白页**要画的那几张卡（2026-12-05）。
+ *
+ * 两层筛子：先滤掉「移出模板库」的（`hidden`），再滤掉用户在新模板弹窗里**没勾**「新会话显示」的。
+ * `showInNewChat` 缺省（老数据 / 从没勾过）= 显示，所以升级上来的人看到的还是原来那一屏。
+ *
+ * 返回空数组是**合法状态**：那时新会话页不画卡片，改画一句大字（见 `NewChatTemplates`）。
+ */
+export function newChatTemplates(templates: PromptTemplate[]): PromptTemplate[] {
+	return visibleTemplates(templates).filter((template) => template.showInNewChat !== false);
+}
+
+/**
+ * 改一个模板的「新会话显示」并返回新数组（不动原数组）。
+ *
+ * 勾上时把字段**摘掉**（而不是写 `true`）：`showInNewChat` 只在被关掉时才存进 settings.json，
+ * 这样「从没碰过这一格」和「主动打开」在盘上是一个样子，老文件不需要迁移。
+ */
+export function setNewChatShown(templates: PromptTemplate[], id: string, shown: boolean): PromptTemplate[] {
+	return templates.map((template) => {
+		if (template.id !== id) return template;
+		if (shown) {
+			const { showInNewChat: _ignored, ...rest } = template;
+			return rest;
+		}
+		return { ...template, showInNewChat: false };
+	});
+}
+
+/**
  * 内置内容的**第二份：按界面语言取**（2026-11-23）。
  *
  * 模板和快捷指令都是**内容**（会被插进输入框 / 发出去），不是界面文案 ——

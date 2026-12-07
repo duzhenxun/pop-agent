@@ -13,9 +13,9 @@
 	--bg-soft: #f7f8fa;
 	--border: #e2e6ec;
 	--border-strong: #cfd6df;
-	--text: #1b2530;
-	--text-dim: #4a5a6a;
-	--text-faint: #7b8794;
+	--text: #111827;
+	--text-dim: #374151;
+	--text-faint: #64748b;
 	/**
 	 * 再淡一档：给「过程行」（思考 / 工具卡）用 —— 它们是旁白，不该和正文抢注意力。
 	 *
@@ -72,6 +72,15 @@
 	   用蓝色（和强调色同一套），跟「选中/链接」的观感一致；不占语义色（绿/黄/红） */
 	--speed-bg: #e7f5ff;
 	--speed-fg: #1971c2;
+	/* 行内代码胶囊：柔和中性灰底 + 沉稳深灰蓝字，无刺眼亮蓝框 */
+	--inline-code-bg: #f2f4f7;
+	--inline-code-fg: #344054;
+	--inline-code-border: transparent;
+	/* 正文可点击链接 / 文件路径：比普通行内代码略深的沉稳钢蓝，清晰可点但不刺眼 */
+	--md-link-fg: #23507a;
+	/* 浮层菜单 / 弹出面板底色与分层柔影（亮色清透、深色加浓） */
+	--popover-bg: #ffffff;
+	--popover-shadow: 0 12px 32px -4px rgb(15 23 42 / 12%), 0 2px 6px rgb(15 23 42 / 6%);
 	--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 	--radius: 10px;
 	--gap: 0px; /* 试验：整体栏间距归零 */
@@ -118,6 +127,9 @@ body {
 	 */
 	-webkit-text-size-adjust: 100%;
 	text-size-adjust: 100%;
+	/* 浅色底保持系统默认抗锯齿（auto）：macOS WKWebView 下开 antialiased 会让中文笔画明显变细发白；
+	   深色主题由 theme.css 的 :root[data-theme-mode="dark"] 单独开启 antialiased。 */
+	-webkit-font-smoothing: auto;
 	background: var(--bg);
 	color: var(--text);
 	font:
@@ -284,15 +296,27 @@ body {
 	flex-direction: column;
 	align-items: stretch;
 	min-width: 0;
-	background: var(--bg-elev);
-	/* 外框用比分隔线更深的一档：输入框是主要操作区，不能淡到看不出边界（用户 2026-11-05） */
-	border: 1px solid var(--border-strong);
-	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--bg) 62%, var(--bg-elev));
+	/* 外框用比分隔线更深的一档 + 柔和立体微投影：输入框是主要操作区，既有呼吸感又边界清晰 */
+	border: 1px solid color-mix(in srgb, var(--border-strong) 84%, var(--border));
+	border-radius: 12px;
+	box-shadow:
+		0 2px 8px -2px rgb(15 23 42 / 6%),
+		0 1px 2px rgb(15 23 42 / 4%);
+	transition:
+		background 0.16s ease,
+		border-color 0.16s ease,
+		box-shadow 0.16s ease;
 }
 
-/* 聚焦高亮跟着整个框走：textarea 自己已经没有边框了 */
+/* 聚焦高亮跟着整个框走：用柔和光晕替代生硬的 1px outline */
 .composer:focus-within {
-	outline: 1px solid var(--accent-dim);
+	outline: none;
+	background: var(--bg);
+	border-color: color-mix(in srgb, var(--accent) 56%, var(--border));
+	box-shadow:
+		0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
+		0 6px 16px -4px rgb(15 23 42 / 8%);
 }
 
 /* 麦克风 + 输入框的一行：让按钮按**垂直居中**对齐（多行时仍然在中间） */
@@ -368,11 +392,21 @@ body {
 	background: var(--accent);
 	border-color: var(--accent);
 	color: var(--on-accent);
+	box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 32%, transparent);
 	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		box-shadow 0.14s ease,
+		transform 0.08s ease;
 }
 
 .btn.btn-send:not(:disabled):hover {
 	background: color-mix(in srgb, var(--accent) 88%, #ffffff);
+	box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.btn.btn-send:not(:disabled):active {
+	transform: translateY(0.5px);
 }
 
 .composer-input:focus {
@@ -412,10 +446,13 @@ body {
 
 .empty code {
 	font-family: var(--mono);
-	background: var(--bg-elev-2);
-	border-radius: 4px;
-	padding: 1px 5px;
-	color: var(--accent);
+	font-size: 0.88em;
+	font-weight: 400;
+	background: var(--inline-code-bg);
+	border: 1px solid var(--inline-code-border);
+	border-radius: 5px;
+	padding: 0.1em 0.42em;
+	color: var(--inline-code-fg);
 }
 
 .empty-hint {

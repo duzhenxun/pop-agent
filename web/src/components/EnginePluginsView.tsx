@@ -80,96 +80,115 @@ export function EnginePluginsView(props: { engine: string }) {
 	const packages = view?.packages ?? [];
 
 	return (
-		<div className="engine-panel">
-			<div className="engine-panel-head">
-				<span className="engine-panel-engine">{view?.engine ?? props.engine}</span>
-				<code className="engine-panel-source">{view?.source ?? ""}</code>
-				<button type="button" className="engine-panel-refresh" onClick={() => void load()} disabled={busy !== null}>
-					{t("刷新", "Refresh")}
-				</button>
-			</div>
-
-			{view?.note ? <div className="engine-panel-note-text">{view.note}</div> : null}
-			{error ? <div className="engine-panel-error">{error}</div> : null}
-			{view?.error ? <div className="engine-panel-error">{view.error}</div> : null}
-			{notice ? <div className="engine-panel-notice">{notice}</div> : null}
-			{view?.diagnostics?.map((item) => (
-				<div key={`${item.type}:${item.message}`} className="engine-panel-row-note">
-					{item.message}
-				</div>
-			))}
-
-			{can?.install ? (
-				<div className="engine-panel-add">
-					<input
-						value={install}
-						onChange={(event) => setInstall(event.target.value)}
-						placeholder={t("插件 id（形如 name@marketplace）", "plugin id, e.g. name@marketplace")}
-					/>
+		<div className="settings-stack engine-plugins-page">
+			<section className="settings-panel">
+				<div className="settings-head engine-panel-card-head">
+					<span className="engine-panel-engine">{view?.engine ?? props.engine}</span>
+					<code className="engine-panel-source">{view?.source ?? ""}</code>
 					<button
 						type="button"
-						disabled={busy !== null || install.trim() === ""}
-						onClick={async () => {
-							await act({ action: "install", source: install.trim() }, "install");
-							setInstall("");
-						}}
+						className="btn btn-tiny engine-panel-refresh"
+						onClick={() => void load()}
+						disabled={busy !== null}
 					>
-						{t("安装", "Install")}
+						{t("刷新", "Refresh")}
 					</button>
 				</div>
-			) : null}
 
-			{packages.length === 0 ? (
-				<div className="engine-panel-empty">{t("这个引擎目前没有插件。", "This engine currently has no plugins.")}</div>
-			) : (
-				<div className="engine-panel-list">
-					{packages.map((item) => (
-						<div key={item.source} className="engine-panel-row">
-							<div className="engine-panel-row-main">
-								<span className="engine-panel-row-name">{item.name ?? item.source}</span>
-								{item.version ? <span className="engine-panel-tag">v{item.version}</span> : null}
-								{/* 「装没装」与「开没开」是两件事：missing（市场里有、本机没装）单独说 */}
-								<span className="engine-panel-tag">
-									{item.status === "missing"
-										? t("未安装", "not installed")
-										: item.status === "disabled"
-											? t("已停用", "disabled")
-											: item.status}
-								</span>
-								{item.disabled && item.status !== "disabled" ? (
-									<span className="engine-panel-tag">{t("已停用", "disabled")}</span>
-								) : null}
-							</div>
-							{item.description ? <div className="engine-panel-row-note">{item.description}</div> : null}
-							<code className="engine-panel-row-cmd">{item.installedPath ?? item.source}</code>
-							<div className="engine-panel-row-actions">
-								{can?.toggle ? (
-									<button
-										type="button"
-										disabled={busy !== null}
-										onClick={() =>
-											void act({ action: item.disabled ? "enable" : "disable", source: item.source }, item.source)
-										}
-									>
-										{item.disabled ? t("启用", "Enable") : t("停用", "Disable")}
-									</button>
-								) : null}
-								{can?.remove ? (
-									<button
-										type="button"
-										disabled={busy !== null}
-										onClick={() => void act({ action: "remove", source: item.source }, item.source)}
-									>
-										{t("卸载", "Remove")}
-									</button>
-								) : null}
-							</div>
-						</div>
-					))}
+				{view?.note ? <div className="engine-panel-note-text">{view.note}</div> : null}
+				{error ? <div className="engine-panel-error">{error}</div> : null}
+				{view?.error ? <div className="engine-panel-error">{view.error}</div> : null}
+				{notice ? <div className="engine-panel-notice">{notice}</div> : null}
+				{view?.diagnostics?.map((item) => (
+					<div key={`${item.type}:${item.message}`} className="engine-panel-row-note">
+						{item.message}
+					</div>
+				))}
+
+				{can?.install ? (
+					<div className="engine-panel-add">
+						<input
+							className="settings-input"
+							value={install}
+							onChange={(event) => setInstall(event.target.value)}
+							placeholder={t("插件 id（形如 name@marketplace）", "plugin id, e.g. name@marketplace")}
+						/>
+						<button
+							type="button"
+							className="btn btn-tiny btn-primary"
+							disabled={busy !== null || install.trim() === ""}
+							onClick={async () => {
+								await act({ action: "install", source: install.trim() }, "install");
+								setInstall("");
+							}}
+						>
+							{t("安装", "Install")}
+						</button>
+					</div>
+				) : null}
+			</section>
+
+			<section className="settings-panel">
+				<div className="settings-head">
+					<span>{t("已安装插件", "Installed plugins")}</span>
+					<span className="settings-sub">
+						{packages.length} {t("项", "items")}
+					</span>
 				</div>
-			)}
+				{packages.length === 0 ? (
+					<div className="settings-hint">{t("这个引擎目前没有插件。", "This engine currently has no plugins.")}</div>
+				) : (
+					<div className="engine-panel-list">
+						{packages.map((item) => (
+							<div key={item.source} className="engine-panel-row">
+								<div className="engine-panel-row-main">
+									<span className="engine-panel-row-name">{item.name ?? item.source}</span>
+									{item.version ? <span className="engine-panel-tag">v{item.version}</span> : null}
+									{/* 「装没装」与「开没开」是两件事：missing（市场里有、本机没装）单独说 */}
+									<span className="engine-panel-tag">
+										{item.status === "missing"
+											? t("未安装", "not installed")
+											: item.status === "disabled"
+												? t("已停用", "disabled")
+												: item.status}
+									</span>
+									{item.disabled && item.status !== "disabled" ? (
+										<span className="engine-panel-tag">{t("已停用", "disabled")}</span>
+									) : null}
+								</div>
+								{item.description ? <div className="engine-panel-row-note">{item.description}</div> : null}
+								<code className="engine-panel-row-cmd">{item.installedPath ?? item.source}</code>
+								<div className="engine-panel-row-actions">
+									{can?.toggle ? (
+										<button
+											type="button"
+											className="btn btn-tiny"
+											disabled={busy !== null}
+											onClick={() =>
+												void act({ action: item.disabled ? "enable" : "disable", source: item.source }, item.source)
+											}
+										>
+											{item.disabled ? t("启用", "Enable") : t("停用", "Disable")}
+										</button>
+									) : null}
+									{can?.remove ? (
+										<button
+											type="button"
+											className="btn btn-tiny btn-danger"
+											disabled={busy !== null}
+											onClick={() => void act({ action: "remove", source: item.source }, item.source)}
+										>
+											{t("卸载", "Remove")}
+										</button>
+									) : null}
+								</div>
+							</div>
+						))}
+					</div>
+				)}
+			</section>
 
-			<div className="engine-panel-foot">
+			<div className="settings-hint">
 				{t(
 					"这些插件属于当前引擎自己；切换引擎会换成那个引擎的清单。",
 					"These plugins belong to the current engine; switching engines switches the list.",

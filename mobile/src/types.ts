@@ -153,6 +153,17 @@ export type CanvasDoc = {
 	updatedAt?: number;
 };
 
+export type PromptTemplate = {
+	id: string;
+	name: string;
+	description?: string;
+	icon?: string;
+	text: string;
+	hidden?: boolean;
+};
+
+export type QuickPhrase = { text: string; textEn?: string } | string;
+
 export type Snapshot = {
 	protocolVersion: number;
 	engine: string;
@@ -165,6 +176,10 @@ export type Snapshot = {
 	actions?: ActionItem[];
 	settings?: {
 		enabledEngines?: string[];
+		templates?: PromptTemplate[];
+		quickPhrases?: QuickPhrase[];
+		thinkCount?: number;
+		thinkTimeoutSec?: number;
 	};
 	workspace?: string;
 	active: {
