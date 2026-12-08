@@ -353,4 +353,8 @@ export type RuntimeOptions = {
 	titleChars?: number;
 	/** 诊断日志（切会话分段耗时）；不给就什么都不记 */
 	log?: (message: string, ctx?: Record<string, unknown>) => void;
+	/** 主窗口切换/新建/转正/分叉出一条非临时会话时通知宿主落盘（供重启自动恢复） */
+	onActiveSessionChange?: (conversationId: string) => void;
+	/** 会话被删除时通知宿主清理落盘记录 */
+	onSessionDeleted?: (conversationId: string) => void;
 };

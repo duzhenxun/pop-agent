@@ -59,6 +59,18 @@ export async function desktopZoom(action: DesktopZoomAction): Promise<number | n
 	}
 }
 
+/** 桌面 App 内单击打开外部网页/邮箱链接（直接交由系统默认浏览器新标签页打开，避免 WKWebView 吞掉 target="_blank"） */
+export async function desktopOpenUrl(url: string): Promise<boolean> {
+	const invoke = tauriInvoke();
+	if (!invoke) return false;
+	try {
+		await invoke("desktop_open_url", { url });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export async function fetchDesktopUpdateStatus(): Promise<DesktopUpdateInfo | null> {
 	const invoke = tauriInvoke();
 	if (!invoke) return null;

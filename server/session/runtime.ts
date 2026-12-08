@@ -1016,21 +1016,39 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		deleteSubagentProfile: (profileId) => subagentBridge.deleteProfile(profileId),
 		setSubagentSettings: (patch) => subagentBridge.applySettings(patch),
 
-		newConversation: (workspace, clientId, seed) =>
-			newConversationWith({ create: conversations.create, clientView, notice, pushSnapshot })(
+		newConversation: async (workspace, clientId, seed) => {
+			const result = await newConversationWith({ create: conversations.create, clientView, notice, pushSnapshot })(
 				workspace,
 				clientId,
 				seed,
-			),
+			);
+			if (result.ok && !seed?.ephemeral && !clientId?.startsWith("side-")) {
+				options.onActiveSessionChange?.(result.conversationId);
+			}
+			return result;
+		},
 
-		persistConversation: (conversationId) => persistConversation(conversationId),
+		persistConversation: async (conversationId) => {
+			const result = await persistConversation(conversationId);
+			if (result.ok) options.onActiveSessionChange?.(conversationId);
+			return result;
+		},
 
 		closeEphemeral: (conversationId) => closeEphemeral(conversationId),
 
-		forkSession: (conversationId, messageId, clientId, startMessageId) =>
-			forkSession(conversationId, messageId, clientId, startMessageId),
+		forkSession: async (conversationId, messageId, clientId, startMessageId) => {
+			const result = await forkSession(conversationId, messageId, clientId, startMessageId);
+			if (result.ok && !clientId?.startsWith("side-")) {
+				options.onActiveSessionChange?.(result.conversationId);
+			}
+			return result;
+		},
 
-		deleteSession: (conversationId, options) => deleteSession(conversationId, options),
+		deleteSession: async (conversationId, deleteOptions) => {
+			const result = await deleteSession(conversationId, deleteOptions);
+			if (result.ok) options.onSessionDeleted?.(conversationId);
+			return result;
+		},
 
 		moveSession: (conversationId, workspace) => moveSession(conversationId, workspace),
 
@@ -1105,7 +1123,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			}
 		},
 
-		switchConversation: (conversationId, clientId) => switchTo(conversationId, clientId),
+		switchConversation: async (conversationId, clientId) => {
+			const result = await switchTo(conversationId, clientId);
+			if (result.ok && !clientId?.startsWith("side-")) {
+				const isEphemeral = state.conversations.some((item) => item.id === conversationId && item.ephemeral);
+				if (!isEphemeral) options.onActiveSessionChange?.(conversationId);
+			}
+			return result;
+		},
 	};
 	apiRef = api; // 队列排空时要能再调 sendMessage
 	return api;

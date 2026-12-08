@@ -47,6 +47,8 @@ export type RuntimePoolOptions = {
 	createForEngine: (entry: EngineEntry, emit: RuntimeEmit) => Runtime;
 	onSlowSnapshot?: (info: SlowSnapshotInfo) => void;
 	onStartupInfo?: (text: string) => void;
+	/** 用户切换引擎后通知宿主持久化默认引擎，重启时自动沿用 */
+	onDefaultEngineChange?: (engineName: string) => void;
 };
 
 export type RuntimePool = {
@@ -381,6 +383,7 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 			const resolvedName = entry.descriptor.name;
 			const slot = ensureSlot(resolvedName);
 			preferredDefault = resolvedName;
+			options.onDefaultEngineChange?.(resolvedName);
 
 			if (clientId) {
 				rememberClientEngine(clientId, resolvedName);

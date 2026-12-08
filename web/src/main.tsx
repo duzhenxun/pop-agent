@@ -2,8 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { ErrorBoundary, saveCrashReport } from "./components/ErrorBoundary.tsx";
-import { connect, installClientFetchHeader, startOnEmptyScreen, watchVisibility } from "./ws.ts";
-import { sessionIdFromUrl } from "./session-url.ts";
+import { connect, installClientFetchHeader, watchVisibility } from "./ws.ts";
 import { resetLegacyPrefsOnce } from "./pref-reset.ts";
 import { initTheme } from "./theme.ts";
 import { initChatDisplay } from "./chat-display.ts";
@@ -86,12 +85,6 @@ applyDocumentLang(readLanguage());
 if (readLanguage() === "en") void loadEnTable().finally(boot);
 else boot();
 
-/**
- * 地址栏没带 `?session=`（就是直接进 `http://127.0.0.1:9090`）→ **这一屏从「新会话」开始**：
- * 不替人打开任何会话，也不恢复这个标签页上次看的那条（用户 2026-11-04 的要求）。
- * 带 `?session=`（书签 / 通知 / 「在新标签页打开」）照旧直达那条会话。
- */
-if (sessionIdFromUrl(window.location.search) === null) startOnEmptyScreen();
 // 所有同源 `/api/` 请求自动带上当前标签页标识，支撑多标签页同时看不同引擎
 installClientFetchHeader();
 

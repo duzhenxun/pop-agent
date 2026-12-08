@@ -202,6 +202,18 @@ fn desktop_zoom(app: AppHandle, action: String) -> Result<f64, String> {
     apply_zoom(&app, &action, false)
 }
 
+#[tauri::command]
+fn desktop_open_url(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = Url::parse(url.trim()).map_err(|e| format!("invalid url: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" | "mailto" => app
+            .opener()
+            .open_url(parsed.as_str(), None::<&str>)
+            .map_err(|e| e.to_string()),
+        scheme => Err(format!("unsupported url scheme: {scheme}")),
+    }
+}
+
 /// Strip Windows UNC prefix `\\?\` so Node.js & child tools never choke on it.
 fn clean_path(path: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -782,7 +794,7 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
             }
         })
         .on_new_window(move |url, _features| {
-            if url.scheme() == "http" || url.scheme() == "https" {
+            if matches!(url.scheme(), "http" | "https" | "mailto") {
                 let _ = app_for_new.opener().open_url(url.as_str(), None::<&str>);
             }
             tauri::webview::NewWindowResponse::Deny
@@ -1173,6 +1185,7 @@ pub fn run() {
         .manage(DesktopState::new())
         .invoke_handler(tauri::generate_handler![
             desktop_zoom,
+            desktop_open_url,
             updater::desktop_update_status,
             updater::desktop_check_update,
             updater::desktop_install_and_restart,

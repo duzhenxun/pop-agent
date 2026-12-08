@@ -15,6 +15,7 @@ import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
 import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
 import { createRuntime, type Runtime } from "./session/runtime.js";
 import { createRuntimePool, type RuntimePool } from "./session/runtime-pool.js";
+import { clearLastSession, readLastView, saveLastEngine, saveLastSession } from "./session/last-view.js";
 import { createFileSettingsStore, readSettingsSync } from "./session/settings.js";
 import { createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
 import { createUploadStore } from "./uploads/upload-store.js";
@@ -354,8 +355,11 @@ const canvasMcpBridge = createCanvasMcpBridge({
 });
 
 /** 引擎接线：注册表 + codex 客户端 + 每个引擎的会话来源（engine/wiring.ts） */
+const explicitEngineEnv = (process.env.POP_AGENT_ENGINE ?? "").trim();
+const bootLastView = readLastView(config.dataDir);
+const bootEngineName = explicitEngineEnv !== "" ? config.engine : (bootLastView.engine ?? config.engine);
 const engineWiring = createEngineWiring({
-	engineName: config.engine,
+	engineName: bootEngineName,
 	codexBin: config.codexBin,
 	codexHome: config.codexHome,
 	dshBin: config.dshBin,
@@ -570,6 +574,9 @@ const runtimePool = createRuntimePool({
 	sinks,
 	windowMs: SNAPSHOT_WINDOW_MS,
 	onStartupInfo: (text) => logger.info(text),
+	onDefaultEngineChange: (engineName) => {
+		saveLastEngine(config.dataDir, engineName);
+	},
 	onSlowSnapshot: ({ engine: engineName, clients, bytes, ms, messages, conversationId }) => {
 		if (ms < SLOW_SNAPSHOT_MS && bytes < BIG_SNAPSHOT_BYTES) return;
 		const now = Date.now();
@@ -618,6 +625,12 @@ const runtimePool = createRuntimePool({
 			backgroundTaskCounts: () => backgroundTasks.runningCounts(),
 			// 切会话的分段耗时也进日志：手机上「切会话慢」只能靠这几行数字定位
 			log: (message, ctx) => logger.info(message, ctx),
+			onActiveSessionChange: (conversationId) => {
+				saveLastSession(config.dataDir, entry.descriptor.name, conversationId);
+			},
+			onSessionDeleted: (conversationId) => {
+				clearLastSession(config.dataDir, entry.descriptor.name, conversationId);
+			},
 			workspace: config.workspace,
 			engineName: entry.descriptor.name,
 			engineCapabilities: entry.descriptor.capabilities,
@@ -1083,6 +1096,24 @@ const mcpStoreFor = (engineName: string): McpStore =>
 
 const codexUsageFetcher = createCodexUsageFetcher({ client: engineWiring.codexClient });
 
+app.get("/api/last-view", (_request, response) => {
+	const rt = activeRuntime();
+	const state = rt.state();
+	const saved = readLastView(config.dataDir);
+	const candidate = saved.sessionByEngine[state.engine] ?? null;
+	let sessionId: string | null = null;
+	if (candidate) {
+		const archived = state.settings.sessionPrefs?.archived ?? [];
+		const isArchived = archived.includes(candidate);
+		const inMemory = state.conversations.some((item) => item.id === candidate && !item.ephemeral);
+		const inProjects = state.piProjects.some((proj) => proj.sessions.some((s) => s.id === candidate));
+		if (!isArchived && (inMemory || inProjects || state.piProjects.length === 0)) {
+			sessionId = candidate;
+		}
+	}
+	response.json({ engine: state.engine, sessionId });
+});
+
 const auxRoutes = registerAuxRoutes(app, {
 	providerStore,
 	// 「官方内置」provider 的模型 / 端点在引擎目录里，测连与拉模型都要它
@@ -1474,7 +1505,7 @@ async function main(): Promise<void> {
 		url: `http://${shownHostOf(config.host)}:${config.port}`,
 		workspace: config.workspace,
 		dataDir: config.dataDir,
-		engine: config.engine,
+		engine: resolved.descriptor.name,
 		protocolVersion: PROTOCOL_VERSION,
 		conversations: defaultRuntime.state().conversations.length,
 	});

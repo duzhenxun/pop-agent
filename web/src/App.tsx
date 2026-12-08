@@ -117,7 +117,7 @@ import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DesktopUpdatePill } from "./components/DesktopUpdatePill.tsx";
-import { DESKTOP_ZOOM_EVENT, desktopZoom, isTauriUpdaterAvailable } from "./desktop-updater.ts";
+import { DESKTOP_ZOOM_EVENT, desktopOpenUrl, desktopZoom, isTauriUpdaterAvailable } from "./desktop-updater.ts";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -1189,15 +1189,39 @@ export function App() {
 				showToast({ text: t(`页面缩放：${pct}%`, `Page zoom: ${pct}%`) });
 			}
 		};
+		// 桌面 App 内：macOS WKWebView 单击带 target="_blank" rel="noopener" 的 <a> 常被静默吞掉（需 Cmd+点击）。
+		// 这里统一接管外链单击，直接通过 Tauri opener 交由系统默认浏览器新标签页打开；普通浏览器不走此分支。
+		const onDesktopAnchorClick = (event: MouseEvent) => {
+			if (!isTauriUpdaterAvailable()) return;
+			if (event.defaultPrevented || event.button !== 0 || event.altKey || event.shiftKey) return;
+			const target = event.target;
+			if (!(target instanceof Element)) return;
+			const anchor = target.closest<HTMLAnchorElement>("a[href]");
+			if (!anchor) return;
+			// 刚在链接内部拖选了文字（准备复制）时不误触打开
+			const sel = window.getSelection();
+			if (sel && !sel.isCollapsed && sel.anchorNode && anchor.contains(sel.anchorNode)) return;
+			const rawHref = anchor.getAttribute("href")?.trim() ?? "";
+			if (!/^(https?:\/\/|mailto:)/i.test(rawHref)) return;
+			const isExternal = rawHref.startsWith("mailto:") || anchor.origin !== window.location.origin;
+			if (!isExternal && anchor.target !== "_blank") return;
+			event.preventDefault();
+			const url = anchor.href;
+			void desktopOpenUrl(url).then((ok) => {
+				if (!ok) window.open(url, "_blank", "noopener,noreferrer");
+			});
+		};
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
 		window.addEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
+		document.addEventListener("click", onDesktopAnchorClick);
 		return () => {
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 			window.removeEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
+			document.removeEventListener("click", onDesktopAnchorClick);
 		};
 	}, []);
 
@@ -1696,13 +1720,36 @@ export function App() {
 	}, [snapshot?.active.conversationId]);
 	useEffect(() => {
 		if (connection !== "open") return;
-		// 首次连上：把地址栏里的会话打开
+		// 首次连上：地址栏带了 ?session= 就直达那条；否则向服务端取上次离开时的会话自动恢复，
+		// 没有任何上次会话（首次使用或原会话已删/归档）再落到「新会话」空白页。
 		if (!appliedUrlSession.current) {
 			appliedUrlSession.current = true;
 			if (urlSession.current) {
 				void switchConversation(urlSession.current);
 				// 刷新网页 = 浏览器重连，服务端那条会话并未重开：顺手让它重读技能 / MCP / AGENTS.md
 				refreshResources(urlSession.current, { force: true });
+			} else {
+				void fetch("/api/last-view")
+					.then((res) => (res.ok ? (res.json() as Promise<{ sessionId?: string | null }>) : null))
+					.then((data) => {
+						const live = getAppState();
+						if (live.pendingActive !== null || live.newSession !== null) return;
+						if (live.snapshot?.active.conversationId) return;
+						const lastId = typeof data?.sessionId === "string" && data.sessionId.trim() !== "" ? data.sessionId.trim() : null;
+						if (lastId) {
+							believedSession.current = lastId;
+							void switchConversation(lastId);
+							refreshResources(lastId, { force: true });
+						} else {
+							startNewSession(live.snapshot?.files?.root ?? null);
+						}
+					})
+					.catch(() => {
+						const live = getAppState();
+						if (!live.snapshot?.active.conversationId && live.newSession === null && live.pendingActive === null) {
+							startNewSession(live.snapshot?.files?.root ?? null);
+						}
+					});
 			}
 			return;
 		}
