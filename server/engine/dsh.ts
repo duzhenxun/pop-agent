@@ -32,12 +32,14 @@ import { createDshClient, type DshClient } from "./dsh-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
 import {
 	deleteDshSession,
+	extractDshSystemPrompt,
 	forkDshSessionLog,
 	locateSessionFile,
 	readSessionHeader,
 	readSessionLog,
 	renameDshSession,
 } from "./dsh-log.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 import { lastTurnUsageFromLog, logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
@@ -82,6 +84,8 @@ type DshEngineOptions = {
 	/** 新会话优先用的模型路由（`provider/model`），默认挑账号路由 */
 	model?: string | null;
 	subagentPolicy?: () => SubagentPolicy;
+	/** 首轮尚未落盘时返回工作台注入到 dsh `--patch` 里的附加系统提示词 */
+	systemPromptFallback?: () => string;
 	mcpServers?: (conversationId: string) => unknown[];
 	aliasSession?: (fromId: string, toId: string) => void;
 	log?: (text: string) => void;
@@ -576,6 +580,33 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			const file = logFileOf(bindingOf(sessionId), sessionId);
 			if (!file) return [];
 			return logToTranscript(readSessionLog(file));
+		},
+
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			const file = logFileOf(binding, sessionId);
+			if (file) {
+				try {
+					const prompt = extractDshSystemPrompt(readSessionLog(file));
+					if (prompt) return prompt;
+				} catch {
+					// 日志尚在写入或不可读时走下方兜底展示
+				}
+			}
+			if (!binding && !file) return null;
+			const injected = options.systemPromptFallback?.().trim() ?? "";
+			const contextFiles = collectContextFiles(binding?.cwd, {
+				workspaceFiles: ["AGENTS.md", "CLAUDE.md"],
+			});
+			const fallback = formatPromptSections([
+				{
+					title: "说明",
+					body: "本会话尚未产生首轮系统消息落盘（session.v4.jsonl.zstd），发出第一条消息后此处将直接展示 DeepSeek Harness 实际发给模型的完整系统提示词。",
+				},
+				{ title: "工作台注入的附加系统提示词 (dsh --patch)", body: injected },
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+			]);
+			return fallback !== "" ? fallback : null;
 		},
 
 		/** 用量统计：四桶来自 `assistant/message.data.usage`，不依赖 ACP 的 usage_update */

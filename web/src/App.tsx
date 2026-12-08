@@ -111,7 +111,6 @@ import { SideToggle } from "./components/SideToggle.tsx";
 import { TempChatButton } from "./components/TempChatButton.tsx";
 import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
 import { ShortcutSheet } from "./components/ShortcutSheet.tsx";
-import { FirstRunWizard } from "./components/FirstRunWizard.tsx";
 import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from "./components/PreviewPanel.tsx";
 // 分栏里的临时聊天：它们不是「我的会话」，要从左侧清单里滤掉
 import { isSideConversation, sideChannelFor } from "./side-chat.ts";
@@ -228,11 +227,6 @@ export function App() {
 	 * `onNewProject` 回调上来，两处共用同一份 state。
 	 */
 	const [newProjectOpen, setNewProjectOpen] = useState(false);
-	/**
-	 * 首启向导看过了没（纯本机偏好，只读一次）。
-	 * 向导只在**第一次打开且快照已有数据**时出现；用户点跳过 / 走完都算看过，之后不再打扰。
-	 */
-	const [onboarded, setOnboarded] = useState(() => localStorage.getItem("pop-agent.onboarded") === "1");
 	/** 待确认关闭的临时对话（非空 = 显示自绘确认弹窗） */
 	const [closingEphemeral, setClosingEphemeral] = useState<{ conversationId: string; title: string } | null>(null);
 	/**
@@ -2896,19 +2890,7 @@ export function App() {
 			/>
 
 			{snapshot?.pendingApproval ? <ApprovalDialog approval={snapshot.pendingApproval} /> : null}
-			{/*
-			 * 首启向导：只在本机第一次打开、且快照已经有数据时出现（引擎清单 / 工作区都从快照来）。
-			 * 挂在根节点这一层，跟别的全局浮层同一组；z-index 比 .modal 低一档，
-			 * 引擎没装时 App 自己的安装确认框能盖在它上面。
-			 */}
-			{!onboarded && snapshot ? (
-				<FirstRunWizard
-					onDone={() => {
-						localStorage.setItem("pop-agent.onboarded", "1");
-						setOnboarded(true);
-					}}
-				/>
-			) : null}
+			{/* 首启向导暂不展示（手机与桌面端均直接进入主界面） */}
 			{/* 可撤销的轻提示（归档后「撤销 / 查看」等）：全局挂一次，见 toast.ts */}
 			<ToastHost />
 			{/* 对话里点图片原地弹大图：全局挂一次，见 image-viewer.ts */}

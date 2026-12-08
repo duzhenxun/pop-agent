@@ -129,20 +129,13 @@ export type AppbarToggle = AppbarItem | "settings";
 export const APPBAR_TOGGLES: AppbarToggle[] = [...APPBAR_ITEMS, "settings"];
 
 /**
- * 顶栏入口的**默认值**：只有模型 / 定时任务 / 技能 默认勾上，其余（含「设置」）默认不勾。
- *
- * 为什么不「全勾」：新装完的系统顶栏一下子铺满七个面板 + 临时会话，视觉上就是一片按钮墙。
- * 2026-11-23 用户把这条再收紧一次：「顶部默认只要 模型、定时任务、技能」——
- * 语音 / MCP 原来默认勾上，现在也不勾了；「设置」顶上那颗同样默认不显示，
- * 因为底部状态栏最左边那颗就是同一个面板（见 `STATUSBAR_ITEM_DEFAULT_ON`）。
- * 推送 / 插件 / 子代理都是**按需**才用的入口，想用的人在 设置 → 界面 → 顶栏 里勾一下就好。
- * 2026-11-24 再收一次：「顶部只要定时任务」—— 模型和技能也默认不显示。
- * 这两个平时就在输入框上方（模型 / 提示词）和侧栏里，再看一遍只是重复。
+ * 顶栏入口的**默认值**：保留模型 / 技能 / 定时任务（连同独立开关 `APPBAR_TEMPCHAT_DEFAULT` 里的「临时会话」共 4 颗），
+ * 其余（含「设置」）默认不勾；「设置」在底部状态栏最左边常驻入口，按需可在设置 → 界面 → 顶栏里勾回。
  *
  * 只是**默认值**，不是「强制」：`readStoredBool` 一律先看本地存过的值，
  * 所以老用户（或已经把某个入口关掉的人）升级上来不会被这条默认改回原样。
  */
-export const APPBAR_ITEM_DEFAULT_ON: readonly AppbarToggle[] = ["cron"];
+export const APPBAR_ITEM_DEFAULT_ON: readonly AppbarToggle[] = ["models", "skills", "cron"];
 
 /** 单个顶栏入口的默认显隐（给 `usePrefFlags` 用：一次渲染整排勾选框时需要逐项取默认） */
 export const appbarItemDefault = (item: AppbarToggle): boolean => APPBAR_ITEM_DEFAULT_ON.includes(item);
@@ -217,8 +210,8 @@ export const APPBAR_ITEM_LABEL_EN: Record<AppbarToggle, string> = {
  */
 export const APPBAR_TEMPCHAT_KEY = "pop-agent.appbar.tempchat";
 
-/** 「临时会话」的默认显隐：**默认不显示**（跟 `APPBAR_ITEM_DEFAULT_ON` 同一套理由，它不是面板入口） */
-export const APPBAR_TEMPCHAT_DEFAULT = false;
+/** 「临时会话」的默认显隐：**默认显示**（与模型 / 技能 / 定时任务一起构成默认顶栏 4 颗入口） */
+export const APPBAR_TEMPCHAT_DEFAULT = true;
 
 /**
  * 「对话窗口」输入框上方那一排三块：模板库按钮、想想按钮、快捷指令。
@@ -231,14 +224,8 @@ export const APPBAR_TEMPCHAT_DEFAULT = false;
  */
 export const COMPOSER_TOGGLES = ["model", "thinking", "templates", "think", "quick"] as const;
 
-/**
- * 「快捷指令」那一项的默认值：**关**（2026-11-23 起）。
- *
- * 短语本身的编辑与点击已经搬进「提示词」弹窗；外面那一排变成**可选**的快捷入口 ——
- * 用户：「这个可以在设置中设置要不要外面显示」。默认不占地方，需要的人在
- * 设置 → 对话 里勾上「快捷指令」就会出现（`.quick-chip` 那排）。
- */
-const COMPOSER_ITEM_DEFAULT_ON = new Set(["model", "thinking", "templates", "think"]);
+/** 对话输入区工具条的默认值：模型 / 思考强度 / 提示词 / 想想 / 快捷指令默认全部开启 */
+const COMPOSER_ITEM_DEFAULT_ON = new Set(["model", "thinking", "templates", "think", "quick"]);
 export const composerItemDefault = (item: ComposerToggle): boolean => COMPOSER_ITEM_DEFAULT_ON.has(item);
 export type ComposerToggle = (typeof COMPOSER_TOGGLES)[number];
 
@@ -298,13 +285,22 @@ export const STATUSBAR_TOGGLES = [
 export type StatusbarToggle = (typeof STATUSBAR_TOGGLES)[number];
 
 /**
- * 底部状态栏的**默认显隐**：只有设置 / 引擎 / 审批模式三颗。
+ * 底部状态栏的**默认显隐**：设置 / 引擎 / 审批模式 / 排队 / 工作中 / 上下文用量 / 终端默认开启，
+ * 完整历史 / 系统提示词 / 顶部默认关闭。
  *
  * 「设置」这一颗在 `StatusBar` 里本身就是恒画（它是找回其它入口的地方），
  * 这里列上只是让「默认值」这张表读起来完整、跟设置面板里的勾选态一致。
  * 和顶栏一样：只影响从没勾过的人，本地存过的值优先。
  */
-export const STATUSBAR_ITEM_DEFAULT_ON: readonly StatusbarToggle[] = ["settings", "engine", "approval"];
+export const STATUSBAR_ITEM_DEFAULT_ON: readonly StatusbarToggle[] = [
+	"settings",
+	"engine",
+	"approval",
+	"queued",
+	"running",
+	"context",
+	"terminal",
+];
 
 /** 单个底部项目的默认显隐（给 `usePrefFlags` 用：一次渲染整排勾选框时需要逐项取默认） */
 export const statusbarItemDefault = (item: StatusbarToggle): boolean => STATUSBAR_ITEM_DEFAULT_ON.includes(item);

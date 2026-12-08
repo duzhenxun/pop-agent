@@ -54,6 +54,8 @@ export type RuntimePool = {
 	initDefault(): Promise<Runtime>;
 	/** 按引擎名取（或懒建）对应 Runtime；不触发初始化以外的副作用 */
 	forEngine(engineName: string): Runtime;
+	/** 按引擎名取对应 Runtime 并等待初始化完成（用于跨引擎定时任务执行与候选项查询；不存在时抛错不回落） */
+	readyEngine(engineName: string): Promise<Runtime>;
 	/** 查该客户端当前绑定了哪个引擎 */
 	engineOf(clientId?: string): string;
 	/** 按客户端取它当前所看引擎的 Runtime */
@@ -333,6 +335,15 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 			return slot.runtime;
 		},
 
+		async readyEngine(engineName) {
+			const entry = options.catalog.get(engineName);
+			if (!entry) throw new Error(`找不到所属 Agent：${engineName}`);
+			const slot = ensureSlot(entry.descriptor.name);
+			await ensureInit(slot);
+			if (!slot.initialized) throw new Error(`初始化 ${entry.descriptor.label} 失败`);
+			return slot.runtime;
+		},
+
 		engineOf,
 
 		forClient(clientId) {
@@ -459,9 +470,7 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 
 		async disposeAll() {
 			await Promise.all(
-				[...slots.values()].map((slot) =>
-					Promise.resolve(slot.entry.engine.dispose?.()).catch(() => undefined),
-				),
+				[...slots.values()].map((slot) => Promise.resolve(slot.entry.engine.dispose?.()).catch(() => undefined)),
 			);
 		},
 	};

@@ -36,8 +36,12 @@ import type {
 	EnginePort,
 	EngineSessionOptions,
 } from "./port.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { isScratchCwd } from "./scratch.js";
 import { withProbeCwd } from "./catalog-probe.js";
+import { readOpencodeSessionInstructions } from "./opencode-projects.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 import {
 	currentModelId,
 	currentThinkingLevel,
@@ -682,6 +686,48 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {
 			return exportToTranscript(await exportOf(sessionId));
+		},
+
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			if (!binding) return null;
+			const dbInfo = await readOpencodeSessionInstructions(binding.engineSessionId, { log: options.log });
+			const cwd = binding.cwd || dbInfo.cwd || "";
+			const xdgConfig = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
+			const contextFiles = collectContextFiles(cwd, {
+				globalFiles: [join(xdgConfig, "opencode", "AGENTS.md")],
+				workspaceFiles: ["AGENTS.md", "CLAUDE.md"],
+			});
+			const plan = options.subagentPolicy?.();
+			const subagentSummary =
+				plan && plan.enabled && plan.profiles.length > 0
+					? plan.profiles
+							.map(
+								(profile) =>
+									`- ${profile.id} (${profile.label}): ${profile.description || profile.label}\n  SystemPrompt: ${profile.systemPrompt.trim()}`,
+							)
+							.join("\n")
+					: "";
+			const metaLines = [
+				cwd ? `Working directory: ${cwd}` : "",
+				currentModelId(anyConfig(sessionId)) ? `Model: ${currentModelId(anyConfig(sessionId))}` : "",
+				currentThinkingLevel(anyConfig(sessionId)) ? `Thinking level: ${currentThinkingLevel(anyConfig(sessionId))}` : "",
+			].filter(Boolean);
+			const sections: Array<{ title: string; body: string }> = [
+				{
+					title: "说明",
+					body: "OpenCode 的内置核心系统提示词模板封装在二进制内部，ACP 协议不直接返回全文；以下展示本会话在 OpenCode 数据库中的实际指令快照、工作区上下文文件与子代理配置。",
+				},
+				...(metaLines.length > 0 ? [{ title: "会话上下文", body: metaLines.join("\n") }] : []),
+				...dbInfo.entries.map((entry) => ({
+					title: `OpenCode 指令快照 · ${entry.key}`,
+					body: entry.content,
+				})),
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+				...(subagentSummary ? [{ title: "子代理模板配置 (OPENCODE_CONFIG_CONTENT)", body: subagentSummary }] : []),
+			];
+			const prompt = formatPromptSections(sections);
+			return prompt !== "" ? prompt : null;
 		},
 
 		/** 用量统计：四桶来自每条 assistant 的 `info.tokens`（opencode 自己按次记账） */

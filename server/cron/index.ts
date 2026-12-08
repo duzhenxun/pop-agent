@@ -1,6 +1,6 @@
 import express, { type Response, type Router } from "express";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, isAbsolute } from "node:path";
 
 export type CronStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted" | "skipped";
@@ -32,8 +32,13 @@ export type CronJob = {
 	sessionId?: string;
 	/** 指定模型（agent 任务）；空 = 新建会话跟随项目默认、续跑则沿用该会话原来的模型 */
 	model?: string;
-	/** 这条任务属于哪个引擎（存在哪份文件就是哪份）；老数据没有这个字段时按文件所在引擎算 */
-	engine?: string;
+	/**
+	 * 所属 agent（= 它存在哪份 `cron/<agent>.json` 里）。
+	 *
+	 * 这条任务**只能由这个 agent 运行**（它绑的是那边的会话与模型）；面板里则汇总显示所有 agent 的任务。
+	 * 老数据没有这个字段时，按所在文件的文件名补上。
+	 */
+	agent: string;
 };
 export type CronRun = {
 	id: string;
@@ -47,10 +52,13 @@ export type CronRun = {
 	error?: string;
 };
 export type CronSnapshot = {
-	/** 这份任务属于哪个引擎（任务按引擎分开存，见下面的存储说明） */
-	engine: string;
+	/** 当前激活的 agent：新建任务默认归它；它的任务由它自己跑 */
+	agent: string;
+	/** 磁盘上出现过的所有 agent（面板按这个分组） */
+	agents: string[];
 	jobs: Array<CronJob & { nextRunAt: string | null }>;
-	runs: CronRun[];
+	/** 运行记录也带上归属，面板里能区分是哪边的历史 */
+	runs: Array<CronRun & { agent: string }>;
 	workspaces: string[];
 };
 export type CronService = ReturnType<typeof createCronService>;
@@ -58,8 +66,10 @@ export type CronOptions = {
 	dataDir: string;
 	execute: (job: CronJob, signal: AbortSignal) => Promise<string>;
 	workspaces?: () => string[] | Promise<string[]>;
-	/** 当前引擎（pi / codex / claude / opencode / dsh）：任务与历史按它分文件存 */
-	engine?: () => string;
+	/** 当前激活的 agent（pi / codex / claude / opencode / dsh / agy）：决定新建任务默认归谁 */
+	agent?: () => string;
+	/** 可供选择的全部 agent 列表（用于编辑器的「所属 Agent」下拉框） */
+	agents?: () => string[];
 	now?: () => Date;
 	historyCap?: number;
 	/** 调度循环自身的异常（不应该让进程静默停摆） */
@@ -69,20 +79,22 @@ export type CronOptions = {
 type State = { jobs: CronJob[]; runs: CronRun[] };
 type ParsedField = { values: Set<number>; restricted: boolean };
 /**
- * 任务存哪里：`<dataDir>/cron/<engine>.json`。
+ * 任务存哪里：**一份** `<dataDir>/cron.json`（`jobs` + `runs`），每条任务自己带一个 `agent` 字段。
  *
- * 为什么按引擎分文件（用户 2026-11-24：「定时任务，不同的 agent 要区分开，要各保存各的，不要放一块」）：
- * 一条定时任务绑定的是**那个引擎的会话与模型**（`sessionId` / `model`）——在 pi 里建的
- * `deepseek-flash` 任务拿到 codex 底下跑，只会报「打开会话失败」。混在一个文件里后，
- * 切到别的引擎会看到一堆跑不了的任务、还可能误触发。分开存之后：切引擎只会看到
- * 和调度本该引擎自己的任务，互不干扰。
+ * 演进（两个需求叠在一起）：
+ *   - 2026-11-24：「不同的 agent 要区分开」→ 当时按 `<dataDir>/cron/<agent>.json` 分文件存；
+ *   - 2026-12-08：「所有所有的 cron 应是保存在一个地方，不是每个 Agent 单独保存」→ 改回单文件，
+ *     归属从「文件位置」变成任务自己的 `agent` 字段。
+ *
+ * 执行边界：每条任务由它所属的 `agent` 对应的独立 Runtime 执行（`sessionId` / `model` 均绑定在那一边），
+ * 无论当前前台浏览哪个 agent，到点调度与手动「立即运行」都会直接路由到任务所属 agent 运行。
+ * 面板显示全部（本来就是同一份数据），新建时可选 agent（默认当前）。
  */
-const CRON_DIR = "cron";
-/** 老版本的单一文件（没有引擎归属）：首次启动时整批迁到 `pi` 那份里 */
-const LEGACY_FILE = "cron.json";
+const CRON_FILE = "cron.json";
+/** 上一版的目录（每个 agent 一份）：首次启动时整批合并进单文件，然后改名留底 */
+const LEGACY_DIR = "cron";
 /** 老任务的默认归属：历史上定时任务只可能在 pi 下建（其他引擎是后加的） */
-const LEGACY_ENGINE = "pi";
-const DEFAULT_ENGINE = "pi";
+const DEFAULT_AGENT = "pi";
 const DEFAULT_CAP = 500;
 const QUEUE_CAP = 20;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -238,7 +250,26 @@ function nextOccurrence(expression: string, timezone: string, after: Date): stri
 	}
 	return null;
 }
-function validateDraft(input: unknown, workspaces: string[], existingId?: string, engine?: string): CronJob {
+/**
+ * 老数据里的归属字段叫 `engine`，现在统一叫 `agent`：读的时候补齐并丢掉旧字段，写回去就只剩新字段。
+ * 两边都没有时按「它所在的那份文件」算（文件名就是 agent）。
+ */
+function normalizeJob(raw: CronJob, agent: string): CronJob {
+	const job = { ...raw } as CronJob & { engine?: string };
+	const owner = (job.agent as string | undefined) || job.engine || agent;
+	delete job.engine;
+	return { ...job, agent: owner };
+}
+/** 草稿里的 agent：合法就用它，没传就用调用方给的默认值 */
+function selectedAgent(raw: unknown, fallback?: string): string {
+	if (typeof raw !== "string") return fallback ?? DEFAULT_AGENT;
+	const value = raw.trim();
+	if (value === "") return fallback ?? DEFAULT_AGENT;
+	// 只接受引擎名那种形态（pi / codex / agy / claude / opencode / dsh），拼错直接报错好过静默存个跑不起来的
+	if (!/^[a-z][a-z0-9_-]*$/i.test(value)) bad("agent must be an engine name");
+	return value.toLowerCase();
+}
+function validateDraft(input: unknown, workspaces: string[], existingId?: string, agent?: string): CronJob {
 	if (!input || typeof input !== "object") bad("job body is required");
 	const value = input as Record<string, unknown>;
 	const id = existingId ?? (typeof value.id === "string" && value.id ? value.id : randomUUID());
@@ -271,8 +302,8 @@ function validateDraft(input: unknown, workspaces: string[], existingId?: string
 		allowWrites: mode === "agent" ? (value.allowWrites as boolean | undefined) === true : false,
 		sessionId: mode === "agent" ? optionalText("sessionId") : undefined,
 		model: mode === "agent" ? optionalText("model") : undefined,
-		// 记下归属引擎：文件已经按引擎分了，这一位是给「以后合并/导出」和排错看的
-		...(engine ? { engine } : {}),
+		// 所属 agent：显式传了就听（编辑器里能选），否则沿用/当前这个
+		agent: selectedAgent(value.agent, agent),
 	};
 }
 
@@ -281,28 +312,41 @@ export function createCronService(options: CronOptions) {
 	const cap = options.historyCap ?? DEFAULT_CAP;
 	let state: State = { jobs: [], runs: [] };
 	let loaded = false;
-	/** 当前内存里这份 `state` 属于哪个引擎（找不到就是 null） */
-	let loadedEngine: string | null = null;
-	/** 老 `cron.json` 的迁移只做一次（进程级，不随引擎切来切去重做） */
-	let legacyMigrated = false;
+	/** 上一版目录（每 agent 一份）的合并只做一次 */
+	let legacyMerged = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let stopped = true;
 	/** 是否正在停服务（与「还没 start」区分：后者照样可以把排队任务跑完） */
 	let stopping = false;
-	let active: { run: CronRun; controller: AbortController; job: CronJob; engine: string | null } | undefined;
-	/** 别的任务正在跑时，到点的任务在这里等着（全局只同时跑一个） */
-	const pending: { run: CronRun; job: CronJob }[] = [];
+	type ActiveEntry = { run: CronRun; controller: AbortController; job: CronJob; lane: string | null };
+	/** 当前所有在跑的任务（支持多任务并发：不同会话 / 新建会话 / 文本任务互不阻塞） */
+	const activeRuns = new Map<string, ActiveEntry>();
+	/** 仅「同一 Agent + 同一续跑会话」共享一条排队通道；不同会话不需要排队 */
+	const pendingByLane = new Map<string, Array<{ run: CronRun; job: CronJob }>>();
 	let mutation: Promise<void> = Promise.resolve();
+	let saveChain: Promise<void> = Promise.resolve();
 	const lastScheduled = new Map<string, string>();
 	let lastCheck = now().getTime();
-	const cronDir = join(options.dataDir, CRON_DIR);
-	const legacyPath = join(options.dataDir, LEGACY_FILE);
-	/** 当前引擎名（拿来决定读写哪份文件） */
-	const engineNow = (): string => {
-		const raw = (options.engine?.() ?? DEFAULT_ENGINE).trim();
-		return raw === "" ? DEFAULT_ENGINE : raw;
+	const cronFile = join(options.dataDir, CRON_FILE);
+	const legacyDir = join(options.dataDir, LEGACY_DIR);
+	/** 只有续跑同一个会话的 Agent 任务需要串行排队；其余任务返回 null 直接并发跑 */
+	const sessionLaneOf = (job: CronJob): string | null => {
+		const sid = job.mode === "agent" ? job.sessionId?.trim() : "";
+		return sid ? `${job.agent}:${sid}` : null;
 	};
-	const pathOf = (engine: string): string => join(cronDir, `${engine}.json`);
+	const isJobActive = (jobId: string): boolean => {
+		for (const entry of activeRuns.values()) if (entry.job.id === jobId) return true;
+		return false;
+	};
+	const isLaneActive = (lane: string): boolean => {
+		for (const entry of activeRuns.values()) if (entry.lane === lane) return true;
+		return false;
+	};
+	/** 当前激活的 agent 名（拿来决定哪些任务可以跑、新建时默认给谁） */
+	const agentNow = (): string => {
+		const raw = (options.agent?.() ?? DEFAULT_AGENT).trim();
+		return raw === "" ? DEFAULT_AGENT : raw;
+	};
 	const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
 		const result = mutation.then(operation);
 		mutation = result.then(
@@ -311,96 +355,82 @@ export function createCronService(options: CronOptions) {
 		);
 		return result;
 	};
-	/** 把 `state` 原样写到指定引擎的文件（原子写） */
-	async function writeState(engine: string, value: State): Promise<void> {
-		const path = pathOf(engine);
-		await mkdir(dirname(path), { recursive: true });
-		const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+	/** 把 `state` 原子写到单文件（`cron.json` 是整份读写，先写临时文件再 rename） */
+	async function writeState(value: State): Promise<void> {
+		await mkdir(dirname(cronFile), { recursive: true });
+		const temporary = `${cronFile}.${process.pid}.${randomUUID()}.tmp`;
 		await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-		await rename(temporary, path);
+		await rename(temporary, cronFile);
 	}
-	/** 读某份文件（不在就是空状态） */
-	async function readState(engine: string): Promise<State> {
+	/** 读单文件（不在就是空状态）；老数据里的 `engine` 字段一律归到 `agent` */
+	async function readState(): Promise<State> {
 		try {
-			const raw = JSON.parse(await readFile(pathOf(engine), "utf8")) as Partial<State>;
-			return { jobs: Array.isArray(raw.jobs) ? raw.jobs : [], runs: Array.isArray(raw.runs) ? raw.runs : [] };
+			const raw = JSON.parse(await readFile(cronFile, "utf8")) as Partial<State>;
+			const jobs = (Array.isArray(raw.jobs) ? raw.jobs : []).map((job) => normalizeJob(job, DEFAULT_AGENT));
+			return { jobs, runs: Array.isArray(raw.runs) ? raw.runs : [] };
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 			return { jobs: [], runs: [] };
 		}
 	}
 	/**
-	 * 老的单文件 `cron.json` → `<dataDir>/cron/pi.json`。
+	 * 上一版的 `<dataDir>/cron/<agent>.json`（每个 agent 一份）→ 合并进单文件。
 	 *
-	 * 只做一次：迁完把老文件改名成 `cron.json.migrated`（不删，留个底），
-	 * 否则每切一次引擎都会把同一批任务又合并一遍。
+	 * 只做一次：合并后把目录改名成 `cron-legacy/`（不删，留个底），
+	 * 否则下次启动、或者用户又新建一个空文件，都会把同一批任务再合一遍。
+	 * 单个文件读坏了只跳过它，不拖整个迁移。
 	 */
-	async function migrateLegacy(): Promise<void> {
-		if (legacyMigrated) return;
-		legacyMigrated = true;
-		let raw: string;
+	async function mergeLegacyDir(): Promise<void> {
+		if (legacyMerged) return;
+		legacyMerged = true;
+		let names: string[];
 		try {
-			raw = await readFile(legacyPath, "utf8");
+			names = await readdir(legacyDir);
 		} catch {
 			return;
 		}
-		let parsed: Partial<State>;
-		try {
-			parsed = JSON.parse(raw) as Partial<State>;
-		} catch {
-			// 手改坏了：不拖服务下水，但也不要反复重试
-			options.onError?.(new Error(`无法迁移旧的 cron.json（JSON 解析失败）：${legacyPath}`));
-			return;
+		const merged: State = await readState();
+		for (const name of names.filter((item) => item.endsWith(".json"))) {
+			const agent = name.slice(0, -5);
+			if (agent === "" || agent.includes(".")) continue;
+			try {
+				const raw = JSON.parse(await readFile(join(legacyDir, name), "utf8")) as Partial<State>;
+				for (const job of Array.isArray(raw.jobs) ? raw.jobs : []) {
+					if (merged.jobs.some((old) => old.id === job.id)) continue;
+					merged.jobs.push(normalizeJob(job, agent));
+				}
+				if (Array.isArray(raw.runs)) merged.runs.push(...raw.runs);
+			} catch (e) {
+				options.onError?.(e);
+			}
 		}
-		const jobs = (Array.isArray(parsed.jobs) ? parsed.jobs : []).map((job) => ({ ...job, engine: LEGACY_ENGINE }));
-		const runs = Array.isArray(parsed.runs) ? parsed.runs : [];
-		const target = await readState(LEGACY_ENGINE);
-		const merged: State = {
-			jobs: [...target.jobs.filter((job) => !jobs.some((old) => old.id === job.id)), ...jobs],
-			runs: [...target.runs, ...runs].slice(-cap),
-		};
-		await writeState(LEGACY_ENGINE, merged);
-		await rename(legacyPath, `${legacyPath}.migrated`);
+		merged.runs = merged.runs.slice(-cap);
+		await writeState(merged);
+		// 改名留底：失败了也不影响（下次启动时 cron.json 已存在，不会重复合并）
+		await rename(legacyDir, `${legacyDir}-legacy`).catch(() => undefined);
 	}
 	/**
-	 * 确保内存里装的是**当前引擎**那一份。
+	 * 确保内存里装的是单文件那份（只有第一次真读盘）。
 	 *
-	 * 切引擎时（用户改了引擎设置）：先把旧引擎的状态落盘，再把它在跑/排队的任务收尾
-	 * —— 那些任务绑的是旧引擎的会话与模型，继续跑只会报错，也存在别人名下。
+	 * 任务按所属 agent 在各自独立 Runtime 中运行：前台切 agent 不会打断后台在跑或排队的定时任务。
 	 */
 	async function load(): Promise<void> {
-		const engine = engineNow();
-		if (loaded && loadedEngine === engine) return;
-		await migrateLegacy();
-		if (loaded && loadedEngine !== null && loadedEngine !== engine) {
-			settleForSwitch();
-			await writeState(loadedEngine, state);
-		}
-		const next = await readState(engine);
-		// 老数据里没有 engine 字段的，按它所在的文件补上
-		state = { jobs: next.jobs.map((job) => ({ ...job, engine })), runs: next.runs };
-		loadedEngine = engine;
+		if (loaded) return;
+		await mergeLegacyDir();
+		state = await readState();
 		loaded = true;
 	}
-	/** 换引擎/停服时把在跑与排队中的任务收尾（不落盘：调用方负责） */
-	function settleForSwitch(): void {
-		const at = now().toISOString();
-		while (pending.length > 0) {
-			const queued = pending.shift();
-			if (!queued) break;
-			queued.run.status = "skipped";
-			queued.run.error = "engine switched";
-			queued.run.finishedAt = at;
-		}
-		if (active) {
-			active.run.status = "interrupted";
-			active.run.finishedAt = at;
-			active.controller.abort();
-			active = undefined;
-		}
-	}
-	async function save(): Promise<void> {
-		await writeState(loadedEngine ?? engineNow(), state);
+	/** 串行落盘：多条任务并发收尾时按顺序写最新内存快照，避免旧快照反覆盖新快照 */
+	function save(): Promise<void> {
+		const next = saveChain.then(
+			() => writeState(state),
+			() => writeState(state),
+		);
+		saveChain = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		return next;
 	}
 	async function workspaces(): Promise<string[]> {
 		return [
@@ -422,6 +452,7 @@ export function createCronService(options: CronOptions) {
 			// 用「上次检查到现在」的窗口取一次下次时间：tick 被拖慢时也不会漏掉
 			// （窗口放宽两分钟 + lastScheduled 去重，避免分钟边界上漏拍或重复）
 			const windowStart = new Date(Math.min(lastCheck, current.getTime()) - 120000);
+			// 所有已启用的任务到点都会触发，执行时由 execute 路由到各自所属的 agent
 			for (const job of state.jobs.filter((x) => x.enabled)) {
 				const due = nextOccurrence(job.expression, job.timezone, windowStart);
 				if (due && new Date(due) <= current && lastScheduled.get(job.id) !== due) {
@@ -455,33 +486,35 @@ export function createCronService(options: CronOptions) {
 		state.runs.push(run);
 		state.runs = state.runs.slice(-cap);
 		// 同一个任务上一轮还没跑完：跳过这一轮，不叠加
-		if (active && active.job.id === job.id) return skip(run, "previous run is still in progress");
-		if (active) {
-			// 别的任务在跑：排队，一轮跑完接着跑（上限防病态排期把内存撑爆）
-			if (pending.length >= QUEUE_CAP) return skip(run, "queue is full");
-			pending.push({ run, job });
+		if (isJobActive(job.id)) return skip(run, "previous run is still in progress");
+		const lane = sessionLaneOf(job);
+		if (lane !== null && isLaneActive(lane)) {
+			// 只有续跑同一个会话时才排队：避免并发往同一会话发两轮消息
+			const queue = pendingByLane.get(lane) ?? [];
+			if (queue.some((item) => item.job.id === job.id)) return skip(run, "previous run is already queued");
+			if (queue.length >= QUEUE_CAP) return skip(run, "queue is full");
+			queue.push({ run, job });
+			pendingByLane.set(lane, queue);
 			await save();
 			return run;
 		}
-		await begin(run, job);
+		await begin(run, job, lane);
 		return run;
 	}
-	async function begin(run: CronRun, job: CronJob): Promise<void> {
+	async function begin(run: CronRun, job: CronJob, lane: string | null): Promise<void> {
 		run.status = "running";
 		run.startedAt = now().toISOString();
 		const controller = new AbortController();
-		const engine = loadedEngine;
-		active = { run, controller, job, engine };
+		activeRuns.set(run.id, { run, controller, job, lane });
 		await save();
 		// 后台跑的这一轮没人 await：落盘/执行出错必须自己接住，不能变成未处理拒绝
-		void executeRun(run, controller, job, engine).catch((e: unknown) => options.onError?.(e));
+		void executeRun(run, controller, job, lane).catch((e: unknown) => options.onError?.(e));
 	}
 	async function executeRun(
 		run: CronRun,
 		controller: AbortController,
 		job: CronJob,
-		/** 这一轮属于哪个引擎：跑到一半用户切了引擎，这一轮的结果不能写进别人的文件 */
-		engine: string | null,
+		lane: string | null,
 	): Promise<void> {
 		try {
 			const result = await options.execute(job, controller.signal);
@@ -496,29 +529,40 @@ export function createCronService(options: CronOptions) {
 			}
 		}
 		run.finishedAt ??= now().toISOString();
-		if (loadedEngine !== engine) return; // 已经切到别的引擎：这一轮的收尾归旧引擎的文件管
-		active = undefined;
+		activeRuns.delete(run.id);
 		state.runs = state.runs.slice(-cap);
 		await save();
-		// 一轮跑完再放行排队中的下一个（全局同时只跑一个）
-		const next = pending.shift();
+		// 同会话通道上一轮跑完后，放行该会话队列里的下一条
+		if (lane === null) return;
+		const queue = pendingByLane.get(lane);
+		if (!queue || queue.length === 0) return;
+		const next = queue.shift();
+		if (queue.length === 0) pendingByLane.delete(lane);
 		if (!next) return;
 		if (stopping) await skip(next.run, "service is stopping");
-		else await begin(next.run, next.job);
+		else await begin(next.run, next.job, lane);
 	}
 	async function snapshot(): Promise<CronSnapshot> {
 		await load();
-		const ws = await workspaces();
+		const ws = [
+			...new Set([...(await workspaces()), ...state.jobs.map((job) => job.workspace).filter((x) => isAbsolute(x))]),
+		];
 		const current = now();
-		return {
-			engine: loadedEngine ?? engineNow(),
-			jobs: state.jobs.map((job) => ({
+		const mine = agentNow();
+		// 全部任务都在同一份数据里：只算下次时间、把当前 agent 的排前面
+		const jobs = state.jobs
+			.map((job) => ({
 				...job,
 				nextRunAt: job.enabled ? nextOccurrence(job.expression, job.timezone, current) : null,
-			})),
-			runs: [...state.runs].reverse(),
-			workspaces: ws,
-		};
+			}))
+			.sort((a, b) => Number(b.agent === mine) - Number(a.agent === mine));
+		const runs = [...state.runs].reverse().map((run) => ({
+			...run,
+			agent: state.jobs.find((job) => job.id === run.jobId)?.agent ?? mine,
+		}));
+		// 下拉框要列出「能选哪些 agent」：当前激活的排第一，加上已注册引擎与已有任务的归属去重
+		const agents = [...new Set([mine, ...(options.agents?.() ?? []), ...jobs.map((job) => job.agent)])];
+		return { agent: mine, agents, jobs, runs, workspaces: ws };
 	}
 	return {
 		async start() {
@@ -528,6 +572,19 @@ export function createCronService(options: CronOptions) {
 				stopping = false;
 				// 重置检查窗口：停机期间错过的不补跑
 				lastCheck = now().getTime();
+				const bootAt = now().toISOString();
+				// 上次进程异常退出遗留的 running/queued 记录已无对应在跑任务，启动时收尾避免界面永久卡在运行中
+				for (const run of state.runs) {
+					if (run.status === "running" && !activeRuns.has(run.id)) {
+						run.status = "interrupted";
+						run.error ??= "service restarted";
+						run.finishedAt ??= bootAt;
+					} else if (run.status === "queued") {
+						run.status = "skipped";
+						run.error ??= "service restarted";
+						run.finishedAt ??= bootAt;
+					}
+				}
 				for (const job of state.jobs) {
 					try {
 						parseExpression(job.expression);
@@ -549,18 +606,23 @@ export function createCronService(options: CronOptions) {
 				if (timer) clearTimeout(timer);
 				timer = undefined;
 				// 排队中的任务不再启动，如实记成跳过
-				while (pending.length > 0) {
-					const queued = pending.shift();
-					if (!queued) break;
-					queued.run.status = "skipped";
-					queued.run.error = "service is stopping";
-					queued.run.finishedAt = now().toISOString();
+				const stoppedAt = now().toISOString();
+				for (const queue of pendingByLane.values()) {
+					while (queue.length > 0) {
+						const queued = queue.shift();
+						if (!queued) break;
+						queued.run.status = "skipped";
+						queued.run.error = "service is stopping";
+						queued.run.finishedAt = stoppedAt;
+					}
 				}
-				if (active) {
-					active.run.status = "interrupted";
-					active.run.finishedAt = now().toISOString();
-					active.controller.abort();
+				pendingByLane.clear();
+				for (const entry of activeRuns.values()) {
+					entry.run.status = "interrupted";
+					entry.run.finishedAt = stoppedAt;
+					entry.controller.abort();
 				}
+				activeRuns.clear();
 				await save();
 			});
 			await mutation;
@@ -571,7 +633,8 @@ export function createCronService(options: CronOptions) {
 		async create(input: unknown) {
 			return serialize(async () => {
 				await load();
-				const job = validateDraft(input, await workspaces(), undefined, engineNow());
+				// 编辑器里选了的 agent 优先，没选就是当前这个
+				const job = validateDraft(input, await workspaces(), undefined, agentNow());
 				if (state.jobs.some((x) => x.id === job.id)) bad("job id already exists");
 				state.jobs.push(job);
 				await save();
@@ -581,8 +644,12 @@ export function createCronService(options: CronOptions) {
 		async update(id: string, input: unknown) {
 			return serialize(async () => {
 				await load();
-				if (!state.jobs.some((x) => x.id === id)) bad("job not found");
-				const job = validateDraft(input, await workspaces(), id, engineNow());
+				const existing = state.jobs.find((x) => x.id === id);
+				if (!existing) bad("job not found");
+				// 允许沿用该任务原本已保存的工作目录（例如在另一个 Agent 视图下暂停/编辑它）
+				const allowedWorkspaces = [...new Set([...(await workspaces()), existing.workspace])];
+				// 归属不传就沿用原来的（改个名字不应该静默把它换成当前 agent）
+				const job = validateDraft(input, allowedWorkspaces, id, existing.agent);
 				state.jobs = state.jobs.map((x) => (x.id === id ? job : x));
 				await save();
 				return job;
@@ -623,7 +690,10 @@ export type CronOptionsData = {
 	models: Array<{ id: string; label: string }>;
 };
 
-export function createCronRouter(service: CronService, extras: { options?: () => CronOptionsData } = {}): Router {
+export function createCronRouter(
+	service: CronService,
+	extras: { options?: (agent?: string) => CronOptionsData | Promise<CronOptionsData> } = {},
+): Router {
 	const router = express.Router();
 	const failure = (res: Response, error: unknown) => res.status(400).json({ error: errorText(error) });
 	router.get("/", async (_req, res) => {
@@ -633,10 +703,12 @@ export function createCronRouter(service: CronService, extras: { options?: () =>
 			failure(res, e);
 		}
 	});
-	/** 编辑器里的「会话 / 模型」候选（agent 任务用）；没注入就给空表，界面自然只显示「新建会话」 */
-	router.get("/options", (_req, res) => {
+	/** 编辑器里的「会话 / 模型」候选（agent 任务用）；按 agent 取，拿不到就给空表 */
+	router.get("/options", async (req, res) => {
 		try {
-			res.json(extras.options?.() ?? { sessions: [], models: [] });
+			const agent =
+				typeof req.query.agent === "string" && req.query.agent.trim() !== "" ? req.query.agent.trim() : undefined;
+			res.json((await extras.options?.(agent)) ?? { sessions: [], models: [] });
 		} catch (e) {
 			failure(res, e);
 		}

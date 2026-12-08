@@ -454,6 +454,28 @@
 	color: var(--accent);
 }
 
+/* 点下去到新一批回来之间：按钮转起来、旧胶囊淡下去 —— 让「点了」这件事看得见 */
+.newchat-quick-row.is-refreshing .newchat-chip-ai {
+	opacity: 0.45;
+	transition: opacity 0.15s ease;
+}
+
+.newchat-chip-refresh.is-loading {
+	color: var(--accent);
+	cursor: progress;
+}
+
+.newchat-chip-refresh.is-loading > span {
+	display: inline-block;
+	animation: newchat-chip-spin 0.9s linear infinite;
+}
+
+@keyframes newchat-chip-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
 @keyframes newchat-chip-breathe {
 	50% {
 		opacity: 0.55;
@@ -462,6 +484,10 @@
 
 @media (prefers-reduced-motion: reduce) {
 	.newchat-chip-wait {
+		animation: none;
+	}
+
+	.newchat-chip-refresh.is-loading > span {
 		animation: none;
 	}
 }

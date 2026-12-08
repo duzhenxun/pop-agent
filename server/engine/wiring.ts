@@ -152,18 +152,20 @@ export function createEngineWiring(options: {
 	 * 顺序 = 工作台生成的系统提示 patch → 环境变量里显式给的 → 用户目录里的 `*.yml`（按文件名）。
 	 */
 	const patchDir = options.dshPatchDir;
+	const buildDshGuidance = (): string => {
+		const plan = subagentPolicy();
+		return [
+			suggestionGuidance(options.thinkCount?.() ?? null),
+			NARRATE_GUIDANCE,
+			...(options.acpMcpServers ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(options.subagentAgentDir ? [dshSubagentGuidance(plan)] : []),
+		].join("\n\n");
+	};
 	const buildDshPatchFiles = (): string[] => {
 		const plan = subagentPolicy();
-		const suggestionPatchFile = writeDshSuggestionPatch(
-			join(tmpdir(), "pop-agent"),
-			[
-				suggestionGuidance(options.thinkCount?.() ?? null),
-				NARRATE_GUIDANCE,
-				...(options.acpMcpServers ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
-				...(options.subagentAgentDir ? [dshSubagentGuidance(plan)] : []),
-			].join("\n\n"),
-			{ subagentsEnabled: plan.enabled },
-		);
+		const suggestionPatchFile = writeDshSuggestionPatch(join(tmpdir(), "pop-agent"), buildDshGuidance(), {
+			subagentsEnabled: plan.enabled,
+		});
 		return [
 			suggestionPatchFile,
 			...(options.dshPatches ?? []),
@@ -299,8 +301,19 @@ export function createEngineWiring(options: {
 		...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
 		...(options.acpMcpServers ? { acpMcpServers: options.acpMcpServers } : {}),
 		...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
-		codex: { client: codexClient, bin: options.codexBin, subagentPolicy: codexSubagentPolicy },
-		dsh: { client: dshClient, bin: options.dshBin, model: defaultModel },
+		codex: {
+			client: codexClient,
+			bin: options.codexBin,
+			home: options.codexHome,
+			subagentPolicy: codexSubagentPolicy,
+		},
+		dsh: {
+			client: dshClient,
+			bin: options.dshBin,
+			home: options.dshHome,
+			model: defaultModel,
+			systemPromptFallback: buildDshGuidance,
+		},
 		opencode: {
 			client: opencodeClient,
 			bin: options.opencodeBin,

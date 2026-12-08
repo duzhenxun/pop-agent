@@ -26,7 +26,7 @@ import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { NewChatButton } from "./NewChatButton.tsx";
 import { SideToggle } from "./SideToggle.tsx";
 import { useBrandName } from "../use-brand-name.ts";
-import { useT } from "../use-language.ts";
+import { tNow, useT } from "../use-language.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
 import {
 	SESSIONS_PER_PROJECT_DEFAULT,
@@ -41,6 +41,39 @@ import { useUnseenMarks } from "../use-unseen-finish.ts";
 import { insertBefore, rankSessions, withProjectOrder, withSessionFirst } from "../session-order.ts";
 // 多选（Shift 连选 / Ctrl·⌘ 加减选）的算术 —— 纯函数在 session-selection.ts
 import { pruneSelection, rangeSelection, toggleSelection } from "../session-selection.ts";
+
+const SEARCH_EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatSearchTime(ts: number): string {
+	if (!Number.isFinite(ts) || ts <= 0) return "";
+	const date = new Date(ts);
+	const month = date.getMonth();
+	const day = date.getDate();
+	const hh = String(date.getHours()).padStart(2, "0");
+	const mm = String(date.getMinutes()).padStart(2, "0");
+	return tNow(`${month + 1}月${day}日 ${hh}:${mm}`, `${SEARCH_EN_MONTHS[month]} ${day} ${hh}:${mm}`);
+}
+
+function highlightSearchTokens(text: string, tokens: string[]) {
+	if (!text || tokens.length === 0) return text;
+	const escaped = tokens
+		.filter(Boolean)
+		.sort((a, b) => b.length - a.length)
+		.map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+	if (escaped.length === 0) return text;
+	const re = new RegExp(`(${escaped.join("|")})`, "gi");
+	const parts = text.split(re);
+	if (parts.length <= 1) return text;
+	return parts.map((part, idx) =>
+		idx % 2 === 1 ? (
+			<mark key={idx} className="sidebar-search-mark">
+				{part}
+			</mark>
+		) : (
+			part
+		),
+	);
+}
 
 /**
  * 会话侧栏（ADR-0021 §1/§2）：**只有项目分组**，每个项目可展开/收起，
@@ -981,6 +1014,19 @@ function SidebarInner({
 			>
 				{searchOpen ? (
 					<div className="sidebar-session-search">
+						<svg
+							className="sidebar-session-search-icon"
+							viewBox="0 0 16 16"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth={1.6}
+							strokeLinecap="round"
+							strokeLinejoin="round"
+							aria-hidden="true"
+						>
+							<circle cx="7.2" cy="7.2" r="4.6" />
+							<path d="M10.7 10.7 13.8 13.8" />
+						</svg>
 						<input
 							ref={searchInputRef}
 							type="text"
@@ -1017,16 +1063,19 @@ function SidebarInner({
 					const trimmedQuery = searchQuery.trim().toLowerCase();
 					if (!searchOpen || !trimmedQuery) return null;
 					const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
-					const matches = allGroups.flatMap((project) => {
-						const projLabel = aliases[project.cwd] || project.name || t("未分组", "Ungrouped");
-						return project.sessions
-							.filter((session) => !sessionPrefs.archived.includes(session.id))
-							.filter((session) => {
-								const hay = `${session.title || ""} ${projLabel}`.toLowerCase();
-								return tokens.every((tok) => hay.includes(tok));
-							})
-							.map((session) => ({ session, projLabel }));
-					});
+					const matches = allGroups
+						.flatMap((project) => {
+							const projLabel = aliases[project.cwd] || project.name || t("未分组", "Ungrouped");
+							return project.sessions
+								.filter((session) => !sessionPrefs.archived.includes(session.id))
+								.filter((session) => {
+									const title = titleOf(session) || "";
+									const hay = `${title} ${projLabel}`.toLowerCase();
+									return tokens.every((tok) => hay.includes(tok));
+								})
+								.map((session) => ({ session, projLabel, displayTitle: titleOf(session) }));
+						})
+						.sort((a, b) => (b.session.updatedAt ?? 0) - (a.session.updatedAt ?? 0));
 					if (matches.length === 0) {
 						return (
 							<div className="sidebar-empty">
@@ -1034,35 +1083,56 @@ function SidebarInner({
 							</div>
 						);
 					}
+					const shown = matches.slice(0, 60);
 					return (
-						<div className="proj-sessions">
-							{matches.slice(0, 60).map(({ session, projLabel }) => {
-								const isActive = session.id === activeId;
-								const isRunning = runningIds.includes(session.id);
-								return (
-									<div
-										key={`search-${session.id}`}
-										className={`session-row${isActive ? " session-row-active" : ""}`}
-										role="button"
-										tabIndex={0}
-										onClick={() => void switchConversation(session.id)}
-										onKeyDown={(event) => {
-											if (event.key === "Enter" || event.key === " ") {
-												event.preventDefault();
+						<div className="sidebar-search-results">
+							<div className="sidebar-search-summary">
+								{matches.length > shown.length
+									? t(`显示前 ${shown.length} / 共 ${matches.length} 条`, `Showing ${shown.length} of ${matches.length}`)
+									: t(`找到 ${matches.length} 条会话`, `${matches.length} matching sessions`)}
+							</div>
+							<div className="sidebar-search-list" role="list">
+								{shown.map(({ session, projLabel, displayTitle }) => {
+									const isActive = session.id === activeId;
+									const isRunning = runningIds.includes(session.id);
+									const titleText = displayTitle || t("未命名会话", "Untitled");
+									const timeText = formatSearchTime(session.updatedAt);
+									return (
+										<button
+											type="button"
+											key={`search-${session.id}`}
+											role="listitem"
+											className={`sidebar-search-item${isActive ? " sidebar-search-item-active" : ""}`}
+											title={[
+												titleText,
+												timeText ? `${t("最后修改：", "Last modified: ")}${timeText}` : "",
+												projLabel,
+											]
+												.filter(Boolean)
+												.join("\n")}
+											onClick={() => {
+												clearUnseen(session.id);
 												void switchConversation(session.id);
-											}
-										}}
-									>
-										{isRunning ? <span className="session-run-dot" aria-hidden="true" /> : null}
-										<span className="session-title" title={session.title || t("未命名会话", "Untitled")}>
-											{session.title || t("未命名会话", "Untitled")}
-										</span>
-										<span className="sidebar-search-proj" title={projLabel}>
-											{projLabel}
-										</span>
-									</div>
-								);
-							})}
+											}}
+										>
+											<div className="sidebar-search-title-row">
+												{isRunning ? <span className="sidebar-search-run-dot" aria-hidden="true" /> : null}
+												<span className="sidebar-search-title">{highlightSearchTokens(titleText, tokens)}</span>
+											</div>
+											<div className="sidebar-search-meta">
+												<span className="sidebar-search-proj" title={projLabel}>
+													{highlightSearchTokens(projLabel, tokens)}
+												</span>
+												{isRunning ? (
+													<span className="sidebar-search-running">{t("运行中", "Running")}</span>
+												) : timeText ? (
+													<span className="sidebar-search-time">{timeText}</span>
+												) : null}
+											</div>
+										</button>
+									);
+								})}
+							</div>
 						</div>
 					);
 				})()}

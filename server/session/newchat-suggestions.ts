@@ -26,6 +26,12 @@ export type NewChatSuggestInput = {
 	language: "zh" | "en";
 	/** 要几条（1~5，默认 4） */
 	count: number;
+	/**
+	 * 「换一批」时客户端带上的上一排按钮文字。
+	 * 不传这个，模型拿到的线索一模一样，多半只会把同样四句换个说法再给一遍 ——
+	 * 用户点了「换一批」，看到的东西却没变，就是「这个刷新没有反应」。
+	 */
+	avoid: string[];
 };
 
 export type NewChatSuggestResult =
@@ -33,6 +39,8 @@ export type NewChatSuggestResult =
 
 const MAX_HINTS = 12;
 const MAX_HINT_CHARS = 200;
+const MAX_AVOID = 8;
+const MAX_AVOID_CHARS = 40;
 const MIN_COUNT = 1;
 const MAX_COUNT = 5;
 
@@ -43,7 +51,7 @@ export const NEWCHAT_SUGGEST_SYSTEM = [
 	"按钮文字要短（中文 ≤ 12 个字，英文 ≤ 5 个词），像同类工具里那排胶囊；完整指令写进 prompt=，要具体、能直接执行。",
 	"结合给到的线索：用户最近在这个项目里聊的内容、工作区状态（有没有未提交改动）、可用的模板与技能。",
 	"贴近用户习惯：优先顺着「他最近在做的那件事」往下推，不要泛泛的「梳理项目结构」「继续」。",
-	"每次给不同的角度，不要和参考里已经出现过的重复。",
+	"每次给不同的角度；如果给了「已经给过」的清单，这些一条都不要重复（同义改写也算重复），换到别的方向去。",
 ].join("\n");
 
 /** 输入归一化：类型、空白、长度都在这里收口（坏值一律不抛） */
@@ -63,7 +71,16 @@ export function normalizeNewChatSuggestInput(
 	const language = input.language === "en" ? "en" : "zh";
 	const rawCount = typeof input.count === "number" ? input.count : Number(input.count);
 	const count = Number.isFinite(rawCount) ? Math.min(MAX_COUNT, Math.max(MIN_COUNT, Math.round(rawCount))) : 4;
-	return { workspace, hints, language, count };
+	const rawAvoid = Array.isArray(input.avoid) ? input.avoid : [];
+	const avoid: string[] = [];
+	for (const item of rawAvoid) {
+		if (typeof item !== "string") continue;
+		const text = item.replace(/\s+/g, " ").trim();
+		if (text === "" || avoid.includes(text)) continue;
+		avoid.push([...text].slice(0, MAX_AVOID_CHARS).join(""));
+		if (avoid.length >= MAX_AVOID) break;
+	}
+	return { workspace, hints, language, count, avoid };
 }
 
 /** 拼给模型的那段用户消息：目录名 + 线索清单 + 要几条 */
@@ -73,6 +90,12 @@ export function buildNewChatSuggestPrompt(input: NewChatSuggestInput): string {
 	lines.push(input.language === "en" ? "Context for the suggestions:" : "下面是这个新会话的上下文：");
 	if (name !== "") lines.push(input.language === "en" ? `- workspace: ${name}` : `- 工作区：${name}`);
 	for (const hint of input.hints) lines.push(`- ${hint}`);
+	if (input.avoid.length > 0) {
+		// 留给模型一个「这些已经有了」的负向约束：换了措辞也算重复
+		lines.push("");
+		lines.push(input.language === "en" ? "Already offered (never repeat these, reworded or not):" : "已经给过用户的（一条都不要重复，换个说法也算重复）：");
+		for (const avoid of input.avoid) lines.push(`- ${avoid}`);
+	}
 	lines.push("");
 	lines.push(
 		input.language === "en"

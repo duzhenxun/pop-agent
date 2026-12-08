@@ -60,6 +60,8 @@ import { createAgyClient, resolveAgyDataLocation, type AgyClient, type AgyDataLo
 import { syncAgySessionProject } from "./agy-project-sync.js";
 import { withProbeCwd } from "./catalog-probe.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
@@ -67,6 +69,7 @@ import { isScratchCwd } from "./scratch.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { agySubagentGuidance, type SubagentPolicy } from "../subagents/policy.js";
 import { createAgySubagents } from "./agy-subagents.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 
 type Binding = {
 	engineSessionId: string;
@@ -74,6 +77,8 @@ type Binding = {
 	live: boolean;
 	ephemeral?: boolean;
 	config: AgyConfigOption[];
+	/** 本次建会话 / resume 实际通过 `_meta.antigravity.systemPrompt.append` 注入的附加系统提示词 */
+	appendPrompt?: string;
 };
 
 type ActiveTurn = {
@@ -257,6 +262,7 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 			});
 			applyConfig(binding, loaded?.configOptions);
 		}
+		binding.appendPrompt = appendPrompt;
 		binding.live = true;
 		return binding;
 	};
@@ -433,6 +439,7 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 					cwd: sessionOptions.workspace,
 					live: true,
 					config: forked.configOptions ?? [],
+					appendPrompt,
 				};
 				bindings.set(forkedEngineId, forkedBinding);
 				byEngineSession.set(forkedEngineId, forkedEngineId);
@@ -463,6 +470,7 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 				live: true,
 				...(sessionOptions.ephemeral ? { ephemeral: true } : {}),
 				config: created.configOptions ?? [],
+				appendPrompt,
 			};
 			bindings.set(engineSessionId, binding);
 			byEngineSession.set(engineSessionId, engineSessionId);
@@ -776,6 +784,36 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {
 			return transcriptToTranscript(entriesOf(sessionId));
+		},
+
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			if (!binding) return null;
+			const mcpServers = binding.ephemeral ? [] : (options.mcpServers?.(sessionId) ?? []);
+			const appendPrompt = binding.appendPrompt ?? buildAppendPrompt(mcpServers.length > 0);
+			const contextFiles = collectContextFiles(binding.cwd, {
+				globalFiles: [join(homedir(), ".gemini", "GEMINI.md")],
+				workspaceFiles: ["GEMINI.md", "AGENTS.md"],
+				workspaceRuleDirs: [".agent/rules", ".agents/rules"],
+			});
+			const cfg = anyConfig(sessionId);
+			const model = currentModelId(cfg);
+			const thinking = currentThinkingLevel(cfg);
+			const metaLines = [
+				binding.cwd ? `Working directory: ${binding.cwd}` : "",
+				model ? `Model: ${model}` : "",
+				thinking ? `Thinking level: ${thinking}` : "",
+			].filter(Boolean);
+			const prompt = formatPromptSections([
+				{
+					title: "说明",
+					body: "Antigravity（agy acp）的官方内置基础系统提示词未通过 ACP 对外暴露；以下展示本会话通过 _meta.antigravity.systemPrompt.append 注入的附加系统提示词与上下文规则文件。",
+				},
+				...(metaLines.length > 0 ? [{ title: "会话上下文", body: metaLines.join("\n") }] : []),
+				{ title: "附加系统提示词 (_meta.antigravity.systemPrompt.append)", body: appendPrompt },
+				{ title: "上下文与规则文件 (GEMINI.md / AGENTS.md / rules)", body: formatContextFiles(contextFiles) },
+			]);
+			return prompt !== "" ? prompt : null;
 		},
 
 		async sessionStats(sessionId) {

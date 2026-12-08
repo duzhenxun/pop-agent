@@ -476,11 +476,10 @@ export type EngineCapabilities = {
 	 */
 	historyExport?: boolean;
 	/**
-	 * 能不能看**这次运行实际拼出的系统提示词**（AGENTS.md / 技能 / 本次附加段都已拼进去）。
+	 * 能不能看**这次运行实际拼出或注入的系统提示词**（AGENTS.md / CLAUDE.md / GEMINI.md / 技能 / 附加段等）。
 	 *
-	 * 只有 pi 有：提示词由它的 resourceLoader 现拼，SDK 暴露 `session.systemPrompt`。
-	 * 其它引擎（codex / claude / dsh / opencode）的提示词在自己进程里，我们看不到 →
-	 * 不写 = 不支持，界面不画那颗按钮。
+	 * 所有引擎均可提供：pi 直接返回 SDK 拼完的全文；codex / dsh 优先读原生 rollout / v4 日志里的真实系统指令；
+	 * opencode / claude / agy 展示工作台注入的附加系统提示词、数据库指令快照与加载的上下文规则文件。
 	 */
 	systemPrompt?: boolean;
 };

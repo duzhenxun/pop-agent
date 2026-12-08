@@ -288,7 +288,7 @@ export function NewChatQuickBar({
 	if (aiReady || aiLoading) {
 		return (
 			<section className="newchat-quick" aria-label={t("为你推荐的开场", "Suggested openers")}>
-				<div className="newchat-quick-row">
+				<div className={`newchat-quick-row${aiLoading || suggestions.loading ? " is-refreshing" : ""}`}>
 					{priorityChips}
 					{aiReady
 						? suggestions.items.map((item) => (
@@ -314,14 +314,17 @@ export function NewChatQuickBar({
 							<span className="newchat-chip-label">{t("按你的习惯推荐…", "Suggesting from your habits…")}</span>
 						</span>
 					) : null}
-					{/* 换一批：重新生成（每次都不同）。加载中禁用，避免叠几次模型调用 */}
+					{/* 换一批：重新生成（每次都不同）。请求在飞时按钮转起来并禁用 —— 点完一定要有反应，
+					    否则用户看到的就是「点了没动静」 */}
 					{aiReady ? (
 						<button
 							type="button"
-							className="newchat-chip newchat-chip-refresh"
+							className={`newchat-chip newchat-chip-refresh${suggestions.loading ? " is-loading" : ""}`}
+							disabled={suggestions.loading}
+							aria-busy={suggestions.loading}
 							onClick={suggestions.refresh}
-							title={t("换一批", "Shuffle")}
-							aria-label={t("换一批", "Shuffle")}
+							title={suggestions.loading ? t("正在换一批…", "Shuffling…") : t("换一批", "Shuffle")}
+							aria-label={suggestions.loading ? t("正在换一批", "Shuffling") : t("换一批", "Shuffle")}
 						>
 							<span aria-hidden="true">↻</span>
 						</button>

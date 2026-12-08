@@ -5,8 +5,9 @@
  * 真的导出过才在里面，而且它还埋在长页面顶部；改完 AGENTS.md / 技能之后想确认
  * 「模型到底收到了什么」，最顺手的动作就是点一下底部那颗按钮。
  *
- * 内容由 `/api/sessions/<id>/system-prompt` 现取（服务端问引擎的
- * `session.systemPrompt`，是 pi 的 resourceLoader 拼完的全文，不是我们抄的一份）。
+ * 内容由 `/api/sessions/<id>/system-prompt` 现取（服务端向当前引擎读取本次会话的
+ * 系统提示词：pi 为 resourceLoader 拼完的全文，codex / dsh 优先读取落盘的真实系统指令，
+ * opencode / claude / agy 展示附加系统提示词、指令快照与上下文文件）。
  * 拿不到时**明说为什么**（引擎不提供 / 会话没打开），不画一块空白。
  *
  * 为什么要 `active`：右侧面板的标签是**常驻挂载**的（`preview-slot-hidden` 只隐藏不卸载，
@@ -16,12 +17,14 @@
  */
 import { useEffect, useState } from "react";
 import { CopyButton } from "./CopyButton.tsx";
+import { useAppSelector } from "../store.ts";
 import { useT } from "../use-language.ts";
 
 type View = { status: "loading" } | { status: "ready"; prompt: string } | { status: "error"; message: string };
 
 export function SystemPromptView({ conversationId, active = true }: { conversationId: string | null; active?: boolean }) {
 	const t = useT();
+	const engine = useAppSelector((state) => state.snapshot?.engine ?? "");
 	const [view, setView] = useState<View>({ status: "loading" });
 	/** 重读次数：会话刚切过去、提示词还取不到时，不用关标签重开，点一下「重读」就行 */
 	const [reloadSeq, setReloadSeq] = useState(0);
@@ -56,7 +59,7 @@ export function SystemPromptView({ conversationId, active = true }: { conversati
 		return () => {
 			cancelled = true;
 		};
-	}, [conversationId, reloadSeq, active, t]);
+	}, [conversationId, engine, reloadSeq, active, t]);
 
 	if (view.status === "loading") {
 		return <div className="session-view-empty">{t("正在读取系统提示词…", "Reading the system prompt…")}</div>;

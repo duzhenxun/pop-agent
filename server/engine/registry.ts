@@ -106,6 +106,7 @@ export const FAKE_CAPABILITIES: EngineCapabilities = {
 	modelSwitch: true,
 	thinkingLevel: false,
 	resume: true,
+	systemPrompt: true,
 	// 也实现了（内存会话 / 转录截断），用它就能走一遍「临时对话 + 派生分支」的宿主流程
 	ephemeralChat: true,
 	forkChat: true,
@@ -118,7 +119,7 @@ export const PI_CAPABILITIES: EngineCapabilities = {
 	subagents: true,
 	subagentToolWhitelist: true,
 	steer: true,
-	// 「完整历史」（pi 的会话导出页）与「系统提示词」（resourceLoader 拼完的那段）只有 pi 给得出
+	// 「完整历史」（pi 的会话导出页）只有 pi 给得出；「系统提示词」已全引擎支持
 	historyExport: true,
 	systemPrompt: true,
 	// 临时会话（`SessionManager.inMemory`）与派生分支（按 entry 剪历史另存）都是 pi 会话存储的能力

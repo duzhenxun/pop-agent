@@ -139,6 +139,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "流程画布",
 		description: "把整个流程画到画布上",
 		text: "先把这个流程画到画布上：按实际执行顺序列出每一步（一个节点一个能做完的动作），标出分支、要返工的回退点和需要人拍板的地方，然后再动手。每完成一步就把节点标成完成，卡住就标 blocked。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-review",
@@ -146,6 +147,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "代码审查",
 		description: "对照规格与标准审查 diff",
 		text: "审查当前改动：对照规格与仓库既有约定，指出行为差异、边界条件遗漏、以及可以删掉的代码。按严重程度排序。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-map",
@@ -153,6 +155,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "大任务地图",
 		description: "把大工程画成决策地图",
 		text: "把这个大任务拆成决策地图：先列出必须现在决定的选择点、各自代价，再给一条最短可交付路径。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-proto",
@@ -181,6 +184,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "系统化排错",
 		description: "从可复现的失败开始诊断",
 		text: "系统化排错：先给我一条能稳定复现的命令，再二分定位。不要在没有复现之前猜原因。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-conflict",
@@ -188,6 +192,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "解决合并冲突",
 		description: "逐个 hunk 完成合并/变基",
 		text: "解决合并冲突：逐个 hunk 看两侧意图，保留两边语义，冲突解决后跑一遍测试并说明每处取舍。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-ask",
@@ -202,6 +207,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "交接",
 		description: "把长会话写成交接文档",
 		text: "把这次会话整理成交接文档：已完成 / 未完成 / 关键约束 / 下一步第一步，写给完全不了解背景的人。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-plain",
@@ -209,6 +215,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "说人话",
 		description: "用大白话重讲刚才的解释",
 		text: "用大白话重讲一遍，把术语替换成日常类比，不超过 10 行。",
+		showInNewChat: false,
 	},
 	{
 		id: "t-tdd",
@@ -216,6 +223,7 @@ export const DEFAULT_TEMPLATES: PromptTemplate[] = [
 		name: "测试驱动",
 		description: "红-绿-重构的规则",
 		text: "用测试驱动：先写一个失败的测试并让它跑给我看，再实现到绿，最后重构。每一步都要有命令输出。",
+		showInNewChat: false,
 	},
 ];
 
@@ -252,6 +260,9 @@ type ClientSettings = {
 
 const MAX_DEFAULT_MODELS = 200;
 const MAX_ENABLED_ENGINES = 50;
+
+/** 默认安装后的「可用 Agent」白名单：Pi / Codex / DeepSeek（其余按需在设置里勾选开启） */
+export const DEFAULT_ENABLED_ENGINES: readonly string[] = ["pi", "codex", "dsh"];
 
 /** 纯函数：归一化「可用 Agent 白名单」——只留非空去重引擎名；空数组代表全部显示 */
 function normalizeEnabledEngines(input: unknown): string[] {
@@ -364,7 +375,7 @@ export function defaultSettings(): ClientSettings {
 		projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 		sessionPrefs: { pinned: [], archived: [], order: [] },
 		defaultModels: {},
-		enabledEngines: [],
+		enabledEngines: [...DEFAULT_ENABLED_ENGINES],
 		thinkCount: DEFAULT_THINK_COUNT,
 		thinkTimeoutSec: DEFAULT_THINK_TIMEOUT_SEC,
 		appearance: null,

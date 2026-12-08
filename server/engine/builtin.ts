@@ -66,9 +66,22 @@ export function createBuiltinEngineRegistry(options: {
 	/**
 	 * codex 的 app-server 客户端（与会话清单提供者共享同一个进程）；不给就不注册 codex。
 	 */
-	codex?: { client: CodexClient; bin?: string; description?: string; subagentPolicy?: () => CodexSubagentPolicy };
+	codex?: {
+		client: CodexClient;
+		bin?: string;
+		home?: string | null;
+		description?: string;
+		subagentPolicy?: () => CodexSubagentPolicy;
+	};
 	/** dsh 的 ACP 客户端；不给就不注册 dsh */
-	dsh?: { client: DshClient; bin?: string; model?: string | null; description?: string };
+	dsh?: {
+		client: DshClient;
+		bin?: string;
+		home?: string | null;
+		model?: string | null;
+		systemPromptFallback?: () => string;
+		description?: string;
+	};
 	/** opencode 的 ACP 客户端；不给就不注册 opencode */
 	opencode?: { client: OpencodeClient; bin?: string; args?: string[]; model?: string | null; description?: string };
 	/** Claude Code 的 ACP 客户端（claude-code-acp）；不给就不注册 claude */
@@ -141,11 +154,13 @@ export function createBuiltinEngineRegistry(options: {
 							subagents: true,
 							// 它的隔离是「沙箱 + 审批」，不是逐工具白名单 → 模板里的工具勾选对 codex 不生效
 							subagentToolWhitelist: false,
+							systemPrompt: true,
 							forkChat: true,
 						},
 						create: () =>
 							createCodexEngine({
 								client: options.codex?.client,
+								home: options.codex?.home ?? undefined,
 								log: options.onLog,
 								...(options.codex?.subagentPolicy ? { subagentPolicy: options.codex.subagentPolicy } : {}),
 								...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
@@ -178,6 +193,7 @@ export function createBuiltinEngineRegistry(options: {
 							steer: true,
 							steerMode: "interrupt" as const,
 							modelProbe: true,
+							systemPrompt: true,
 							forkChat: true,
 						},
 						create: () =>
@@ -221,12 +237,17 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							systemPrompt: true,
 							forkChat: true,
 						},
 						create: () =>
 							createDshEngine({
 								client: options.dsh?.client,
+								home: options.dsh?.home ?? undefined,
 								model: options.dsh?.model,
+								...(options.dsh?.systemPromptFallback
+									? { systemPromptFallback: options.dsh.systemPromptFallback }
+									: {}),
 								...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
 								...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
 								...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
@@ -262,6 +283,7 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							systemPrompt: true,
 							forkChat: true,
 						},
 						create: () =>
@@ -305,6 +327,7 @@ export function createBuiltinEngineRegistry(options: {
 							resume: true,
 							steer: true,
 							steerMode: "interrupt" as const,
+							systemPrompt: true,
 							forkChat: true,
 						},
 						create: () =>

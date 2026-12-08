@@ -546,6 +546,11 @@
 
 .composer-topbar .model-trigger {
 	gap: 3px;
+	/* 模型名字比同排小一档：它是这一整行里最长的单个词（「DeepSeek Flash」桌面 111px、手机 111px），
+	 * 跟「想想 / 提示词」同高时整条带的重心就被它拽住了。
+	 * 不写死 px：跟着 `--chat-ui-font-size` 缩放（设置里改字号它仍跟着走）。
+	 * 同排是 0.785 × 14px ≈ 11px，这里 0.72 × 14px ≈ 10px。 */
+	font-size: clamp(9.5px, calc(var(--chat-ui-font-size, 12px) * 0.72), 12px);
 }
 
 .composer-topbar .new-scope-icon,

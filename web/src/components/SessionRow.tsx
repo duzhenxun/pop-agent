@@ -2,28 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { PiSessionSummary } from "../types.ts";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
-import { tNow, useT } from "../use-language.ts";
+import { SessionRowHint } from "./SessionRowHint.tsx";
+import { useT } from "../use-language.ts";
 import { PLAIN_TEXT_INPUT } from "../plain-text-input.ts";
 
-/** 相对时间（与 Sidebar 里那份一致；抽出来避免循环依赖）。
- * **不再画在行尾**（用户：「会话后面的时间不要了吧，这样能多显示一些」）：
- * 那一格常年占着 30px 上下，标题被截得更短；现在只在行上的悬停提示里给。
- *
- * 不在组件里，所以走 `tNow`：中文是主语言（第一参），英文就地写在第二参。 */
-function relativeTime(ts: number, now = Date.now()): string {
-	const diff = Math.max(0, now - ts);
-	const minute = 60_000;
-	if (diff < minute) return tNow("刚刚", "just now");
-	if (diff < 60 * minute) return tNow(`${Math.floor(diff / minute)}分`, `${Math.floor(diff / minute)}m`);
-	if (diff < 24 * 60 * minute)
-		return tNow(`${Math.floor(diff / (60 * minute))}小时`, `${Math.floor(diff / (60 * minute))}h`);
-	const days = Math.floor(diff / (24 * 60 * minute));
-	if (days < 30) return tNow(`${days}天`, `${days}d`);
-	const months = Math.floor(days / 30);
-	return months < 12
-		? tNow(`${months}个月`, `${months}mo`)
-		: tNow(`${Math.floor(months / 12)}年`, `${Math.floor(months / 12)}y`);
-}
+/** 「最后修改」的格式化搬到了 `SessionRowHint` 里（那里才算得出日期 + 星期 + 多久前），
+ * 这一行只负责把 `session.updatedAt` 原样传过去。 */
 
 /**
  * 一条会话 + 菜单（从 Sidebar 抽出来：400 行护栏）。
@@ -151,6 +135,13 @@ export function SessionRow({
 	const titleTextRef = useRef<HTMLSpanElement>(null);
 
 	/**
+	 * 悬停提示卡的定位锚点（= 这一行的 DOM）；`null` 表示没悬停。
+	 * 提示内容原来靠原生 `title`，但它有 1 秒延迟、字色也改不了（用户要「放上就显示」），
+	 * 于是改成自己画的那张（见 `SessionRowHint`），状态就挂在这里。
+	 */
+	const [hintAnchor, setHintAnchor] = useState<HTMLElement | null>(null);
+
+	/**
 	 * 悬停时让被截断的标题「慢慢往后滑一段」（用户 2026-10-29：鼠标放上去能自己滚一下）。
 	 *
 	 * 为什么要在 JS 里量：滑动距离 = 「文字自然宽 − 可见宽」，这两个数纯 CSS 拿不到
@@ -163,9 +154,10 @@ export function SessionRow({
 		const box = titleBoxRef.current;
 		const text = titleTextRef.current;
 		if (!box || !text) return;
-		/* 行尾那 64px 是悬停才铺的不透明底板（「🗄 ⋯」两个按钮，见 session-row.css）：
-		 * 标题滑到那下面就被盖住，所以按「可见宽 − 64」算，滑到头时最后一个字正好露在底板左边。 */
-		const coveredByButtons = running ? 0 : 64;
+		/* 行尾现在只浮出「⋯」那 20px（悬停时间已按用户要求去掉），底板宽 44px；
+		 * 运行中的行不露「⋯」，只需让开那颗转圈（约 24px）。比原来 108px 少得多，
+		 * 于是长标题真正需要滑动的距离也短了 —— 不用再往前推半行。 */
+		const coveredByButtons = running ? 24 : 44;
 		const overflow = Math.ceil(text.getBoundingClientRect().width - (box.clientWidth - coveredByButtons));
 		if (overflow <= 0) {
 			box.style.removeProperty("--pi-title-shift");
@@ -197,7 +189,7 @@ export function SessionRow({
 	return (
 		<div
 			ref={rowRef}
-			className={`pi-row-wrap${active ? " pi-row-wrap-active" : ""}${highlighted ? " pi-row-wrap-selected" : ""}${running ? " pi-row-wrap-running" : ""}${dragOver ? " pi-row-drag-over" : ""}`}
+			className={`pi-row-wrap${active ? " pi-row-wrap-active" : ""}${highlighted ? " pi-row-wrap-selected" : ""}${running ? " pi-row-wrap-running" : ""}${editing ? " pi-row-wrap-editing" : ""}${dragOver ? " pi-row-drag-over" : ""}`}
 			draggable={draggable}
 			onDragStart={(event) => {
 				// 设一个 dataTransfer 类型：否则部分浏览器拖拽起不来，drop 也收不到内容
@@ -242,14 +234,21 @@ export function SessionRow({
 				}
 				onOpenMenu({ x: event.clientX, y: event.clientY });
 			}}
-			onMouseEnter={measureTitleScroll}
+			onMouseEnter={(event) => {
+				measureTitleScroll();
+				/* 触屏没有真悬停（按下就会触发 mouseenter），那边不弹提示卡 */
+				if (editing || !window.matchMedia("(hover: hover)").matches) return;
+				setHintAnchor(event.currentTarget);
+			}}
+			onMouseLeave={() => setHintAnchor(null)}
 		>
 			<button
 				type="button"
 				className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}`}
 				onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
-				// 时间不进布局，只在这个悬停提示里（鼠标停一下照样能看到「3小时」）
-				title={`${session.cwd}\n${session.id}\n${t("最后活动：", "Last activity: ")}${relativeTime(session.updatedAt)}`}
+				/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
+				 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
+				 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
 			>
 				{editing ? (
 					<input
@@ -282,7 +281,6 @@ export function SessionRow({
 							event.stopPropagation();
 							setEditing(true);
 						}}
-						title={t("双击改名")}
 					>
 						{/* 文字单独一层：悬停时平移的是这一层，外层继续负责裁剪与末尾淡出 */}
 						<span ref={titleTextRef} className="pi-row-title-text">
@@ -346,6 +344,16 @@ export function SessionRow({
 					}
 					onArchive={onArchive}
 					onDelete={onDelete}
+				/>
+			) : null}
+			{/* 悬停提示卡：鼠标一进入就出现（原生 title 有 1 秒延迟，见 SessionRowHint）。
+			 * 菜单弹在这一行上时不画 —— 那时行尾已经写着「⋯」，再盖一张卡就成两层浮窗。 */}
+			{!editing && menuPoint === null && hintAnchor ? (
+				<SessionRowHint
+					anchor={hintAnchor}
+					updatedAt={session.updatedAt}
+					cwd={session.cwd}
+					onHide={() => setHintAnchor(null)}
 				/>
 			) : null}
 		</div>

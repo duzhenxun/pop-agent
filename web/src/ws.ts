@@ -995,6 +995,8 @@ export async function generateNewChatSuggestions(input: {
 	hints: string[];
 	language: "zh" | "en";
 	count?: number;
+	/** 「换一批」时带上的上一排按钮文字：让模型换角度，而不是换个说法再给一遍 */
+	avoid?: string[];
 }): Promise<{ ok: boolean; items: { label: string; prompt: string }[]; message?: string }> {
 	try {
 		const response = await fetch("/api/newchat/suggestions", {

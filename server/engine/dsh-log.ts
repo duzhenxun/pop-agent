@@ -181,6 +181,18 @@ export function sessionTitle(log: DshSessionLog): string | null {
 	return title;
 }
 
+/** 从 DSH v4 日志读取最新一条 `system/message`（模型实际收到的完整系统提示词） */
+export function extractDshSystemPrompt(log: DshSessionLog): string | null {
+	let latest: string | null = null;
+	for (const event of log.events) {
+		if (event.type !== "system/message") continue;
+		const message = event.data?.message as { content?: unknown } | undefined;
+		const text = textOf(message?.content).trim();
+		if (text !== "") latest = text;
+	}
+	return latest;
+}
+
 /** 首条真实用户发言（标题兜底） */
 export function firstUserText(log: DshSessionLog, maxChars = 30): string | null {
 	for (const event of log.events) {

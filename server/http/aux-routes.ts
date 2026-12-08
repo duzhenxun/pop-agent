@@ -46,7 +46,7 @@ export function registerAuxRoutes(
 		/** 删会话：引擎原生删除 or 文件改名（`purge` 为真时真删），由 runtime 决定 */
 		deleteSession: (id: string, options?: { purge?: boolean }) => Promise<SessionDeleteResult>;
 		/**
-		 * 「完整历史」/「系统提示词」（只有 pi 给得出）：路由不在这里拼逻辑，
+		 * 「完整历史」（仅 pi）与「系统提示词」（全引擎支持）：路由不在这里拼逻辑，
 		 * 只把 runtime 的结果翻成 HTTP —— 会话文件、引擎句柄都只有 runtime 知道。
 		 */
 		sessionHistory?: (id: string) => Promise<{ ok: true; html: string } | { ok: false; code: string; message: string }>;

@@ -32,6 +32,7 @@ import {
 	type TerminalMeta,
 	type UiMessage,
 } from "../protocol.js";
+import { DEFAULT_ENABLED_ENGINES } from "../session/settings.js";
 import { isOutdated } from "../util/upstream-version.js";
 import { isDesktopMode } from "../util/desktop.js";
 
@@ -154,7 +155,7 @@ export function createServerState(
 			projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 			sessionPrefs: { pinned: [], archived: [], order: [] },
 			defaultModels: {},
-			enabledEngines: [],
+			enabledEngines: [...DEFAULT_ENABLED_ENGINES],
 			thinkCount: 5,
 			thinkTimeoutSec: 20,
 			appearance: null,
