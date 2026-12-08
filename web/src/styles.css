@@ -21,6 +21,7 @@
 @import "./styles/provider-checklist.css";
 @import "./styles/provider-switch.css";
 @import "./styles/app-bar.css";
+@import "./styles/desktop-update.css"; /* 桌面 App 顶栏「点击重启以更新」胶囊与更新说明浮层 */
 @import "./styles/engine-picker.css";
 @import "./styles/app-bar-mobile.css";
 @import "./styles/terminal.css";

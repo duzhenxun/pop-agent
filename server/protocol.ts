@@ -1016,6 +1016,7 @@ export type VerifyWithEnginesRequest = {
 		conversationId?: string;
 		workspace?: string;
 		mode?: "verify" | "pk";
+		ephemeral?: boolean;
 		attachments?: AttachmentRef[];
 	};
 };

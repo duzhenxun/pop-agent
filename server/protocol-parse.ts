@@ -247,6 +247,9 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		const instruction = typeof payload.instruction === "string" ? payload.instruction : undefined;
 		const rawText = typeof payload.rawText === "string" ? payload.rawText : undefined;
 		const conversationId = nonEmptyString(payload.conversationId) ? payload.conversationId.trim() : undefined;
+		const workspace = nonEmptyString(payload.workspace) ? normalizeWorkspacePath(payload.workspace) : undefined;
+		const mode = payload.mode === "verify" || payload.mode === "pk" ? payload.mode : undefined;
+		const ephemeral = payload.ephemeral === true ? true : undefined;
 		const attachments = Array.isArray(payload.attachments)
 			? payload.attachments.filter(isAttachmentRef).slice(0, 5)
 			: undefined;
@@ -258,6 +261,9 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 				...(instruction !== undefined ? { instruction } : {}),
 				...(rawText !== undefined ? { rawText } : {}),
 				...(conversationId ? { conversationId } : {}),
+				...(workspace ? { workspace } : {}),
+				...(mode ? { mode } : {}),
+				...(ephemeral ? { ephemeral } : {}),
 				...(attachments?.length ? { attachments } : {}),
 			},
 		};

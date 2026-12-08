@@ -311,10 +311,11 @@ export function buildPkPrompt(options: {
 	].join("\n");
 }
 
-/** 把同题 PK 各引擎的独立回答聚合成结构化对比消息回流给主会话 */
+/** 把同题 PK 各引擎的独立回答聚合成结构化对比消息回流给主会话（以当前主引擎为主视角做最终综合） */
 export function formatAggregatedPkMessage(options: {
 	outcomes: readonly EngineVerifyOutcome[];
 	question?: string;
+	sourceEngineLabel?: string;
 }): string {
 	const labels = options.outcomes.map((item) => item.engineLabel).join("、");
 	const headerLines = [`[多引擎同题对比 PK] 已并行完成 ${options.outcomes.length} 个引擎（${labels}）的独立作答。`];
@@ -338,14 +339,16 @@ export function formatAggregatedPkMessage(options: {
 		}
 		return `### ${outcome.engineLabel} 执行失败 ${meta}\n原因：${outcome.error || "未知错误"}${warnings}`;
 	});
+	const hostLabel = options.sourceEngineLabel?.trim() ? `（${options.sourceEngineLabel.trim()}）` : "";
 	return [
 		headerLines.join("\n"),
 		"",
 		...sections.flatMap((section) => [section, ""]),
 		"---",
-		"请你基于以上各引擎的独立回答，直接为我做一次客观对比总结：",
-		"1. 用简明要点或对比表列出各家核心结论与差异（优缺点、盲区或明显错误）；",
-		"2. 指出哪一版方案最推荐，或取长补短给出综合后的最优落地答案。",
+		`请你作为当前主会话引擎${hostLabel}，以你的主观点综合审视以上各引擎的独立回答并给出最终结论：`,
+		"1. 先给出你作为主视角的核心判断与立场（不要流于各打五十大板）；",
+		"2. 用简明要点或对比表列出各家核心结论、关键分歧与各自盲区或错误；",
+		"3. 取长补短，给出综合后的最优可执行方案或最终答案。",
 	].join("\n");
 }
 
@@ -973,6 +976,7 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 					? formatAggregatedPkMessage({
 							outcomes,
 							question: pkQuestion,
+							sourceEngineLabel: input.sourceEngineLabel,
 						})
 					: formatAggregatedVerifyMessage({
 							outcomes,

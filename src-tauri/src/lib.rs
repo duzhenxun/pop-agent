@@ -1,3 +1,5 @@
+mod updater;
+
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::fs;
@@ -612,7 +614,7 @@ fn kill_child(child: &mut Child) {
     }
 }
 
-fn stop_server(app: &AppHandle) {
+pub(crate) fn stop_server(app: &AppHandle) {
     let state = app.state::<DesktopState>();
     state.quitting.store(true, Ordering::SeqCst);
     let child_opt = state.server_child.lock().unwrap().take();
@@ -752,23 +754,71 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn show_upgrade_dialog(app: &AppHandle) {
-    let version = app.package_info().version.to_string();
+    let info = app.state::<updater::UpdaterState>().snapshot();
+    if info.state == "ready" {
+        let target = info.version.unwrap_or_default();
+        let current = info.current_version;
+        let app_clone = app.clone();
+        app.dialog()
+            .message(format!(
+                "新版本 v{target} 已在后台下载并校验完成（当前 v{current}）。\n点击「立即重启并更新」即可完成升级。"
+            ))
+            .title("新版本已就绪")
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "立即重启并更新".to_string(),
+                "稍后".to_string(),
+            ))
+            .show(move |confirmed| {
+                if confirmed {
+                    let h = app_clone.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = updater::desktop_install_and_restart(h).await;
+                    });
+                }
+            });
+        return;
+    }
+
     let app_clone = app.clone();
-    app.dialog()
-        .message(format!(
-            "PopAgent v{version}\n\n桌面 App：前往发布页下载最新安装包覆盖安装即可（会话与设置均保留）。\n命令行版本：执行 npm -g install pop-agent@latest 后重启服务。"
-        ))
-        .title("版本升级")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "打开发布页".to_string(),
-            "关闭".to_string(),
-        ))
-        .show(move |confirmed| {
-            if confirmed {
-                let _ = app_clone.opener().open_url(RELEASES_URL, None::<&str>);
+    tauri::async_runtime::spawn(async move {
+        let checked = updater::check_and_download(app_clone.clone(), true).await;
+        match checked.state.as_str() {
+            "ready" => show_upgrade_dialog(&app_clone),
+            "up_to_date" => {
+                app_clone
+                    .dialog()
+                    .message(format!(
+                        "当前已是最新版本（PopAgent v{}）。",
+                        checked.current_version
+                    ))
+                    .title("检查更新")
+                    .kind(MessageDialogKind::Info)
+                    .show(|_| {});
             }
-        });
+            "error" => {
+                let reason = checked.error.unwrap_or_else(|| "未知错误".to_string());
+                let open_handle = app_clone.clone();
+                app_clone
+                    .dialog()
+                    .message(format!(
+                        "自动检查更新失败：{reason}\n\n也可以前往发布页手动下载最新安装包覆盖安装。"
+                    ))
+                    .title("检查更新")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        "打开发布页".to_string(),
+                        "关闭".to_string(),
+                    ))
+                    .show(move |confirmed| {
+                        if confirmed {
+                            let _ = open_handle.opener().open_url(RELEASES_URL, None::<&str>);
+                        }
+                    });
+            }
+            _ => {}
+        }
+    });
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -778,6 +828,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let item_copy_url = MenuItemBuilder::with_id("tray_copy_url", "复制本机地址").build(app)?;
     let item_copy_pwd = MenuItemBuilder::with_id("tray_copy_pwd", "复制访问密码").build(app)?;
     let item_data_dir = MenuItemBuilder::with_id("tray_data_dir", "打开数据目录").build(app)?;
+    let item_upgrade = MenuItemBuilder::with_id("tray_upgrade", "检查更新…").build(app)?;
     let item_quit = MenuItemBuilder::with_id("tray_quit", "退出").build(app)?;
 
     let menu = MenuBuilder::new(app)
@@ -789,6 +840,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &item_copy_url,
             &item_copy_pwd,
             &item_data_dir,
+            &item_upgrade,
             &PredefinedMenuItem::separator(app)?,
             &item_quit,
         ])
@@ -837,6 +889,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     .opener()
                     .open_path(dir.to_string_lossy().as_ref(), None::<&str>);
             }
+            "tray_upgrade" => show_upgrade_dialog(app),
             "tray_quit" => {
                 stop_server(app);
                 app.exit(0);
@@ -891,7 +944,7 @@ fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
         .fullscreen()
         .build()?;
 
-    let win_upgrade = MenuItemBuilder::with_id("menu_upgrade", "版本升级…").build(app)?;
+    let win_upgrade = MenuItemBuilder::with_id("menu_upgrade", "检查更新…").build(app)?;
     let window_menu = SubmenuBuilder::new(app, "窗口")
         .minimize()
         .separator()
@@ -955,11 +1008,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::new())
+        .invoke_handler(tauri::generate_handler![
+            updater::desktop_update_status,
+            updater::desktop_check_update,
+            updater::desktop_install_and_restart,
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
+            handle.manage(updater::UpdaterState::new(
+                handle.package_info().version.to_string(),
+            ));
             setup_menu(&handle)?;
             setup_tray(&handle)?;
+            updater::spawn_background_loop(handle.clone());
 
             // Show dark loading window immediately (no white flash), then boot Node server in background.
             create_window(&handle, "main", None);

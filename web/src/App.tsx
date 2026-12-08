@@ -117,6 +117,7 @@ import { isSideConversation, sideChannelFor } from "./side-chat.ts";
 import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
+import { DesktopUpdatePill } from "./components/DesktopUpdatePill.tsx";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -1269,7 +1270,10 @@ export function App() {
 			unnamed: !(own?.title ?? piSession?.title ?? ""),
 		};
 	})();
-	const isNewChatLanding = Boolean(snapshot && messages.length === 0);
+	const activeSubagents =
+		newSession || pendingNewChat ? EMPTY_SUBAGENT_RUNS : (snapshot?.subagents ?? EMPTY_SUBAGENT_RUNS);
+	// 新会话发出的多引擎 PK 会先落子代理卡片再回流首条主消息：只要当前新会话已有 PK/子代理卡片就立刻退出空白落地页
+	const isNewChatLanding = Boolean(snapshot && messages.length === 0 && activeSubagents.length === 0);
 	/** 空会话统一采用居中落地页（桌面端与手机端一致）：Logo+招呼语 → 居中输入框 → 模式条、提示词与项目快捷入口 */
 	const isCenteredNewChat = isNewChatLanding;
 	const [planWithCanvas, setPlanWithCanvas] = useState(false);
@@ -2195,6 +2199,13 @@ export function App() {
 					{/* 子代理徽标**2026-11-24 从顶栏撤掉**（用户：「子代理不要在顶部显示了」）：
 					 * 谁在跑、花了多少仍然在对话下方的卡片条（`AgentsRunStrip`）和「子代理」面板里，
 					 * 顶栏不再常驻一颗会自己冒出来的徽标。 */}
+					{/* 桌面 App 后台静默更新就绪提示：仅在 Tauri 桌面壳内下载并签名校验完毕后出现 */}
+					<DesktopUpdatePill
+						hasRunningTask={
+							snapshot?.running.status !== undefined &&
+							snapshot.running.status !== "idle"
+						}
+					/>
 					{/* 模型 / 技能 / 推送 / 语音 / 插件 / MCP / 子代理：显示哪些由设置 → 顶栏决定，设置永远在（窄屏只留图标） */}
 					<SidebarMenu
 						variant="full"
@@ -2544,7 +2555,7 @@ export function App() {
 											actions={snapshot.actions ?? []}
 											// 子代理卡片：按「开始时间」分配给各自那条助手消息，嵌在消息流里
 											// （过程之后、正文之前）；新一轮派的会在下面新长一块，不复用旧的
-											subagentRuns={snapshot.subagents ?? EMPTY_SUBAGENT_RUNS}
+											subagentRuns={activeSubagents}
 											// 从这条消息派生新会话（分支）：服务端建好后自动切过去，原对话不动
 											onFork={canFork && activeSessionId ? forkActiveMessage : undefined}
 											/* 选中文字后的动作：左边收进这条会话（引用 + 编号），右边带去临时聊天 */

@@ -1,0 +1,232 @@
+/* 桌面端顶栏「点击重启以更新」胶囊与更新说明浮层 */
+.desktop-update-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 10px 0 8px;
+	margin-right: 4px;
+	border: 1px solid color-mix(in srgb, var(--border) 80%, #16a34a 20%);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--surface-2, var(--bg-soft, #eef2f7)) 88%, #16a34a 12%);
+	color: var(--fg);
+	font-size: 12.5px;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background-color 140ms ease,
+		border-color 140ms ease,
+		transform 120ms ease;
+}
+
+.desktop-update-pill:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--surface-2, var(--bg-soft, #eef2f7)) 78%, #16a34a 22%);
+	border-color: color-mix(in srgb, var(--border) 50%, #16a34a 50%);
+}
+
+.desktop-update-pill:active:not(:disabled) {
+	transform: translateY(0.5px);
+}
+
+.desktop-update-pill:disabled,
+.desktop-update-pill.is-installing {
+	opacity: 0.72;
+	cursor: wait;
+}
+
+.desktop-update-pill-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 15px;
+	height: 15px;
+	color: #16a34a;
+	flex-shrink: 0;
+}
+
+.desktop-update-pill-icon svg {
+	width: 15px;
+	height: 15px;
+}
+
+.desktop-update-pill-chevron {
+	font-size: 14px;
+	line-height: 1;
+	color: var(--muted);
+	margin-left: -1px;
+}
+
+.desktop-update-popover {
+	position: fixed;
+	z-index: 1200;
+	width: 360px;
+	max-width: calc(100vw - 24px);
+	padding: 16px 18px 14px;
+	border-radius: 14px;
+	border: 1px solid var(--border);
+	background: var(--surface, var(--bg));
+	color: var(--fg);
+	box-shadow:
+		0 14px 36px rgba(15, 23, 42, 0.16),
+		0 2px 8px rgba(15, 23, 42, 0.08);
+	animation: desktop-update-pop 120ms ease-out;
+}
+
+@keyframes desktop-update-pop {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.desktop-update-versions {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 3px;
+	font-size: 14px;
+	line-height: 1.4;
+}
+
+.desktop-update-ver {
+	font-weight: 650;
+	color: var(--fg);
+}
+
+.desktop-update-ver-new {
+	color: var(--fg);
+}
+
+.desktop-update-ver-tag {
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.desktop-update-arrow {
+	margin: 0 3px;
+	color: var(--muted);
+}
+
+.desktop-update-date {
+	margin-top: 4px;
+	font-size: 12.5px;
+	color: var(--muted);
+}
+
+.desktop-update-notes {
+	margin: 12px 0 0;
+	padding-left: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--fg);
+}
+
+.desktop-update-notes li::marker {
+	color: var(--muted);
+}
+
+.desktop-update-empty {
+	margin: 10px 0 0;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--muted);
+}
+
+.desktop-update-confirm {
+	margin-top: 12px;
+	padding: 10px 12px;
+	border-radius: 9px;
+	background: color-mix(in srgb, var(--surface-2, #f1f5f9) 85%, #f59e0b 15%);
+	border: 1px solid color-mix(in srgb, var(--border) 65%, #f59e0b 35%);
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--fg);
+}
+
+.desktop-update-confirm-actions {
+	margin-top: 8px;
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.desktop-update-btn-cancel,
+.desktop-update-btn-go {
+	height: 26px;
+	padding: 0 10px;
+	border-radius: 6px;
+	font-size: 12px;
+	cursor: pointer;
+	border: 1px solid var(--border);
+}
+
+.desktop-update-btn-cancel {
+	background: transparent;
+	color: var(--muted);
+}
+
+.desktop-update-btn-go {
+	background: #16a34a;
+	border-color: #16a34a;
+	color: #fff;
+	font-weight: 500;
+}
+
+.desktop-update-foot {
+	margin-top: 14px;
+	padding-top: 10px;
+	border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.desktop-update-link {
+	font-size: 12.5px;
+	color: var(--accent, #2563eb);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.desktop-update-link:hover {
+	opacity: 0.85;
+}
+
+.desktop-update-foot-restart {
+	height: 26px;
+	padding: 0 11px;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, #16a34a 55%, var(--border));
+	background: color-mix(in srgb, #16a34a 14%, transparent);
+	color: #15803d;
+	font-size: 12px;
+	font-weight: 550;
+	cursor: pointer;
+}
+
+[data-theme="dark"] .desktop-update-pill-icon,
+[data-theme="dark"] .desktop-update-foot-restart {
+	color: #4ade80;
+}
+
+.desktop-update-foot-restart:hover:not(:disabled) {
+	background: color-mix(in srgb, #16a34a 22%, transparent);
+}
+
+@media (max-width: 640px) {
+	.desktop-update-pill-label {
+		max-width: 96px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+}

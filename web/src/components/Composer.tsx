@@ -19,7 +19,7 @@ import { ProjectBranchChips } from "./ProjectBranchChips.tsx";
 import { ThinkButton } from "./ThinkButton.tsx";
 import { PanelIcon } from "./PanelIcon.tsx";
 import { requestOpenPanel } from "../open-panel.ts";
-import { setAppState, setDraft as setStoreDraft, useAppState } from "../store.ts";
+import { setDraft as setStoreDraft, useAppState } from "../store.ts";
 import {
 	applyBackgroundTaskPrefix,
 	applyCanvasPlanPrefix,
@@ -1156,6 +1156,7 @@ export function Composer({
 				rawText: body,
 				...(newSession ? {} : conversationId ? { conversationId } : {}),
 				...(pkWorkspace ? { workspace: pkWorkspace } : {}),
+				...(newSession?.ephemeral ? { ephemeral: true } : {}),
 				...(sentPending.length > 0 ? { attachments: sentPending } : {}),
 			}).then((outcome) => {
 				if (!outcome.ok) {
@@ -1164,7 +1165,6 @@ export function Composer({
 					});
 					return;
 				}
-				if (newSession) setAppState({ newSession: null });
 				if (draftRef.current.trim() === sentValue) {
 					setDraft("");
 					setHistoryAt(null);

@@ -441,6 +441,11 @@ let newChatInFlight: { from: string | null } | null = null;
  * 所以也要顶到第一位（reply 里不带会话 id，只能自己记着当时要保存的是哪条）。
  */
 let persistRequest: { id: string; conversationId: string } | null = null;
+/**
+ * 新会话态发起「多引擎 PK」（`verify_with_engines` + `mode: "pk"` 且未带 `conversationId`）：
+ * 服务端会为当前主引擎新建一条主会话，reply 回来时同样要顶到侧栏第一位，并在快照切过去后关掉新会话页。
+ */
+let pkNewChatRequest: { id: string; ephemeral: boolean } | null = null;
 
 /**
  * 「新会话界面」里发出第一条消息（见 store 的 `newSession`）——到这一刻会话才真的被建出来：
@@ -750,9 +755,24 @@ export function verifyWithEngines(payload: {
 	conversationId?: string;
 	workspace?: string;
 	mode?: "verify" | "pk";
+	ephemeral?: boolean;
 	attachments?: AttachmentRef[];
 }): Promise<{ ok: boolean; message?: string }> {
-	return send({ id: `req-${++seq}`, type: "verify_with_engines", payload });
+	const id = `req-${++seq}`;
+	const createsNewSession = payload.mode === "pk" && !payload.conversationId;
+	if (createsNewSession) {
+		pkNewChatRequest = { id, ephemeral: payload.ephemeral === true };
+		newChatInFlight = { from: getAppState().snapshot?.active.conversationId ?? null };
+		setAppState({ pendingNewChat: true });
+	}
+	return send({ id, type: "verify_with_engines", payload }).then((outcome) => {
+		if (createsNewSession && !outcome.ok) {
+			if (pkNewChatRequest?.id === id) pkNewChatRequest = null;
+			newChatInFlight = null;
+			if (getAppState().pendingNewChat) setAppState({ pendingNewChat: false });
+		}
+		return outcome;
+	});
 }
 
 /**
@@ -1343,6 +1363,21 @@ function handle(message: ServerMessage): void {
 			const { conversationId } = persistRequest;
 			persistRequest = null;
 			if (message.ok) pinNewSessionOnTop(conversationId);
+		}
+		// 新会话态多引擎 PK：服务端新建的主会话顶到侧栏第一位，且若快照已切到新会话则立刻关掉新会话页
+		if (pkNewChatRequest !== null && message.id === pkNewChatRequest.id) {
+			const { ephemeral } = pkNewChatRequest;
+			pkNewChatRequest = null;
+			if (message.ok) {
+				const createdId = (message.result as { conversationId?: unknown } | undefined)?.conversationId;
+				if (!ephemeral) pinNewSessionOnTop(createdId);
+				if (typeof createdId === "string" && getAppState().snapshot?.active.conversationId === createdId) {
+					newChatInFlight = null;
+					setAppState({ newSession: null, pendingNewChat: false });
+				}
+			} else {
+				newChatInFlight = null;
+			}
 		}
 		if (!message.ok) {
 			// 请求被拒：乐观高亮要退回去，否则那个会话会一直亮着、看着像「点了没反应」。

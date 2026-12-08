@@ -39,6 +39,17 @@ const skipPrepare = argv.includes("--skip-prepare");
 const targetIdx = argv.indexOf("--target");
 const rustTarget = targetIdx >= 0 ? argv[targetIdx + 1] : undefined;
 
+function resolveSigningKeyFile(env) {
+	if (env.TAURI_SIGNING_PRIVATE_KEY_PATH && existsSync(env.TAURI_SIGNING_PRIVATE_KEY_PATH)) {
+		return env.TAURI_SIGNING_PRIVATE_KEY_PATH;
+	}
+	const defaultKey = join(homedir(), ".tauri", "popagent.key");
+	if (!env.TAURI_SIGNING_PRIVATE_KEY && existsSync(defaultKey)) {
+		return defaultKey;
+	}
+	return null;
+}
+
 function buildEnv() {
 	const env = { ...process.env };
 	delete env.npm_config_allow_scripts;
@@ -51,7 +62,35 @@ function buildEnv() {
 			env[pathKey] = `${cargoBin}${sep}${cur}`;
 		}
 	}
+	// 本机若存在 ~/.tauri/popagent.key 且未显式传私钥，自动注入供 tauri build / signer sign 使用
+	const localKey = resolveSigningKeyFile(env);
+	if (localKey && !env.TAURI_SIGNING_PRIVATE_KEY) {
+		env.TAURI_SIGNING_PRIVATE_KEY = readFileSync(localKey, "utf8").trim();
+	}
+	// 无密码私钥必须显式提供空字符串，否则 Tauri CLI 会交互式卡在 `Password:` 提示
+	if (env.TAURI_SIGNING_PRIVATE_KEY && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD === undefined) {
+		env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "";
+	}
 	return env;
+}
+
+function signUpdaterArtifact(filePath, env) {
+	if (!env.TAURI_SIGNING_PRIVATE_KEY && !env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
+		console.warn(`[tauri] 未配置 TAURI_SIGNING_PRIVATE_KEY，跳过更新包签名：${filePath}`);
+		return null;
+	}
+	const signEnv = { ...env };
+	const args = ["tauri", "signer", "sign"];
+	if (signEnv.TAURI_SIGNING_PRIVATE_KEY && signEnv.TAURI_SIGNING_PRIVATE_KEY.trim() !== "") {
+		args.push("--private-key", signEnv.TAURI_SIGNING_PRIVATE_KEY.trim());
+	} else if (signEnv.TAURI_SIGNING_PRIVATE_KEY_PATH) {
+		args.push("--private-key-path", signEnv.TAURI_SIGNING_PRIVATE_KEY_PATH);
+	}
+	args.push("--password", signEnv.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "");
+	args.push(filePath);
+	run("npx", args, signEnv);
+	const sigPath = `${filePath}.sig`;
+	return existsSync(sigPath) ? sigPath : null;
 }
 
 function run(command, args, env, extra = {}) {
@@ -252,12 +291,35 @@ function finalizeAndArchive(env, version) {
 		const destDmg = join(RELEASE_DIR, `PopAgent-v${version}-macOS-${arch}${suffix}.dmg`);
 		packMacDmg(appPath, destDmg, env);
 		outputs.push(destDmg);
+
+		// 重要：Tauri 内置打包阶段产出的 .app.tar.gz 在软链修复与重签之前生成，
+		// 因此这里基于「已修复 node-runtime 软链 + 已重签」的 PopAgent.app 重新打 updater 专用 .app.tar.gz 并签名。
+		if (!thin) {
+			const destTar = join(RELEASE_DIR, `PopAgent-v${version}-macOS-${arch}.app.tar.gz`);
+			rmSync(destTar, { force: true });
+			rmSync(`${destTar}.sig`, { force: true });
+			run("/usr/bin/tar", ["-czf", destTar, "-C", dirname(appPath), "PopAgent.app"], env);
+			outputs.push(destTar);
+			const sigPath = signUpdaterArtifact(destTar, env);
+			if (sigPath) outputs.push(sigPath);
+		}
 	} else if (process.platform === "win32") {
 		const exe = findFirstFile(join(targetRoot, "nsis"), (n) => n.endsWith(".exe"));
 		if (exe) {
 			const dest = join(RELEASE_DIR, `PopAgent-v${version}-Windows-${arch}${suffix}-setup.exe`);
 			copyFileSync(exe, dest);
 			outputs.push(dest);
+			if (!thin) {
+				const srcSig = `${exe}.sig`;
+				const destSig = `${dest}.sig`;
+				if (existsSync(srcSig)) {
+					copyFileSync(srcSig, destSig);
+					outputs.push(destSig);
+				} else {
+					const sigPath = signUpdaterArtifact(dest, env);
+					if (sigPath) outputs.push(sigPath);
+				}
+			}
 		}
 	}
 

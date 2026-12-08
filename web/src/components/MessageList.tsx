@@ -1189,19 +1189,25 @@ export function MessageList({
 	// 「显示朗读控制条」由设置决定（默认显示）；关掉后消息下面那条就不画了
 	// 子代理卡片挂在哪条消息上：按「开始时间落在哪条助手消息」分配（见 assignRunsToMessages）
 	const runsByMessage = useMemo(() => assignRunsToMessages(subagentRuns, shown), [subagentRuns, shown]);
-	// 空会话（新会话）什么都不画：标题/引导在输入框上方那块（NewChatMeta），这里留白
-	if (messages.length === 0) return null;
 	// 实时数字挂在哪条消息上：最后一条**还没跑完**的助手消息（跑完 endedAt 才有值）
 	const liveId = running ? (lastOpenAssistant(shown)?.id ?? null) : null;
 	/**
 	 * 找不到宿主消息、但**正在跑**的那几张：刷新进来时宿主消息可能还没进本页（分页 / 轮次刚开）。
-	 * 以前这种会直接不画（`assignRunsToMessages` 对配不上的直接 `continue`），于是
-	 * 「刷新后看不到正在跑的子代理」——用户 2026-11-02 报的就是这个。
-	 * 这些兜底顶在对话最上面；已经跑完的不享此待遇（那是历史，该留在它当时的位置）。
+	 * 新会话态发起的「多引擎 PK」也会在第一条消息回流之前先挂出卡片 —— 空消息态同样要展示，
+	 * 以及 PK 刚回流用户消息、主引擎还没吐出首条助手消息的空窗期也要兜住，避免卡片闪烁消失。
 	 */
 	const placed = new Set<string>();
 	for (const list of runsByMessage.values()) for (const run of list) placed.add(run.id);
-	const orphanRunning = subagentRuns.filter((run) => isActive(run) && !placed.has(run.id));
+	const hasAssistantMessage = shown.some((item) => item.role === "assistant");
+	const orphanRunning = subagentRuns.filter(
+		(run) =>
+			!placed.has(run.id) &&
+			(messages.length === 0 ||
+				isActive(run) ||
+				(!hasAssistantMessage && (run.profile?.startsWith("cross-verify:") ?? false))),
+	);
+	// 空会话（新会话）且没有待展示的 PK/子代理卡片时才留白：标题/引导在输入框上方那块（NewChatMeta）
+	if (messages.length === 0 && orphanRunning.length === 0) return null;
 
 	return (
 		<div className="messages" ref={listRef}>

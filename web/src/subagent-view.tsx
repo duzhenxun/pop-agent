@@ -213,6 +213,16 @@ export function assignRunsToMessages(
 				if (host === null || item.ts >= host.ts) host = item;
 			}
 		}
+		// 新会话态发起的「多引擎 PK」：PK 卡片先于首条主消息启动，跑完后汇总回流由当前主引擎产出第一条助手回复，
+		// 此时将早于首条助手消息的 cross-verify 卡片归属到该首条助手回复，避免主回复到达后卡片消失。
+		if (
+			host === null &&
+			(run.profile?.startsWith("cross-verify:") ?? false) &&
+			assistants.length > 0 &&
+			run.startedAt < assistants[0]!.ts
+		) {
+			host = assistants[0]!;
+		}
 		if (host === null) continue;
 		const list = assigned.get(host.id);
 		if (list) list.push(run);

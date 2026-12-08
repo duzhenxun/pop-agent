@@ -33,6 +33,7 @@ type HandleDeps = {
 			conversationId?: string;
 			workspace?: string;
 			mode?: "verify" | "pk";
+			ephemeral?: boolean;
 			attachments?: AttachmentRef[];
 		},
 		clientId?: string,

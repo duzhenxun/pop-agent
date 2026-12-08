@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PopAgent",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "identifier": "com.popagent.app",
   "build": {
     "frontendDist": "./boot"
@@ -15,6 +15,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "category": "DeveloperTool",
     "targets": ["app", "nsis"],
     "icon": [
@@ -39,6 +40,17 @@
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBMEREQjY3NDFCOEM4Q0IKUldUTHlMaEJaOXNOS2puM2N1SFJVbE1pVmt0K3Fkb3ZzN1JyLzRYa0Y1RTNKNWVVa0dWY3ZaSUgK",
+      "endpoints": [
+        "https://github.com/duzhenxun/pop-agent/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

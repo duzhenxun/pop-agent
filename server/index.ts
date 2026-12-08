@@ -690,8 +690,12 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			const state = targetRuntime.state();
 			let conversationId =
 				payload.conversationId ?? targetRuntime.clientView.activeFor(requester, state.activeId) ?? null;
-			if (payload.mode === "pk" && !payload.conversationId) {
-				const created = await targetRuntime.newConversation(payload.workspace, requester);
+			const existingMessages = conversationId ? (state.messages[conversationId] ?? []) : [];
+			// 新建会话的多引擎 PK 独立于会话内 @ 交叉验证：未指定会话或目标会话已有历史消息时，
+			// 必须以当前主引擎为宿主新建一条全新主会话，绝不复用或污染旧会话
+			if (payload.mode === "pk" && (!payload.conversationId || existingMessages.length > 0)) {
+				const seed = payload.ephemeral ? { ephemeral: true } : undefined;
+				const created = await targetRuntime.newConversation(payload.workspace, requester, seed);
 				if (!created.ok) return created;
 				conversationId = created.conversationId;
 			}

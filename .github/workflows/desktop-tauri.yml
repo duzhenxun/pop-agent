@@ -71,7 +71,10 @@ jobs:
       - name: 准备精简生产依赖
         run: node scripts/prepare-package.mjs --platform ${{ matrix.pkg_platform }} --arch ${{ matrix.arch }}
 
-      - name: 构建 Tauri 桌面安装包（含内置 Node）
+      - name: 构建 Tauri 桌面安装包（含内置 Node 与自动更新签名包）
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: node scripts/tauri-run.mjs build --skip-prepare --target ${{ matrix.rust_target }}
 
       - name: 构建 Tauri 瘦身安装包（可选）
@@ -85,6 +88,8 @@ jobs:
           path: |
             release/PopAgent-v*.dmg
             release/PopAgent-v*.exe
+            release/PopAgent-v*.app.tar.gz
+            release/PopAgent-v*.sig
           if-no-files-found: error
 
       - name: 追加上传到指定 GitHub Release（可选）
@@ -95,9 +100,44 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           shopt -s nullglob
-          files=(release/PopAgent-v*.dmg release/PopAgent-v*.exe)
+          files=(release/PopAgent-v*.dmg release/PopAgent-v*.exe release/PopAgent-v*.app.tar.gz release/PopAgent-v*.sig)
           if [ ${#files[@]} -eq 0 ]; then
             echo "未找到可上传的产物"
             exit 1
           fi
           gh release upload "$TAG" "${files[@]}" --clobber
+
+  publish-latest-json:
+    needs: build
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: 下载各平台更新产物与签名
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+
+      - name: 生成并上传 latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          ver="${TAG#v}"
+          gh release view "$TAG" --json body --jq '.body' > /tmp/release-notes.md || true
+          pub_date="$(gh release view "$TAG" --json publishedAt --jq '.publishedAt' 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+          node scripts/build-latest-json.mjs \
+            --version "$ver" \
+            --tag "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --dir dist-artifacts \
+            --notes-file /tmp/release-notes.md \
+            --pub-date "$pub_date" \
+            --out latest.json
+          gh release upload "$TAG" latest.json --clobber
