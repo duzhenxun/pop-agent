@@ -47,6 +47,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBMEREQjY3NDFCOEM4Q0IKUldUTHlMaEJaOXNOS2puM2N1SFJVbE1pVmt0K3Fkb3ZzN1JyLzRYa0Y1RTNKNWVVa0dWY3ZaSUgK",
       "endpoints": [
+        "https://dl.xs25.cn/latest.json",
         "https://github.com/duzhenxun/pop-agent/releases/latest/download/latest.json"
       ],
       "windows": {

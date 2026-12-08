@@ -184,3 +184,45 @@ jobs:
             --pub-date "$pub_date" \
             --out latest.json
           gh release upload "$TAG" latest.json --clobber
+
+      - name: 同步更新包与加速清单到 Cloudflare R2（可选，配好 Secret 即自动启用）
+        if: ${{ secrets.CF_R2_ACCESS_KEY_ID != '' && secrets.CF_R2_SECRET_ACCESS_KEY != '' && secrets.CF_R2_ENDPOINT != '' }}
+        env:
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'pop-agent-releases' }}
+          R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://dl.xs25.cn' }}
+        run: |
+          ver="${TAG#v}"
+          base_url="${R2_PUBLIC_URL%/}/releases/${TAG}"
+          pub_date="$(gh release view "$TAG" --json publishedAt --jq '.publishedAt' 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export AWS_DEFAULT_REGION="auto"
+
+          # 1. 生成指向 R2 加速域名的 latest.json（清单与包体全走 dl.xs25.cn，不再回源 GitHub）
+          node scripts/build-latest-json.mjs \
+            --version "$ver" \
+            --tag "$TAG" \
+            --base-url "$base_url" \
+            --dir dist-artifacts \
+            --notes-file /tmp/release-notes.md \
+            --pub-date "$pub_date" \
+            --out latest.r2.json
+
+          # 2. 上传本版本所有安装与更新包到 s3://<bucket>/releases/<tag>/
+          find dist-artifacts -type f \( -name 'PopAgent-v*.dmg' -o -name 'PopAgent-v*.exe' -o -name 'PopAgent-v*.app.tar.gz' -o -name 'PopAgent-v*.sig' \) | while IFS= read -r file; do
+            name="$(basename "$file")"
+            aws s3 cp "$file" "s3://${R2_BUCKET}/releases/${TAG}/${name}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          # 3. 覆盖根路径 latest.json（短缓存防止 CDN 缓存旧版本清单）
+          aws s3 cp latest.r2.json "s3://${R2_BUCKET}/latest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60"

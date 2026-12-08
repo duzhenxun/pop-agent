@@ -20,9 +20,16 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STAGE = join(ROOT, ".pkg");
 
 function run(command, args, options = {}) {
-	const result = spawnSync(command, args, { stdio: "inherit", cwd: ROOT, ...options });
+	const isWin = process.platform === "win32";
+	const result = spawnSync(command, args, {
+		stdio: "inherit",
+		cwd: ROOT,
+		shell: isWin && (command === "npm" || command === "npx"),
+		...options,
+	});
 	if (result.status !== 0) {
-		throw new Error(`${command} ${args.join(" ")} 失败（退出码 ${result.status}）`);
+		const reason = result.error ? `：${result.error.message}` : "";
+		throw new Error(`${command} ${args.join(" ")} 失败（退出码 ${result.status}${reason}）`);
 	}
 }
 
