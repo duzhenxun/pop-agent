@@ -278,3 +278,129 @@ export async function resolveLocalFile(
 	if (winner) return { path: winner.path, source: winner.source };
 	return { path: null, reason: matches.length > 1 ? "ambiguous" : "not_found" };
 }
+
+async function scanDirForFolder(
+	rootDir: string,
+	targetName: string,
+	maxDepth: number,
+	excludedUploadsDir: string | null,
+	limit: number,
+): Promise<string[]> {
+	const found: string[] = [];
+	const queue: Array<{ dir: string; depth: number }> = [{ dir: resolve(rootDir), depth: 0 }];
+	let visitedEntries = 0;
+
+	while (queue.length > 0 && found.length < limit && visitedEntries < MAX_DIR_ENTRIES) {
+		const current = queue.shift()!;
+		if (isExcludedPath(current.dir, excludedUploadsDir)) continue;
+		let entries;
+		try {
+			entries = await readdir(current.dir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			visitedEntries += 1;
+			if (visitedEntries > MAX_DIR_ENTRIES || found.length >= limit) break;
+			if (!entry.isDirectory()) continue;
+			const full = join(current.dir, entry.name);
+			if (entry.name === targetName && !isExcludedPath(full, excludedUploadsDir)) {
+				found.push(full);
+			}
+			if (current.depth < maxDepth) {
+				if (SKIP_DIRS.has(entry.name)) continue;
+				if (entry.name.startsWith(".") && current.depth > 0) continue;
+				queue.push({ dir: full, depth: current.depth + 1 });
+			}
+		}
+	}
+	return found;
+}
+
+function defaultSpotlightFolderSearch(dirName: string): Promise<string[]> {
+	if (process.platform !== "darwin") return Promise.resolve([]);
+	const escaped = dirName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+	const query = `kMDItemFSName == "${escaped}" && kMDItemContentType == "public.folder"`;
+	return new Promise((resolvePromise) => {
+		execFile("mdfind", [query], { timeout: 1200, maxBuffer: 256 * 1024 }, (error, stdout) => {
+			if (error || !stdout) {
+				resolvePromise([]);
+				return;
+			}
+			const lines = stdout
+				.split(/\r?\n/)
+				.map((line) => line.trim())
+				.filter((line) => line !== "" && basename(line) === dirName);
+			resolvePromise(lines.slice(0, MAX_CANDIDATES));
+		});
+	});
+}
+
+export type ResolveLocalDirectoryInput = {
+	name: string;
+	childNames?: readonly string[];
+	workspace?: string;
+};
+
+/** 反查本机拖入文件夹的真实绝对路径（按目录名 + 直接子项名校验，仅唯一命中时返回） */
+export async function resolveLocalDirectory(
+	input: ResolveLocalDirectoryInput,
+	deps: ResolveLocalFileDeps = {},
+): Promise<ResolveLocalFileResult> {
+	const name = normalizeSafeFileName(input.name);
+	if (!name) return { path: null, reason: "invalid" };
+
+	const expectedChildren = (input.childNames ?? [])
+		.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+		.map((item) => item.trim())
+		.slice(0, 30);
+
+	const excludedUploadsDir = deps.dataDir ? uploadsDir(deps.dataDir) : null;
+	const workspace = typeof input.workspace === "string" && input.workspace.trim() !== "" ? resolve(input.workspace) : undefined;
+
+	const seen = new Set<string>();
+	const matches: Array<{ path: string; source: "workspace" | "common" | "spotlight" }> = [];
+
+	const checkDirBatch = async (paths: readonly string[], source: "workspace" | "common" | "spotlight") => {
+		for (const rawPath of paths) {
+			const abs = resolve(rawPath);
+			if (seen.has(abs) || isExcludedPath(abs, excludedUploadsDir)) continue;
+			seen.add(abs);
+			try {
+				const info = await stat(abs);
+				if (!info.isDirectory()) continue;
+				const actualNames = new Set(await readdir(abs));
+				if (expectedChildren.length > 0 && !expectedChildren.every((child) => actualNames.has(child))) {
+					continue;
+				}
+				matches.push({ path: abs, source });
+			} catch {
+				/* ignore unreadable */
+			}
+		}
+	};
+
+	if (workspace) {
+		await checkDirBatch(await scanDirForFolder(workspace, name, 3, excludedUploadsDir, 16), "workspace");
+	}
+	const home = homedir();
+	const commonRoots = deps.commonRoots ?? [
+		join(home, "Desktop"),
+		join(home, "Downloads"),
+		join(home, "Documents"),
+		home,
+	];
+	for (const root of commonRoots) {
+		const maxDepth = resolve(root) === resolve(home) ? 0 : 2;
+		await checkDirBatch(await scanDirForFolder(root, name, maxDepth, excludedUploadsDir, 16), "common");
+	}
+	const spotlight = deps.spotlightSearch ?? defaultSpotlightFolderSearch;
+	await checkDirBatch(await spotlight(name), "spotlight");
+
+	if (matches.length === 1) return { path: matches[0]!.path, source: matches[0]!.source };
+	if (matches.length > 1 && workspace) {
+		const inWs = matches.filter((m) => isInsideDir(m.path, workspace));
+		if (inWs.length === 1) return { path: inWs[0]!.path, source: inWs[0]!.source };
+	}
+	return { path: null, reason: matches.length > 1 ? "ambiguous" : "not_found" };
+}

@@ -9,7 +9,7 @@
  */
 import express, { type Express } from "express";
 import { isImageMime, MAX_UPLOAD_BYTES, type UploadStore } from "./upload-store.js";
-import { resolveLocalFile } from "./resolve-local.js";
+import { resolveLocalDirectory, resolveLocalFile } from "./resolve-local.js";
 import { applyFileResponseHeaders } from "../http/file-headers.js";
 import { isLoopback } from "../http/auth.js";
 import { isViaRelayRequest } from "../relay/tunnel-client.js";
@@ -56,16 +56,28 @@ export function registerUploadRoutes(
 			return;
 		}
 		const body = (request.body ?? {}) as Record<string, unknown>;
-		const result = await resolveLocalFile(
-			{
-				name: typeof body.name === "string" ? body.name : "",
-				size: typeof body.size === "number" ? body.size : 0,
-				headSha256: typeof body.headSha256 === "string" ? body.headSha256 : "",
-				lastModified: typeof body.lastModified === "number" ? body.lastModified : undefined,
-				workspace: typeof body.workspace === "string" ? body.workspace : undefined,
-			},
-			{ dataDir: options.dataDir },
-		);
+		const result =
+			body.kind === "directory"
+				? await resolveLocalDirectory(
+						{
+							name: typeof body.name === "string" ? body.name : "",
+							childNames: Array.isArray(body.childNames)
+								? body.childNames.filter((item): item is string => typeof item === "string")
+								: [],
+							workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+						},
+						{ dataDir: options.dataDir },
+					)
+				: await resolveLocalFile(
+						{
+							name: typeof body.name === "string" ? body.name : "",
+							size: typeof body.size === "number" ? body.size : 0,
+							headSha256: typeof body.headSha256 === "string" ? body.headSha256 : "",
+							lastModified: typeof body.lastModified === "number" ? body.lastModified : undefined,
+							workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+						},
+						{ dataDir: options.dataDir },
+					);
 		if (result.path !== null) {
 			options.logger.info("浏览器拖放命中本机原路径", { source: result.source, name: body.name });
 		}

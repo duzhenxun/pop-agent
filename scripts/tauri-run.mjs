@@ -124,6 +124,18 @@ function syncVersion() {
 	if (updatedCargo !== cargoText) {
 		writeFileSync(cargoPath, updatedCargo, "utf8");
 	}
+
+	const bootHtmlPath = join(TAURI_DIR, "boot", "index.html");
+	if (existsSync(bootHtmlPath)) {
+		const bootHtml = readFileSync(bootHtmlPath, "utf8");
+		const updatedBootHtml = bootHtml.replace(
+			/(<span id="boot-ver" class="ver">)v[^<]+(<\/span>)/,
+			`$1v${version}$2`,
+		);
+		if (updatedBootHtml !== bootHtml) {
+			writeFileSync(bootHtmlPath, updatedBootHtml, "utf8");
+		}
+	}
 	console.log(`[tauri] 版本同步完成：v${version}`);
 	return version;
 }

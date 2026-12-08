@@ -101,6 +101,8 @@ export function looksLikePath(text: string): boolean {
 	// 网址在这层就否掉：交给 url-tokens 当链接渲染（新标签页打开），别去右侧面板找文件
 	if (/^https?:\/\//i.test(value)) return false;
 	if (/\s/.test(value)) return false; // 带空格的一律不认（命令、句子）
+	// 通配符 / 模板占位符（如 tests/unit/*.test.ts、<name>.ts、{a,b}.json）不是具体文件路径
+	if (/[*?[\]{}<>|]/.test(value)) return false;
 	const match = /^[^\s]+\.([A-Za-z0-9]{1,8})$/.exec(value);
 	if (!match) return false;
 	if (!FILE_EXTENSIONS.has(match[1]!.toLowerCase())) return false;
@@ -139,6 +141,9 @@ export function pathTokens(line: string): LineToken[] {
 		const ext = (match[3] ?? "").toLowerCase();
 		if (!FILE_EXTENSIONS.has(ext)) continue;
 		const start = match.index ?? 0;
+		// 紧跟在通配符后面截出的碎片（如 `tests/unit/*.test.ts` 里的 `.test.ts`）不是独立文件
+		if (start > 0 && /[*?[\]{}<>|]/.test(line[start - 1] ?? "")) continue;
+		if (token.startsWith(".") && !token.startsWith("./") && !token.startsWith("../")) continue;
 		if (start > last) parts.push({ text: line.slice(last, start) });
 		parts.push({ text: token, path: token });
 		last = start + token.length;

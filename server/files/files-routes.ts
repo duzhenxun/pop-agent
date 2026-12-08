@@ -205,6 +205,31 @@ export function registerFileRoutes(
 		response.json({ ...(await readGitBranches(root)), branch: result.branch });
 	});
 
+	app.post("/api/files/exists", async (request, response) => {
+		const body = (request.body ?? {}) as { paths?: unknown; root?: unknown };
+		const rawPaths = Array.isArray(body.paths) ? body.paths : [];
+		const uniquePaths = [
+			...new Set(rawPaths.filter((item): item is string => typeof item === "string" && item.trim() !== "")),
+		].slice(0, 50);
+		const root = rootOf(body.root, options.workspaceOf());
+		const extraRoots = options.extraRoots?.() ?? [];
+		const entries = await Promise.all(
+			uniquePaths.map(async (rawPath) => {
+				try {
+					if (/[*?[\]{}<>|]/.test(rawPath)) return [rawPath, false] as const;
+					// 不带路径分隔符的裸文件名只查当前工作区，避免提到通用文件名（如 desktop-zoom.txt / config.json）时误链到别的项目
+					const hasPathSep = rawPath.includes("/") || rawPath.includes("\\") || rawPath.startsWith("~");
+					const target = await resolveTarget(root, rawPath, hasPathSep ? extraRoots : []);
+					if (!target.ok) return [rawPath, false] as const;
+					return [rawPath, statSync(target.path).isFile()] as const;
+				} catch {
+					return [rawPath, false] as const;
+				}
+			}),
+		);
+		response.json({ exists: Object.fromEntries(entries) });
+	});
+
 	app.get("/api/files/read", async (request, response) => {
 		const root = rootOf(request.query.root, options.workspaceOf());
 		const relPath = typeof request.query.path === "string" ? request.query.path : "";

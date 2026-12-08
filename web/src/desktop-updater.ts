@@ -33,6 +33,9 @@ type TauriInternals = {
 };
 
 const UPDATE_EVENT = "popagent:desktop-update";
+export const DESKTOP_ZOOM_EVENT = "popagent:desktop-zoom";
+
+export type DesktopZoomAction = "in" | "out" | "reset";
 
 function tauriInvoke(): TauriInternals["invoke"] | null {
 	if (typeof window === "undefined") return null;
@@ -42,6 +45,18 @@ function tauriInvoke(): TauriInternals["invoke"] | null {
 
 export function isTauriUpdaterAvailable(): boolean {
 	return tauriInvoke() !== null;
+}
+
+/** 桌面 App 整页等比缩放（对应浏览器 Cmd/Ctrl + +/-/0，持久化保存） */
+export async function desktopZoom(action: DesktopZoomAction): Promise<number | null> {
+	const invoke = tauriInvoke();
+	if (!invoke) return null;
+	try {
+		const scale = await invoke<number>("desktop_zoom", { action });
+		return typeof scale === "number" && Number.isFinite(scale) ? scale : null;
+	} catch {
+		return null;
+	}
 }
 
 export async function fetchDesktopUpdateStatus(): Promise<DesktopUpdateInfo | null> {

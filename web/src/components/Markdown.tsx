@@ -30,6 +30,7 @@ import { CHAT_IMAGE_WIDTH_DEFAULT, CHAT_IMAGE_WIDTH_KEY } from "../ui-prefs.ts";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { tNow } from "../use-language.ts";
 import { looksLikePath, looksLikePathListing, openPathFromMessage, pathTokens } from "../path-tokens.ts";
+import { usePathBatchExists, usePathExists } from "../path-exists.ts";
 import { isUrl } from "../url-tokens.ts";
 
 /**
@@ -96,6 +97,7 @@ function MessageImage({ src, path, alt }: { src: string; path: string; alt: stri
 	// 显示与「点开」都用剥掉 `file://` 并解码后的真实路径：解析器给的 src 是百分号编码的（见 decodePathOnce），
 	// 直接展示会变成 `%E6%98%A0…`，直接去打开则会变成双重编码 → 「路径不存在」
 	const readable = parseLocalFileHref(path)?.path ?? decodePathOnce(path);
+	const brokenExists = usePathExists(broken ? readable : null);
 	const ref = useRef<HTMLImageElement | null>(null);
 	const apply = useCallback(() => {
 		const image = ref.current;
@@ -131,7 +133,10 @@ function MessageImage({ src, path, alt }: { src: string; path: string; alt: stri
 		observer.observe(box);
 		return () => observer.disconnect();
 	}, [apply]);
-	if (broken)
+	if (broken) {
+		if (!brokenExists) {
+			return <code>{readable || alt}</code>;
+		}
 		return (
 			<button
 				type="button"
@@ -145,6 +150,7 @@ function MessageImage({ src, path, alt }: { src: string; path: string; alt: stri
 				{readable || alt}
 			</button>
 		);
+	}
 	// 点图不跳新标签页：原地弹预览浮层（Esc / 点空白关闭）
 	return (
 		<button
@@ -255,9 +261,26 @@ function MarkdownCode({
 	const insideLink = useContext(InsideLinkContext);
 	const language = languageLabelOf(className);
 	const text = String(children).replace(/\n$/, "");
+	const isBlock = language !== "" || (typeof children === "string" && children.includes("\n"));
+	const inlineCandidate =
+		language !== "mermaid" && !isBlock && !insideLink && !isUrl(text) && looksLikePath(text) ? text.trim() : null;
+	const inlineExists = usePathExists(inlineCandidate);
+	const listing = language !== "mermaid" && isBlock && looksLikePathListing(text);
+	const listingTokens = useMemo(
+		() => (listing ? text.split("\n").map((line) => pathTokens(line)) : []),
+		[listing, text],
+	);
+	const listingPaths = useMemo(
+		() =>
+			listing
+				? listingTokens.flatMap((lineParts) => lineParts.map((part) => part.path).filter((p): p is string => Boolean(p)))
+				: [],
+		[listing, listingTokens],
+	);
+	const listingExists = usePathBatchExists(listingPaths);
+
 	// mermaid 走专门组件（懒加载 + 失败回落），不当普通代码块
 	if (language === "mermaid") return <MermaidDiagram code={text} />;
-	const isBlock = language !== "" || (typeof children === "string" && children.includes("\n"));
 	if (!isBlock) {
 		// 已经被外层 Markdown 链接包住（例如 `[`poster.html`](file:///Users/me/Desktop/poster.html)`）：
 		// 保持纯 `<code>`，把点击交给外层链接（外层有完整路径，内层只有文件名）
@@ -271,14 +294,14 @@ function MarkdownCode({
 		// 行内代码整段就是个网址（`https://host/a/index.html`）→ 就是个网址，新标签页打开。
 		// 必须排在 looksLikePath 前面：`.html` 这类后缀在路径白名单里，晚了就变成路径按钮了
 		if (isUrl(text)) return <UrlLink href={text.trim()}>{children}</UrlLink>;
-		// 行内代码整段就是个路径（`docs/report.html`）→ 点它直接在右侧预览
-		if (looksLikePath(text)) {
+		// 行内代码整段就是个本机真实存在的路径（`docs/report.html`）→ 点它直接在右侧预览
+		if (inlineCandidate && inlineExists) {
 			return (
 				<button
 					type="button"
 					className="md-path"
 					title={tNow("在右侧预览这个文件", "Preview this file on the right")}
-					onClick={() => openPathFromMessage(text.trim())}
+					onClick={() => openPathFromMessage(inlineCandidate)}
 				>
 					{children}
 				</button>
@@ -292,21 +315,20 @@ function MarkdownCode({
 			</code>
 		);
 	}
-	// 路径清单（报告产物 / 目录树）：逐行渲染，把路径变成可点的按钮。
-	// 代价是这一块不再上色 —— 可点比好看重要，而且这类块本来也没什么语法。
-	if (looksLikePathListing(text)) {
+	// 路径清单（报告产物 / 目录树）：逐行渲染，只把真实存在的路径变成可点的按钮。
+	if (listing) {
 		return (
 			<>
 				{language ? <span className="md-lang">{language}</span> : null}
 				<code className={`${className ?? ""} md-path-block`} {...rest}>
-					{text.split("\n").map((line, index) => (
+					{listingTokens.map((parts, index) => (
 						<span className="md-path-line" key={index}>
-							{pathTokens(line).map((part, partIndex) =>
+							{parts.map((part, partIndex) =>
 								part.url ? (
 									<UrlLink key={partIndex} href={part.url}>
 										{part.text}
 									</UrlLink>
-								) : part.path ? (
+								) : part.path && listingExists[part.path] ? (
 									<button
 										type="button"
 										key={partIndex}
@@ -337,6 +359,33 @@ function MarkdownCode({
 	);
 }
 
+function LocalFileLink({
+	path,
+	line,
+	children,
+}: {
+	path: string;
+	line?: number;
+	children?: ReactNode;
+}) {
+	const exists = usePathExists(path);
+	if (!exists) {
+		return <span className="md-path-missing">{children}</span>;
+	}
+	return (
+		<InsideLinkContext.Provider value={true}>
+			<button
+				type="button"
+				className="md-path"
+				title={tNow(`在右侧预览：${path}`, `Preview on the right: ${path}`)}
+				onClick={() => openPathFromMessage(path, line)}
+			>
+				{children}
+			</button>
+		</InsideLinkContext.Provider>
+	);
+}
+
 const components: Components = {
 	a: ({ href, children }) => {
 		// 1) 链接指向本地图片（`[shot.png](/abs/shot.png)` / `[shot.png](file:///abs/shot.png)`）：直接当图显示
@@ -349,21 +398,14 @@ const components: Components = {
 		if (typeof href === "string" && /^(https?:\/\/|mailto:)/i.test(href)) {
 			return <UrlLink href={href}>{children}</UrlLink>;
 		}
-		// 3) 本地文件链接（`file:///Users/...`、`/abs/path`、`docs/a.md#L10-L20`）：点击在右侧预览面板按完整路径打开
+		// 3) 本地文件链接（`file:///Users/...`、`/abs/path`、`docs/a.md#L10-L20`）：仅当本机存在时才渲染成可点击超链接
 		if (typeof href === "string") {
 			const local = parseLocalFileHref(href);
 			if (local) {
 				return (
-					<InsideLinkContext.Provider value={true}>
-						<button
-							type="button"
-							className="md-path"
-							title={tNow(`在右侧预览：${local.path}`, `Preview on the right: ${local.path}`)}
-							onClick={() => openPathFromMessage(local.path, local.line)}
-						>
-							{children}
-						</button>
-					</InsideLinkContext.Provider>
+					<LocalFileLink path={local.path} line={local.line}>
+						{children}
+					</LocalFileLink>
 				);
 			}
 		}

@@ -31,6 +31,9 @@ const DEFAULT_DATA_DIR_NAME: &str = ".pop-agent";
 const READY_MARKER: &str = "__POP_AGENT_READY__";
 const READY_TIMEOUT_SECS: u64 = 60;
 const RELEASES_URL: &str = "https://github.com/duzhenxun/pop-agent/releases";
+const ZOOM_LEVELS: &[f64] = &[0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.33, 1.5, 1.75, 2.0];
+const ZOOM_MIN: f64 = 0.5;
+const ZOOM_MAX: f64 = 2.0;
 
 /// Probe script matching electron/main.ts: verify Node >= 22.19, zstd support, and node-pty.
 const PROBE_SCRIPT: &str = r#"
@@ -108,6 +111,7 @@ struct DesktopState {
     server_child: Mutex<Option<Child>>,
     server_url: Mutex<Option<String>>,
     last_window: Mutex<Option<String>>,
+    zoom_level: Mutex<f64>,
     quitting: AtomicBool,
     next_win_id: AtomicU64,
 }
@@ -118,10 +122,84 @@ impl DesktopState {
             server_child: Mutex::new(None),
             server_url: Mutex::new(None),
             last_window: Mutex::new(None),
+            zoom_level: Mutex::new(load_saved_zoom()),
             quitting: AtomicBool::new(false),
             next_win_id: AtomicU64::new(1),
         }
     }
+}
+
+fn zoom_file_path() -> PathBuf {
+    data_dir().join("desktop-zoom.txt")
+}
+
+fn load_saved_zoom() -> f64 {
+    fs::read_to_string(zoom_file_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= ZOOM_MIN && *v <= ZOOM_MAX)
+        .unwrap_or(1.0)
+}
+
+fn save_zoom(level: f64) {
+    let dir = data_dir();
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(zoom_file_path(), format!("{level:.2}"));
+}
+
+fn next_zoom_level(current: f64, action: &str) -> Result<f64, String> {
+    match action {
+        "in" => Ok(ZOOM_LEVELS
+            .iter()
+            .copied()
+            .find(|&lvl| lvl > current + 0.005)
+            .unwrap_or(ZOOM_MAX)),
+        "out" => Ok(ZOOM_LEVELS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&lvl| lvl < current - 0.005)
+            .unwrap_or(ZOOM_MIN)),
+        "reset" => Ok(1.0),
+        "get" => Ok(current),
+        other => Err(format!("unknown zoom action: {other}")),
+    }
+}
+
+fn apply_zoom(app: &AppHandle, action: &str, notify_frontend: bool) -> Result<f64, String> {
+    let state = app.state::<DesktopState>();
+    let next = {
+        let mut guard = state.zoom_level.lock().unwrap();
+        let updated = next_zoom_level(*guard, action)?;
+        *guard = updated;
+        updated
+    };
+    if action != "get" {
+        save_zoom(next);
+        for win in app.webview_windows().values() {
+            let _ = win.set_zoom(next);
+        }
+        if notify_frontend {
+            let label = state
+                .last_window
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "main".to_string());
+            if let Some(win) = app.get_webview_window(&label) {
+                let js = format!(
+                    "window.dispatchEvent(new CustomEvent('popagent:desktop-zoom', {{ detail: {{ scale: {next:.4} }} }}));"
+                );
+                let _ = win.eval(&js);
+            }
+        }
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+fn desktop_zoom(app: AppHandle, action: String) -> Result<f64, String> {
+    apply_zoom(&app, &action, false)
 }
 
 /// Strip Windows UNC prefix `\\?\` so Node.js & child tools never choke on it.
@@ -369,29 +447,31 @@ fn parse_ready_line(line: &str) -> Option<ReadyInfo> {
 }
 
 fn offline_page_data_url(reason: &str, target_url: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
     let safe_reason = reason
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     let target_json = serde_json::to_string(target_url).unwrap_or_else(|_| "\"\"".to_string());
     let html = format!(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{BRAND_NAME}</title>
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{BRAND_NAME} v{version}</title>
 <style>
-  :root {{ color-scheme: dark }}
+  :root {{ color-scheme: light }}
   body {{ margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
-         background: #141414; color: #e8e8e8; font: 14px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif }}
+         background: #ffffff; color: #1f2328; font: 14px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif }}
   .box {{ max-width: 560px; padding: 0 28px }}
-  h1 {{ font-size: 17px; margin: 0 0 10px; font-weight: 600 }}
-  p {{ margin: 0 0 8px; color: #b9b9b9 }}
-  code {{ background: #ffffff14; padding: 1px 6px; border-radius: 5px; font-size: 12.5px }}
-  .reason {{ color: #ff9f7a; word-break: break-all }}
-  .tip {{ margin-top: 14px; font-size: 13px; color: #8d8d8d }}
-  .dot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #4f7cff;
+  h1 {{ font-size: 17px; margin: 0 0 10px; font-weight: 600; color: #111827 }}
+  .ver {{ display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #f3f4f6; color: #4b5563; font-size: 12px; font-weight: 500; vertical-align: 1px }}
+  p {{ margin: 0 0 8px; color: #4b5563 }}
+  code {{ background: #f3f4f6; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: #111827 }}
+  .reason {{ color: #dc2626; word-break: break-all }}
+  .tip {{ margin-top: 14px; font-size: 13px; color: #6b7280 }}
+  .dot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2563eb;
          margin-right: 6px; animation: blink 1.2s ease-in-out infinite }}
   @keyframes blink {{ 50% {{ opacity: .2 }} }}
 </style>
 <div class="box">
-  <h1>工作台没连上后端服务</h1>
+  <h1>工作台没连上后端服务<span class="ver">v{version}</span></h1>
   <p class="reason">{safe_reason}</p>
   <p class="tip"><span class="dot"></span>正在自动重试，服务回来后会自动打开…</p>
   <p class="tip">常见原因：终端里跑着的 <code>pop</code> 被关掉了；或者服务启动失败（查看 <code>~/.pop-agent/logs/pop-agent.log</code>）。</p>
@@ -664,6 +744,13 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
 
     let app_for_nav = app.clone();
     let app_for_new = app.clone();
+    let app_for_load = app.clone();
+
+    let version_init_script = format!(
+        "window.__POP_AGENT_VERSION__ = {};",
+        serde_json::to_string(&app.package_info().version.to_string())
+            .unwrap_or_else(|_| "\"\"".to_string())
+    );
 
     let mut builder = WebviewWindowBuilder::new(app, label, target)
         .title(BRAND_NAME)
@@ -672,8 +759,20 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
         .center()
         .resizable(true)
         .maximizable(true)
-        .background_color(Color(20, 20, 20, 255))
+        .disable_drag_drop_handler()
+        .background_color(Color(255, 255, 255, 255))
         .user_agent(&desktop_user_agent())
+        .initialization_script(&version_init_script)
+        .on_page_load(move |window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                && matches!(payload.url().scheme(), "http" | "https")
+            {
+                let saved = *app_for_load.state::<DesktopState>().zoom_level.lock().unwrap();
+                if (saved - 1.0).abs() > 0.005 {
+                    let _ = window.set_zoom(saved);
+                }
+            }
+        })
         .on_navigation(move |url| {
             if is_local_url(url) {
                 true
@@ -700,6 +799,12 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
     if let Ok(win) = builder.build() {
         let state = app.state::<DesktopState>();
         *state.last_window.lock().unwrap() = Some(label.to_string());
+        if url_str.is_some() {
+            let saved = *state.zoom_level.lock().unwrap();
+            if (saved - 1.0).abs() > 0.005 {
+                let _ = win.set_zoom(saved);
+            }
+        }
 
         let app_clone = app.clone();
         let label_owned = label.to_string();
@@ -780,11 +885,51 @@ fn show_upgrade_dialog(app: &AppHandle) {
         return;
     }
 
+    if info.state == "checking" {
+        app.dialog()
+            .message("正在后台检查最新版本，请稍候…")
+            .title("检查更新")
+            .kind(MessageDialogKind::Info)
+            .show(|_| {});
+        return;
+    }
+
+    if info.state == "downloading" {
+        let target = info.version.unwrap_or_default();
+        let dl_mb = (info.downloaded_bytes as f64) / 1_048_576.0;
+        let progress = match info.total_bytes {
+            Some(total) if total > 0 => {
+                let total_mb = (total as f64) / 1_048_576.0;
+                let pct = ((info.downloaded_bytes as f64) / (total as f64) * 100.0).min(100.0);
+                format!("{dl_mb:.1} MB / {total_mb:.1} MB（{pct:.0}%）")
+            }
+            _ => format!("已下载 {dl_mb:.1} MB"),
+        };
+        app.dialog()
+            .message(format!(
+                "正在后台下载新版本 v{target}：{progress}\n\n下载并校验完成后，顶栏会自动出现「点击重启以更新」。"
+            ))
+            .title("正在下载更新")
+            .kind(MessageDialogKind::Info)
+            .show(|_| {});
+        return;
+    }
+
+    if info.state == "installing" {
+        app.dialog()
+            .message("正在应用更新并准备重启，请稍候…")
+            .title("正在更新")
+            .kind(MessageDialogKind::Info)
+            .show(|_| {});
+        return;
+    }
+
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         let checked = updater::check_and_download(app_clone.clone(), true).await;
         match checked.state.as_str() {
             "ready" => show_upgrade_dialog(&app_clone),
+            "checking" | "downloading" | "installing" => show_upgrade_dialog(&app_clone),
             "up_to_date" => {
                 app_clone
                     .dialog()
@@ -938,8 +1083,15 @@ fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
     let view_reload = MenuItemBuilder::with_id("menu_reload", "重新加载")
         .accelerator("CmdOrCtrl+R")
         .build(app)?;
+    let view_zoom_in = MenuItemBuilder::with_id("menu_zoom_in", "放大").build(app)?;
+    let view_zoom_out = MenuItemBuilder::with_id("menu_zoom_out", "缩小").build(app)?;
+    let view_zoom_reset = MenuItemBuilder::with_id("menu_zoom_reset", "实际大小").build(app)?;
     let view_menu = SubmenuBuilder::new(app, "视图")
         .item(&view_reload)
+        .separator()
+        .item(&view_zoom_in)
+        .item(&view_zoom_out)
+        .item(&view_zoom_reset)
         .separator()
         .fullscreen()
         .build()?;
@@ -992,6 +1144,15 @@ fn setup_menu(app: &AppHandle) -> tauri::Result<()> {
                 let _ = win.eval("location.reload()");
             }
         }
+        "menu_zoom_in" => {
+            let _ = apply_zoom(app, "in", true);
+        }
+        "menu_zoom_out" => {
+            let _ = apply_zoom(app, "out", true);
+        }
+        "menu_zoom_reset" => {
+            let _ = apply_zoom(app, "reset", true);
+        }
         "menu_upgrade" => show_upgrade_dialog(app),
         _ => {}
     });
@@ -1011,6 +1172,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DesktopState::new())
         .invoke_handler(tauri::generate_handler![
+            desktop_zoom,
             updater::desktop_update_status,
             updater::desktop_check_update,
             updater::desktop_install_and_restart,
@@ -1024,7 +1186,7 @@ pub fn run() {
             setup_tray(&handle)?;
             updater::spawn_background_loop(handle.clone());
 
-            // Show dark loading window immediately (no white flash), then boot Node server in background.
+            // Show light loading window immediately (no black flash), then boot Node server in background.
             create_window(&handle, "main", None);
 
             let boot_handle = handle.clone();

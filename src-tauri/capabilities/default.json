@@ -11,6 +11,10 @@
   },
   "permissions": [
     "core:window:allow-start-dragging",
-    "core:window:allow-toggle-maximize"
+    "core:window:allow-toggle-maximize",
+    "allow-desktop-zoom",
+    "allow-desktop-update-status",
+    "allow-desktop-check-update",
+    "allow-desktop-install-and-restart"
   ]
 }

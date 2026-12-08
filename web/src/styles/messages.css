@@ -967,8 +967,10 @@
 	opacity: 0.5;
 }
 
-/* 用户消息正文：纯文字，保留换行与空格（不走 Markdown，贴进来的 HTML 原样显示） */
+/* 用户消息正文：纯文字，保留换行与空格（不走 Markdown，贴进来的 HTML 原样显示），与助手正文共用聊天字号 */
 .msg-user-text {
+	font-size: var(--chat-font-size, 18px);
+	line-height: 1.68;
 	white-space: pre-wrap;
 	word-break: break-word;
 }

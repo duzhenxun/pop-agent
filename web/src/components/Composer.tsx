@@ -10,7 +10,13 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 } from "react";
-import { imagesMarkdown, pickUploadableFiles, resolveLocalFilePath, uploadFile } from "../attachments.ts";
+import {
+	imagesMarkdown,
+	pickUploadableFiles,
+	resolveLocalDirectoryPath,
+	resolveLocalFilePath,
+	uploadFile,
+} from "../attachments.ts";
 import { annotationsAsMessage, type Annotation } from "../annotations.ts";
 import { PLAIN_TEXT_INPUT } from "../plain-text-input.ts";
 import { currentMobileShell } from "../mobile-shell-dom.ts";
@@ -926,55 +932,107 @@ export function Composer({
 		});
 	};
 
+	const readDirectoryChildNames = async (entry: FileSystemEntry | null): Promise<string[]> => {
+		if (!entry || !entry.isDirectory) return [];
+		const dir = entry as FileSystemDirectoryEntry;
+		if (typeof dir.createReader !== "function") return [];
+		try {
+			const reader = dir.createReader();
+			const entries = await new Promise<FileSystemEntry[]>((resolvePromise) => {
+				reader.readEntries(
+					(list) => resolvePromise(list),
+					() => resolvePromise([]),
+				);
+			});
+			return entries
+				.map((item) => item.name)
+				.filter((name) => name !== "" && !name.startsWith("."))
+				.slice(0, 30);
+		} catch {
+			return [];
+		}
+	};
+
 	const handleDropDataTransfer = (dataTransfer: DataTransfer) => {
 		const paths: string[] = [];
 		const imageUploads: File[] = [];
 		const probeFiles: File[] = [];
-		const pathless: string[] = [];
+		const probeDirs: Array<{ name: string; entry: FileSystemEntry | null }> = [];
 		const hinted: DroppedFileHint[] = [];
-		for (const item of [...dataTransfer.items]) {
-			if (item.kind !== "file") continue;
-			const file = item.getAsFile();
-			if (file === null) continue;
-			// 目录（含 `.app` 这种 bundle）浏览器给的 size 是 0，只能靠 entry 判
-			const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
-			const isDir = entry?.isDirectory === true;
-			if (!isDir) hinted.push({ name: file.name, mime: file.type });
-			const path = pathOfDropped(file);
-			if (path !== "") {
-				// 图片要字节（视觉注入），其余一律只给路径
-				if (!isDir && file.type.startsWith("image/")) imageUploads.push(file);
-				else paths.push(path);
-				continue;
+		const items = [...(dataTransfer.items ?? [])];
+		if (items.length > 0) {
+			for (const item of items) {
+				if (item.kind !== "file") continue;
+				const file = item.getAsFile();
+				if (file === null) continue;
+				// 目录（含 `.app` 这种 bundle）浏览器给的 size 是 0，只能靠 entry 判
+				const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+				const isDir = entry?.isDirectory === true;
+				if (!isDir) hinted.push({ name: file.name, mime: file.type });
+				const path = pathOfDropped(file);
+				if (path !== "") {
+					// 图片要字节（视觉注入），其余一律只给路径
+					if (!isDir && file.type.startsWith("image/")) imageUploads.push(file);
+					else paths.push(path);
+					continue;
+				}
+				if (isDir) {
+					probeDirs.push({ name: file.name, entry });
+				} else if (file.type.startsWith("image/")) {
+					imageUploads.push(file);
+				} else {
+					probeFiles.push(file);
+				}
 			}
-			if (isDir) {
-				pathless.push(file.name);
-			} else if (file.type.startsWith("image/")) {
-				imageUploads.push(file);
-			} else {
-				probeFiles.push(file);
+		} else {
+			for (const file of dataTransfer.files ?? []) {
+				hinted.push({ name: file.name, mime: file.type });
+				const path = pathOfDropped(file);
+				if (path !== "") {
+					if (file.type.startsWith("image/")) imageUploads.push(file);
+					else paths.push(path);
+				} else if (file.type.startsWith("image/")) {
+					imageUploads.push(file);
+				} else {
+					probeFiles.push(file);
+				}
 			}
 		}
 		if (paths.length > 0) insertDroppedPaths(paths);
 		if (imageUploads.length > 0) void addFiles(imageUploads);
-		if (hinted.length > 0 && imageUploads.length === 0 && probeFiles.length === 0) onFilesDropped?.(hinted);
+		if (hinted.length > 0 && imageUploads.length === 0 && probeFiles.length === 0 && probeDirs.length === 0) {
+			onFilesDropped?.(hinted);
+		}
 
-		// 浏览器无桌面桥接时，对非图片文件优先做本机指纹反查原路径；未唯一命中再静默退回上传副本
-		if (probeFiles.length > 0) {
+		// 本机回环访问时，对非图片文件与文件夹优先反查本机真实原路径；未唯一命中再退回上传或提示
+		if (probeFiles.length > 0 || probeDirs.length > 0) {
 			const wsRoot = newSession ? newSession.workspace : (snapshot?.files?.root ?? null);
 			const startedIn = conversationRef.current;
 			void (async () => {
 				const resolvedPaths: string[] = [];
 				const fallbackUploads: File[] = [];
 				const resolvedHints: DroppedFileHint[] = [];
-				const results = await Promise.all(
-					probeFiles.map(async (file) => ({
-						file,
-						path: await resolveLocalFilePath(file, wsRoot),
-					})),
-				);
+				const unresolvedDirs: string[] = [];
+
+				const [fileResults, dirResults] = await Promise.all([
+					Promise.all(
+						probeFiles.map(async (file) => ({
+							file,
+							path: await resolveLocalFilePath(file, wsRoot),
+						})),
+					),
+					Promise.all(
+						probeDirs.map(async ({ name, entry }) => {
+							const childNames = await readDirectoryChildNames(entry);
+							return {
+								name,
+								path: await resolveLocalDirectoryPath(name, childNames, wsRoot),
+							};
+						}),
+					),
+				]);
 				if (conversationRef.current !== startedIn) return;
-				for (const item of results) {
+				for (const item of fileResults) {
 					if (item.path !== null) {
 						resolvedPaths.push(item.path);
 						resolvedHints.push({ name: item.file.name, mime: item.file.type });
@@ -982,13 +1040,20 @@ export function Composer({
 						fallbackUploads.push(item.file);
 					}
 				}
+				for (const item of dirResults) {
+					if (item.path !== null) {
+						resolvedPaths.push(item.path);
+					} else {
+						unresolvedDirs.push(item.name);
+					}
+				}
 				if (resolvedPaths.length > 0) {
 					insertDroppedPaths(resolvedPaths);
-					onFilesDropped?.(resolvedHints);
+					if (resolvedHints.length > 0) onFilesDropped?.(resolvedHints);
 					showToast({
 						text: t(
-							`已定位到本机原路径（${resolvedPaths.length} 项），直接发送原文件`,
-							`Resolved ${resolvedPaths.length} local original path(s) — no upload copy needed`,
+							`已获取本机路径（${resolvedPaths.length} 项）`,
+							`Inserted ${resolvedPaths.length} local path(s)`,
 						),
 					});
 				}
@@ -998,21 +1063,21 @@ export function Composer({
 						pathlessNoticeShown.current = true;
 						showToast({
 							text: t(
-								"浏览器拿不到文件的原路径：这次发给模型的是上传副本的路径（要发你拖的那份原路径，用桌面 App 或 Finder ⌥⌘C 粘贴路径）",
-								"A browser cannot read a file's real path: the model gets the uploaded copy's path. Use the desktop app or paste the path directly",
+								"未能唯一定位原路径：这次发给模型的是上传副本（也可以在访达按 ⌥⌘C 复制原路径后直接粘贴）",
+								"Could not uniquely locate original path: sent uploaded copy instead (or paste the path via ⌥⌘C in Finder)",
 							),
 						});
 					}
 				}
+				if (unresolvedDirs.length > 0) {
+					setUploadError(
+						t(
+							`${unresolvedDirs.join("、")}：未能唯一定位文件夹路径，请在访达按 ⌥⌘C 复制路径后粘贴，或用 @ 选取`,
+							`${unresolvedDirs.join(", ")}: could not uniquely locate folder path — copy path with ⌥⌘C in Finder and paste, or use @`,
+						),
+					);
+				}
 			})();
-		}
-		if (pathless.length > 0) {
-			setUploadError(
-				t(
-					`${pathless.join("、")}：这个环境拿不到文件夹路径（要用桌面 App 才支持拖文件夹），先拖单个文件或用 @ 选`,
-					`${pathless.join(", ")}: folder paths are unavailable here (use the desktop app to drop folders); drop files or use @ instead`,
-				),
-			);
 		}
 	};
 

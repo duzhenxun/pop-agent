@@ -116,10 +116,9 @@ import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from ".
 import { isSideConversation, sideChannelFor } from "./side-chat.ts";
 import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
-import { currentChatFont, setChatFont } from "./chat-display.ts";
-import { DEFAULT_FONT_PX } from "./font-scale.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DesktopUpdatePill } from "./components/DesktopUpdatePill.tsx";
+import { DESKTOP_ZOOM_EVENT, desktopZoom, isTauriUpdaterAvailable } from "./desktop-updater.ts";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -1126,9 +1125,9 @@ export function App() {
 			// 又按了别的键 → 这不是「单按修饰键」：把待定的那条撤掉，免得松手时补执行一次
 			lonePressRef.current = null;
 			cancelMicPressRef.current();
-			// App 内全局支持 Cmd/Ctrl + "+"/"=" 放大、Cmd/Ctrl + "-" 缩小、Cmd/Ctrl + "0" 恢复聊天文案字号
-			// （终端面板焦点内保留终端自带的 Cmd/Ctrl + =/-/0 调终端字号逻辑，不抢占）
-			if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+			// 桌面 App 内 Cmd/Ctrl + "+"/"=" / "-" / "0" 走 WebView 原生整页等比缩放（像浏览器一样整体放大/缩小）
+			// 普通浏览器不拦截，直接交给浏览器原生整页缩放；终端面板焦点内保留终端自带字号快捷键。
+			if (isTauriUpdaterAvailable() && (event.metaKey || event.ctrlKey) && !event.altKey) {
 				const inTerminal = event.target instanceof Element && event.target.closest(".term-xterm") !== null;
 				if (!inTerminal) {
 					const zoomIn = event.key === "+" || event.key === "=" || event.code === "Equal" || event.code === "NumpadAdd";
@@ -1136,11 +1135,13 @@ export function App() {
 					const zoomReset = event.key === "0" || event.code === "Digit0" || event.code === "Numpad0";
 					if (zoomIn || zoomOut || zoomReset) {
 						event.preventDefault();
-						const current = currentChatFont();
-						const next = zoomReset ? DEFAULT_FONT_PX.chat : zoomIn ? current + 2 : current - 2;
-						setChatFont(next);
-						const applied = currentChatFont();
-						showToast({ text: t(`聊天字号：${applied}px`, `Chat font size: ${applied}px`) });
+						const action = zoomReset ? "reset" : zoomIn ? "in" : "out";
+						void desktopZoom(action).then((scale) => {
+							if (scale !== null) {
+								const pct = Math.round(scale * 100);
+								showToast({ text: t(`页面缩放：${pct}%`, `Page zoom: ${pct}%`) });
+							}
+						});
 						return;
 					}
 				}
@@ -1182,13 +1183,22 @@ export function App() {
 			if (!micPressRef.current) return;
 			endMicPressRef.current();
 		};
+		const onDesktopZoom = (event: Event) => {
+			const scale = (event as CustomEvent<{ scale?: number }>).detail?.scale;
+			if (typeof scale === "number" && Number.isFinite(scale)) {
+				const pct = Math.round(scale * 100);
+				showToast({ text: t(`页面缩放：${pct}%`, `Page zoom: ${pct}%`) });
+			}
+		};
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
+		window.addEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
 		return () => {
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
+			window.removeEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
 		};
 	}, []);
 
@@ -2504,10 +2514,14 @@ export function App() {
 					>
 						{previewWide && panelOpen ? null : (
 							<div
-								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}${isNewChatLanding && newChatDropActive ? " workspace-drop-active" : ""}`}
+								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}${newChatDropActive ? " workspace-drop-active" : ""}`}
 								ref={workspaceRef}
 								onDragOver={(event) => {
-									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									if (!event.dataTransfer.types.includes("Files")) return;
+									if (event.target instanceof Element && event.target.closest(".composer")) {
+										if (newChatDropActive) setNewChatDropActive(false);
+										return;
+									}
 									event.preventDefault();
 									event.dataTransfer.dropEffect = "copy";
 									if (!newChatDropActive) setNewChatDropActive(true);
@@ -2518,22 +2532,22 @@ export function App() {
 									setNewChatDropActive(false);
 								}}
 								onDrop={(event) => {
-									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									if (!event.dataTransfer.types.includes("Files")) return;
 									event.preventDefault();
 									setNewChatDropActive(false);
 									forwardDropToComposer(event.dataTransfer);
 								}}
 							>
-								{isNewChatLanding && newChatDropActive ? (
+								{newChatDropActive ? (
 									<div className="newchat-drop-overlay" aria-hidden="true">
 										<div className="newchat-drop-box">
 											<span className="newchat-drop-box-title">
-												{t("松手放入文件或截图", "Drop files or screenshots here")}
+												{t("松手放入文件或文件夹", "Drop files or folders here")}
 											</span>
 											<span className="newchat-drop-box-sub">
 												{t(
-													"自动挂载并推荐贴合文件类型的快捷分析动作",
-													"Automatically attaches and suggests tailored quick actions",
+													"自动插入本机路径（图片自动挂载预览）",
+													"Inserts local paths automatically (images attach for preview)",
 												)}
 											</span>
 										</div>

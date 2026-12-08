@@ -676,6 +676,16 @@
 		color 0.12s ease;
 }
 
+.proj-head[draggable="true"] {
+	-webkit-user-drag: element;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.pi-row-wrap[draggable="true"] {
+	-webkit-user-drag: element;
+}
+
 .proj-head:hover {
 	background: color-mix(in srgb, var(--bg-elev-2) 72%, var(--bg));
 	color: var(--text);
