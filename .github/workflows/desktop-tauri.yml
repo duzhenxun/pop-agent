@@ -1,6 +1,9 @@
 name: desktop-tauri
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       thin:
@@ -8,15 +11,55 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "可选：把打包产物追加上传到指定 GitHub Release（例如 v0.3.1）"
+        description: "可选：把打包产物追加上传到指定 GitHub Release（例如 v0.3.3）"
         type: string
         default: ""
 
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-tauri-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 解析目标 Release 标签并确保 Release 已就绪
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${{ inputs.release_tag }}"
+          fi
+          echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [ -z "$tag" ]; then
+            exit 0
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag Release 已存在"
+            exit 0
+          fi
+          git tag -l --format='%(contents)' "$tag" > /tmp/notes.md
+          if [ -s /tmp/notes.md ]; then
+            gh release create "$tag" --title "$tag" --notes-file /tmp/notes.md --latest
+          else
+            gh release create "$tag" --title "$tag" --generate-notes --latest
+          fi
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -93,11 +136,11 @@ jobs:
           if-no-files-found: error
 
       - name: 追加上传到指定 GitHub Release（可选）
-        if: ${{ inputs.release_tag != '' }}
+        if: ${{ needs.prepare.outputs.release_tag != '' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           shopt -s nullglob
           files=(release/PopAgent-v*.dmg release/PopAgent-v*.exe release/PopAgent-v*.app.tar.gz release/PopAgent-v*.sig)
@@ -108,8 +151,8 @@ jobs:
           gh release upload "$TAG" "${files[@]}" --clobber
 
   publish-latest-json:
-    needs: build
-    if: ${{ inputs.release_tag != '' }}
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.release_tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -127,7 +170,7 @@ jobs:
       - name: 生成并上传 latest.json
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           ver="${TAG#v}"
           gh release view "$TAG" --json body --jq '.body' > /tmp/release-notes.md || true
