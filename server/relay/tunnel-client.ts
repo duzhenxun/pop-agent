@@ -9,6 +9,7 @@
 import { request as httpRequest, type ClientRequest } from "node:http";
 import { WebSocket, type RawData } from "ws";
 import { isLoopbackHostHeader } from "../util/origin.js";
+import { webVersion } from "../util/version.js";
 import { normalizeRelayUrl, saveRelayConfig, type RelayConfig } from "./config.js";
 import {
 	MuxType,
@@ -117,10 +118,19 @@ function buildForwardedHeaders(
 	return out;
 }
 
+export function detectRelayPlatform(platform: string = process.platform): string {
+	if (platform === "darwin") return "macOS";
+	if (platform === "win32") return "Windows";
+	if (platform === "linux") return "Linux";
+	return platform;
+}
+
 export function createRelayTunnelClient(options: {
 	localPort: () => number;
 	config: RelayConfig;
 	configFile?: string;
+	clientVersion?: string;
+	clientPlatform?: string;
 	heartbeatMs?: number;
 	baseBackoffMs?: number;
 	maxBackoffMs?: number;
@@ -144,6 +154,9 @@ export function createRelayTunnelClient(options: {
 	const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
 	const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
 	const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+	const rawVersion = (options.clientVersion ?? webVersion()).trim();
+	const clientVersion = rawVersion && rawVersion !== "unknown" ? rawVersion : "";
+	const clientPlatform = (options.clientPlatform ?? detectRelayPlatform()).trim();
 
 	function resolveWaiters(ok: boolean): void {
 		const list = connectWaiters.splice(0);
@@ -354,11 +367,14 @@ export function createRelayTunnelClient(options: {
 		}
 
 		state = attempt === 0 ? "connecting" : "reconnecting";
+		const connectHeaders: Record<string, string> = {
+			"x-pop-host-id": config.hostId,
+			"x-pop-host-secret": config.hostSecret,
+		};
+		if (clientVersion) connectHeaders["x-pop-version"] = clientVersion;
+		if (clientPlatform) connectHeaders["x-pop-platform"] = clientPlatform;
 		const socket = new WebSocket(normalized.wsConnectUrl, {
-			headers: {
-				"x-pop-host-id": config.hostId,
-				"x-pop-host-secret": config.hostSecret,
-			},
+			headers: connectHeaders,
 		});
 		ws = socket;
 
