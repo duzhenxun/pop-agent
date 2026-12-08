@@ -860,6 +860,18 @@ export function Composer({
 	 * + 大小 + ×）全都复用 `addFiles` 那一套，非图片本来就走得通。
 	 */
 	const [dropActive, setDropActive] = useState(false);
+	useEffect(() => {
+		if (!dropActive) return;
+		const clear = () => setDropActive(false);
+		window.addEventListener("drop", clear);
+		window.addEventListener("dragend", clear);
+		window.addEventListener("blur", clear);
+		return () => {
+			window.removeEventListener("drop", clear);
+			window.removeEventListener("dragend", clear);
+			window.removeEventListener("blur", clear);
+		};
+	}, [dropActive]);
 	const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
 	const onDragOver = (event: DragEvent<HTMLDivElement>) => {
 		// 只接管"拖文件"：拖一段选中的文字进来还是要能落进 textarea
@@ -1050,12 +1062,6 @@ export function Composer({
 				if (resolvedPaths.length > 0) {
 					insertDroppedPaths(resolvedPaths);
 					if (resolvedHints.length > 0) onFilesDropped?.(resolvedHints);
-					showToast({
-						text: t(
-							`已获取本机路径（${resolvedPaths.length} 项）`,
-							`Inserted ${resolvedPaths.length} local path(s)`,
-						),
-					});
 				}
 				if (fallbackUploads.length > 0) {
 					void addFiles(fallbackUploads);

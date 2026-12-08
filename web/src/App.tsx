@@ -97,7 +97,6 @@ import { NewChatModeBar } from "./components/NewChatModeBar.tsx";
 import { NewChatQuickBar } from "./components/NewChatQuickBar.tsx";
 import { NewChatTemplates } from "./components/NewChatTemplates.tsx";
 import { type DroppedFileHint } from "./file-drop-actions.ts";
-import { forwardDropToComposer } from "./newchat-drop.ts";
 import { mergeFileActionWithDraft, pickDefaultPkEngines, type BackgroundTaskPreset } from "./newchat-modes.ts";
 import { recordSkillUsage } from "./skill-usage.ts";
 import { ConversationOutline } from "./components/ConversationOutline.tsx";
@@ -1321,7 +1320,6 @@ export function App() {
 	const [pkMode, setPkMode] = useState(false);
 	const [pkEngines, setPkEngines] = useState<string[]>([]);
 	const [droppedFiles, setDroppedFiles] = useState<DroppedFileHint[]>([]);
-	const [newChatDropActive, setNewChatDropActive] = useState(false);
 
 	const visiblePkEngines = useMemo(() => {
 		const engines = snapshot?.engines ?? [];
@@ -1337,7 +1335,6 @@ export function App() {
 			setBgTaskMode(false);
 			setPkMode(false);
 			setDroppedFiles([]);
-			setNewChatDropActive(false);
 		}
 	}, [isNewChatLanding]);
 
@@ -2514,45 +2511,9 @@ export function App() {
 					>
 						{previewWide && panelOpen ? null : (
 							<div
-								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}${newChatDropActive ? " workspace-drop-active" : ""}`}
+								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}`}
 								ref={workspaceRef}
-								onDragOver={(event) => {
-									if (!event.dataTransfer.types.includes("Files")) return;
-									if (event.target instanceof Element && event.target.closest(".composer")) {
-										if (newChatDropActive) setNewChatDropActive(false);
-										return;
-									}
-									event.preventDefault();
-									event.dataTransfer.dropEffect = "copy";
-									if (!newChatDropActive) setNewChatDropActive(true);
-								}}
-								onDragLeave={(event) => {
-									if (!newChatDropActive) return;
-									if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-									setNewChatDropActive(false);
-								}}
-								onDrop={(event) => {
-									if (!event.dataTransfer.types.includes("Files")) return;
-									event.preventDefault();
-									setNewChatDropActive(false);
-									forwardDropToComposer(event.dataTransfer);
-								}}
 							>
-								{newChatDropActive ? (
-									<div className="newchat-drop-overlay" aria-hidden="true">
-										<div className="newchat-drop-box">
-											<span className="newchat-drop-box-title">
-												{t("松手放入文件或文件夹", "Drop files or folders here")}
-											</span>
-											<span className="newchat-drop-box-sub">
-												{t(
-													"自动插入本机路径（图片自动挂载预览）",
-													"Inserts local paths automatically (images attach for preview)",
-												)}
-											</span>
-										</div>
-									</div>
-								) : null}
 								<main className="main" ref={scroll.ref}>
 									{isNewChatLanding && snapshot ? (
 										// 桌面端与手机端统一：Logo + 招呼语在输入框正上方，模式条/提示词/快捷入口跟在输入框下方
