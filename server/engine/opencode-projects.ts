@@ -61,3 +61,102 @@ export async function readOpencodeSessionDirs(
 		return [];
 	}
 }
+
+export type OpencodeSessionInstructions = {
+	cwd: string | null;
+	entries: Array<{ key: string; content: string }>;
+};
+
+function formatInstructionBlobValue(raw: string): string {
+	const trimmed = raw.trim();
+	if (trimmed === "") return "";
+	try {
+		const parsed = JSON.parse(trimmed) as unknown;
+		if (typeof parsed === "string") return parsed.trim();
+		return JSON.stringify(parsed, null, 2);
+	} catch {
+		return trimmed;
+	}
+}
+
+/**
+ * 只读查询某条 opencode 会话在 `opencode.db` 中持久化的指令快照（`instruction_state` + `instruction_blob`）。
+ * 失败时返回空集合，不向上抛错。
+ */
+export async function readOpencodeSessionInstructions(
+	sessionId: string,
+	options: { dbFile?: string; log?: (text: string) => void } = {},
+): Promise<OpencodeSessionInstructions> {
+	const empty: OpencodeSessionInstructions = { cwd: null, entries: [] };
+	const dbFile = options.dbFile ?? opencodeDbFile();
+	if (!existsSync(dbFile) || !sessionId.trim()) return empty;
+	try {
+		const { DatabaseSync } = await import("node:sqlite");
+		const db = new DatabaseSync(dbFile, { readOnly: true });
+		try {
+			try {
+				db.exec("PRAGMA busy_timeout = 500");
+			} catch {
+				// 忽略 PRAGMA 不可用
+			}
+			let cwd: string | null = null;
+			try {
+				const row = db.prepare("SELECT directory FROM session WHERE id = ? LIMIT 1").get(sessionId) as
+					| { directory?: unknown }
+					| undefined;
+				if (typeof row?.directory === "string" && row.directory.trim() !== "") {
+					cwd = row.directory.trim();
+				}
+			} catch {
+				// 表名变化时忽略
+			}
+
+			const entries: Array<{ key: string; content: string }> = [];
+			const seenKeys = new Set<string>();
+			try {
+				const stateRow = db
+					.prepare("SELECT current_values FROM instruction_state WHERE session_id = ? LIMIT 1")
+					.get(sessionId) as { current_values?: unknown } | undefined;
+				if (typeof stateRow?.current_values === "string" && stateRow.current_values.trim() !== "") {
+					const mapping = JSON.parse(stateRow.current_values) as Record<string, unknown>;
+					const blobStmt = db.prepare("SELECT value FROM instruction_blob WHERE hash = ? LIMIT 1");
+					for (const [key, hash] of Object.entries(mapping)) {
+						if (typeof hash !== "string" || hash === "") continue;
+						const blobRow = blobStmt.get(hash) as { value?: unknown } | undefined;
+						if (typeof blobRow?.value !== "string") continue;
+						const content = formatInstructionBlobValue(blobRow.value);
+						if (!content) continue;
+						seenKeys.add(key);
+						entries.push({ key, content });
+					}
+				}
+			} catch {
+				// 老版 opencode 可能没有 instruction_state / instruction_blob 表
+			}
+
+			try {
+				const entryRows = db
+					.prepare("SELECT key, value FROM instruction_entry WHERE session_id = ? AND removed = 0 ORDER BY key ASC")
+					.all(sessionId) as Array<{ key?: unknown; value?: unknown }>;
+				for (const row of entryRows) {
+					if (typeof row.key !== "string" || typeof row.value !== "string" || seenKeys.has(row.key)) continue;
+					const content = formatInstructionBlobValue(row.value);
+					if (!content) continue;
+					seenKeys.add(row.key);
+					entries.push({ key: row.key, content });
+				}
+			} catch {
+				// 忽略缺少 instruction_entry 的情况
+			}
+
+			return { cwd, entries };
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		options.log?.(
+			`读取 opencode 会话指令快照失败：${error instanceof Error ? error.message : String(error)}`,
+		);
+		return empty;
+	}
+}

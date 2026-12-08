@@ -66,7 +66,69 @@
 	color: var(--text);
 }
 
-/* 桌面（真的能悬停）：行内按钮绝对定位到行尾 */
+/* 悬停话题行时的提示卡（最后修改 + 目录）：自己画的，见 SessionRowHint.tsx。
+ * 以前这里是 `.pi-hover-time`（只在行尾浮一行小字，剩下的内容靠原生 `title` 补）——
+ * 用户 2026-12-08：「后面的时间那块可以不要」「鼠标放上后马上显示」「只要这 2 行内容有就可以」。
+ * 位置由 JS 写进内联 left/top（portal 到 body + fixed），这里只管长相。 */
+.pi-hint {
+	position: fixed;
+	/* 比菜单（90）低一档：菜单弹在这一行上时提示卡已经收掉，万一抢到一帧也不该盖住菜单 */
+	z-index: 58;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: 340px;
+	padding: 6px 9px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev);
+	box-shadow: 0 6px 18px -8px rgb(15 23 42 / 18%);
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--text);
+	/* 只报信息，不吃指针：鼠标照样能穿透到行上去点开它 */
+	pointer-events: none;
+	/* 先量后摆：坐标还没算出来之前不画，否则会先从左上角闪一下再跳到行下面 */
+	visibility: hidden;
+}
+
+.pi-hint[data-ready="1"] {
+	visibility: visible;
+}
+
+.pi-hint-line {
+	display: flex;
+	align-items: baseline;
+	gap: 4px;
+	min-width: 0;
+}
+
+/* 字色取 `--text-dim` / `--text`：原生 title 那套系统灰字在浅底上几乎看不清
+ * （用户 2026-12-08：「字要变个颜色，可见性变强一些」）。
+ * 主字（月日时分 + 周几）用最深的 `--text`，「多久前」退一档做从属信息。 */
+.pi-hint-value {
+	flex: none;
+	color: var(--text);
+	font-weight: 560;
+	font-variant-numeric: tabular-nums;
+}
+
+.pi-hint-ago {
+	flex: none;
+	color: var(--text-dim);
+	font-variant-numeric: tabular-nums;
+}
+
+.pi-hint-cwd {
+	color: var(--text-dim);
+	font-family: var(--mono);
+	font-size: 11px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 桌面（真的能悬停）：行尾那颗「⋯」绝对定位到行尾 */
 @media (hover: hover) {
 	.pi-more {
 		position: absolute;
@@ -75,26 +137,31 @@
 		transform: translateY(-50%);
 	}
 
+	.pi-hover-time {
+		display: inline-flex;
+		align-items: center;
+		position: absolute;
+		top: 50%;
+		right: 22px;
+		transform: translateY(-50%);
+		font-size: 11px;
+		line-height: 1;
+		font-variant-numeric: tabular-nums;
+		color: var(--text-faint);
+		white-space: nowrap;
+		pointer-events: none;
+		z-index: 1;
+		visibility: hidden;
+		opacity: 0;
+		transition: opacity 90ms linear;
+	}
+
 	.pi-row-wrap:hover .pi-more,
 	.pi-row-wrap:focus-within .pi-more {
 		visibility: visible;
 		opacity: 1;
 	}
 
-	/* 行尾不再有时间那一格（用户：「会话后面的时间不要了吧，这样能多显示一些」），
-	   标题平时就吃满整行。
-	   悬停时「⋯」绝对定位到行尾，**不给标题补右内边距** —— 补 padding 会让长标题的
-	   截断点跟着左移，看着像文字在跳。改由下面那块**不透明底板**把字盖干净。 */
-
-	/* 悬停时的行尾底板（用户：「后面的图标要出来一个不透明的背景，不要显示出文案来」）。
-	   为什么不用「给按钮自己加个背景」：按钮只有 20px 宽、还带 5px 圆角，字会从四角的圆弧里
-	   透出来 —— 截图里就是这种「字穿在图标的框里」的脏感。所以直接铺一整块：
-	   - 右侧 20px（那颗「⋯」的位置）**全不透明**，图标干干净净压在底上；
-	   - 再往左 20px 从「全不透明」渐到透明，接住标题的尾巴 —— 否则底板左沿就是一条直上直下的硬边；
-	   - 只内缩 1px：让开 `.pi-row` 自己那圈边框和圆角。
-	   颜色直接用行悬停底（`--bg-elev-2`），跟底色是同一块色，看不出有块板子。
-	   `opacity` **不做过渡**：标题那层淡出在悬停时会被关掉（见下一条），两边一起瞬间切换，
-	   不会闪过一两帧「字冒出来又被盖住」。 */
 	.pi-row-wrap::after {
 		content: "";
 		position: absolute;
@@ -103,22 +170,34 @@
 		bottom: 1px;
 		width: 44px;
 		border-radius: 0 5px 5px 0;
-		/* 颜色跟行的填充走（`--pi-row-fill`）：普通行是悬停灰，选中行是那层淡蓝。
-		   写死 `--bg-elev-2` 的话，选中行一 hover 右边就变灰 —— 正是「点了还是灰的」那个观感。 */
+		/* 颜色跟行的填充走（`--pi-row-fill`）：普通行是悬停灰，选中行是那层淡蓝。 */
 		background: linear-gradient(to right, transparent 0, var(--pi-row-fill) 20px, var(--pi-row-fill) 100%);
 		opacity: 0;
 		pointer-events: none;
-		/* 在按钮**下面**（按钮提到 1 层）：否则底板会把图标一起盖掉 */
+		/* 在按钮**下面**（按钮提到 1 层）：否则底板会把图标盖掉 */
 		z-index: 0;
 	}
 
+	/* 悬停只把它淡入，宽度用基础那 44px —— 以前悬停时扩到 118px，是为了同时盖住
+	 * 「月日时分 + ⋯」；时间已按用户要求去掉，再扩就会白白蒙掉半行标题。 */
 	.pi-row-wrap:hover::after,
+	.pi-row-wrap:has(> .pi-row:focus-visible)::after {
+		opacity: 1;
+	}
+
 	.pi-row-wrap:focus-within::after {
 		opacity: 1;
 	}
 
-	/* 运行中的行不露按钮（见下条），也就没有底板的事 —— 否则会平白在「运行中」角标上压一块色块 */
+	/* 运行中的行：行尾只有那颗转圈，既没「⋯」也没时间，整块底板都不画
+	 * （以前得往左让出 24px 去盖时间，现在没东西可盖）。 */
 	.pi-row-wrap-running::after {
+		display: none;
+	}
+
+	/* 正在就地重命名时隐藏行尾的 ⋯ 与渐变底板，避免遮挡输入框 */
+	.pi-row-wrap-editing::after,
+	.pi-row-wrap-editing .pi-more {
 		display: none;
 	}
 

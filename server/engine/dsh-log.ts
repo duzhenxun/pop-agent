@@ -20,9 +20,10 @@
  * ⚠️ `user/message` 里大量是**系统注入**（runtime-context / skill-catalog / goal …）：
  * 只有 `source.kind === "user"` 才是真的用户发言，其余一律不进对话区、也不拿来取标题。
  */
-import { existsSync, readFileSync, readdirSync, rmdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 type DshLogEvent = {
 	type: string;
@@ -180,6 +181,18 @@ export function sessionTitle(log: DshSessionLog): string | null {
 	return title;
 }
 
+/** 从 DSH v4 日志读取最新一条 `system/message`（模型实际收到的完整系统提示词） */
+export function extractDshSystemPrompt(log: DshSessionLog): string | null {
+	let latest: string | null = null;
+	for (const event of log.events) {
+		if (event.type !== "system/message") continue;
+		const message = event.data?.message as { content?: unknown } | undefined;
+		const text = textOf(message?.content).trim();
+		if (text !== "") latest = text;
+	}
+	return latest;
+}
+
 /** 首条真实用户发言（标题兜底） */
 export function firstUserText(log: DshSessionLog, maxChars = 30): string | null {
 	for (const event of log.events) {
@@ -252,4 +265,250 @@ export function deleteDshSession(sessionRoot: string, sessionId: string, cwd?: s
 		}
 	}
 	return removed;
+}
+
+/** 将新派生的会话 id 追加进 `<DSH_HOME>/storages/workspace.json` 对应目录（尽力而为，不影响主流程） */
+function registerDshWorkspaceSession(dshHome: string | undefined, cwd: string, sessionId: string): void {
+	if (!dshHome) return;
+	const file = join(dshHome, "storages", "workspace.json");
+	if (!existsSync(file)) return;
+	try {
+		const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+			tables?: { workspaces?: Record<string, { path?: string; sessionIds?: string[]; updatedAt?: string }> };
+		};
+		const workspaces = parsed.tables?.workspaces;
+		if (!workspaces) return;
+		let touched = false;
+		for (const row of Object.values(workspaces)) {
+			if (row.path?.trim() === cwd) {
+				const ids = Array.isArray(row.sessionIds) ? row.sessionIds : [];
+				if (!ids.includes(sessionId)) {
+					row.sessionIds = [sessionId, ...ids];
+					row.updatedAt = new Date().toISOString();
+					touched = true;
+				}
+			}
+		}
+		if (touched) {
+			const tmp = `${file}.tmp-${process.pid}`;
+			writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf8");
+			renameSync(tmp, file);
+		}
+	} catch {
+		/* workspace.json 缺失或结构变化时侧栏仍会按会话目录兜底扫描 */
+	}
+}
+
+/**
+ * 按 DSH v4 事件日志格式截取 `[开头 .. 点击消息所在轮次的 turn/end]` 并写出新会话 `.v4.jsonl.zstd`：
+ *   - 严格闭合到 `turn/end`（满足 `@deepseek-ai/dsh-session/invariant` 的 `openTurn === null` 校验）；
+ *   - 移除 `session/end-seed` 并重排连续 `seq: 0..N-1`，header 设 `isSeeded: false, delegationDepth: 0`；
+ *   - 写出后可直接由 `dsh --profile acp` 的原生 `session/resume` 接管续聊。
+ */
+export function forkDshSessionLog(input: {
+	sessionRoot: string;
+	dshHome?: string;
+	sourceFile: string;
+	sourceSessionId: string;
+	cwd: string;
+	leafUiMessageId?: string;
+}): { sessionId: string; sessionFile: string } {
+	const log = readSessionLog(input.sourceFile);
+	if (log.events.length === 0) {
+		throw new Error("这条会话还没有已落盘的对话事件，不能从它派生分支");
+	}
+
+	let turnEndIndex = -1;
+	if (!input.leafUiMessageId) {
+		for (let i = log.events.length - 1; i >= 0; i -= 1) {
+			if (log.events[i]?.type === "turn/end") {
+				turnEndIndex = i;
+				break;
+			}
+		}
+	} else {
+		const rawId = input.leafUiMessageId.replace(/^[au]-/, "").trim();
+		let matchedIndex = -1;
+		for (let i = 0; i < log.events.length; i += 1) {
+			const ev = log.events[i]!;
+			if (ev.type === "assistant/message") {
+				const msg = ev.data?.message as { id?: string } | undefined;
+				const id = msg?.id ?? `a-${ev.seq ?? i}`;
+				if (id === rawId || `a-${id}` === input.leafUiMessageId) {
+					matchedIndex = i;
+					break;
+				}
+			} else if (ev.type === "user/message" && !isInternalUserMessage(ev.data)) {
+				const id = typeof ev.data?.id === "string" ? ev.data.id : `u-${ev.seq ?? i}`;
+				if (id === rawId || `u-${id}` === input.leafUiMessageId) {
+					matchedIndex = i;
+					break;
+				}
+			}
+		}
+		if (matchedIndex < 0) {
+			throw new Error("找不到要分叉的那条消息（会话可能尚未落盘）");
+		}
+		for (let i = matchedIndex; i < log.events.length; i += 1) {
+			if (log.events[i]?.type === "turn/end") {
+				turnEndIndex = i;
+				break;
+			}
+		}
+	}
+
+	if (turnEndIndex < 0) {
+		throw new Error("分叉点所在轮次尚未正常结束（缺少 turn/end），暂时不能分叉");
+	}
+
+	const now = Date.now();
+	const forkedSessionId = `session-${randomUUID()}`;
+	const rawPrefix = log.events.slice(0, turnEndIndex + 1);
+	const seqMap = new Map<number, number>();
+	const filtered: DshLogEvent[] = [];
+	for (const ev of rawPrefix) {
+		if (ev.type === "session/end-seed") continue;
+		const nextSeq = filtered.length;
+		if (typeof ev.seq === "number") seqMap.set(ev.seq, nextSeq);
+		filtered.push({ ...ev, seq: nextSeq });
+	}
+	const forkedEvents: DshLogEvent[] = [];
+	for (const ev of filtered) {
+		const nextSeq = forkedEvents.length;
+		if (ev.type === "session-log-deepseek/delivery-accepted" && ev.data && typeof ev.data === "object") {
+			if (nextSeq === 0) continue;
+			const oldThrough = typeof ev.data.throughSeq === "number" ? ev.data.throughSeq : nextSeq - 1;
+			const mappedThrough = seqMap.get(oldThrough) ?? Math.min(oldThrough, nextSeq - 1);
+			forkedEvents.push({
+				...ev,
+				seq: nextSeq,
+				data: {
+					...ev.data,
+					sessionId: forkedSessionId,
+					throughSeq: Math.max(0, Math.min(mappedThrough, nextSeq - 1)),
+				},
+			});
+			continue;
+		}
+		forkedEvents.push(ev.seq === nextSeq ? ev : { ...ev, seq: nextSeq });
+	}
+
+	const version = typeof log.header?.version === "number" ? log.header.version : 4;
+	const header: Record<string, unknown> = {
+		type: "session",
+		version,
+		id: forkedSessionId,
+		createdAt: now,
+		cwd: input.cwd,
+		isSeeded: false,
+		delegationDepth: 0,
+		...(typeof log.header?.agentPreset === "string" ? { agentPreset: log.header.agentPreset } : {}),
+	};
+
+	/**
+	 * DSH `@deepseek-ai/dsh-session-persistence-jsonl` 与 `@deepseek-ai/dsh-acp` 双重硬性契约：
+	 *   1. 第一个 Zstd 帧解压后必须严格只有一行 header JSON（`assertZstdHeaderFrame`）；
+	 *   2. 事件批次必须作为独立的后续 Zstd 帧拼接，且所有帧开启 checksum（`ZSTD_c_checksumFlag = 1`）；
+	 *   3. `@deepseek-ai/dsh-acp` 的 `resumeSession` 会拒绝任何带 `parentSession` 的会话（视作 subagent，`session is not resumable`），
+	 *      因此顶层派生会话必须省略 `parentSession`、保持 `isSeeded: false`，并将 `delivery-accepted` 水印归属改写为新会话 id。
+	 */
+	const zstdOpts = { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } };
+	const headerFrame = zstdCompressSync(Buffer.from(`${JSON.stringify(header)}\n`, "utf8"), zstdOpts);
+	const eventsFrame =
+		forkedEvents.length > 0
+			? zstdCompressSync(
+					Buffer.from(`${forkedEvents.map((line) => JSON.stringify(line)).join("\n")}\n`, "utf8"),
+					zstdOpts,
+				)
+			: Buffer.alloc(0);
+	const compressed = eventsFrame.length > 0 ? Buffer.concat([headerFrame, eventsFrame]) : headerFrame;
+	const targetFile = join(input.sessionRoot, projectKey(input.cwd), forkedSessionId, "session.v4.jsonl.zstd");
+	mkdirSync(dirname(targetFile), { recursive: true });
+	writeFileSync(targetFile, compressed);
+	registerDshWorkspaceSession(input.dshHome, input.cwd, forkedSessionId);
+	return { sessionId: forkedSessionId, sessionFile: targetFile };
+}
+
+/** 同步更新 `<DSH_HOME>/storages/session_projcache/sessions/<id>.json` 里的标题投影（尽力而为） */
+function syncDshProjCacheTitle(dshHome: string | undefined, sessionId: string, title: string, seq: number): void {
+	if (!dshHome) return;
+	const cacheDir = join(dshHome, "storages", "session_projcache", "sessions");
+	const names = sessionId.startsWith("session-")
+		? [`${sessionId}.json`, `${sessionId.slice("session-".length)}.json`]
+		: [`${sessionId}.json`];
+	for (const name of names) {
+		const file = join(cacheDir, name);
+		if (!existsSync(file)) continue;
+		try {
+			const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+				record?: { rows?: Record<string, unknown> };
+			};
+			const rows = parsed.record?.rows;
+			if (!rows || typeof rows !== "object") continue;
+			const prev = rows.title;
+			rows.title = {
+				...(prev && typeof prev === "object" ? (prev as Record<string, unknown>) : { ver: 1 }),
+				seq,
+				val: title,
+			};
+			const tmp = `${file}.tmp-${process.pid}`;
+			writeFileSync(tmp, JSON.stringify(parsed, null, 2), "utf8");
+			renameSync(tmp, file);
+		} catch {
+			// 损坏的缓存直接删掉，让列表扫描退回读取 `.v4.jsonl.zstd` 里的真实 `session/title`
+			try {
+				rmSync(file, { force: true });
+			} catch {
+				/* 忽略清理失败 */
+			}
+		}
+	}
+}
+
+/**
+ * 原生改名：向 DSH v4 会话日志追加一条 `session/title` 事件帧，并同步投影缓存。
+ *
+ * 严格遵循 `@deepseek-ai/dsh-session-title` 不变量：
+ *   - `source: { kind: "user" }` 时 `messageSeqs` 必须为空数组 `[]`（同时锁定标题，避免被 DSH 自动标题覆盖）；
+ *   - `seq` 必须等于当前已有事件条数；`time` 单调不减；
+ *   - `.zstd` 日志按多帧追加：压缩为一个开启 `ZSTD_c_checksumFlag` 的独立帧直接 `appendFileSync`，不重写历史帧。
+ */
+export function renameDshSession(input: {
+	sessionRoot: string;
+	dshHome?: string;
+	sessionId: string;
+	cwd?: string;
+	title: string;
+}): { title: string; sessionFile: string } {
+	const normalized = input.title.replace(/\s+/g, " ").trim().slice(0, 120);
+	if (normalized === "") {
+		throw new Error("会话名称不能为空");
+	}
+	const sessionFile = locateSessionFile(input.sessionRoot, input.sessionId, input.cwd);
+	if (!sessionFile) {
+		throw new Error("找不到这条 DSH 会话的日志文件（会话可能尚未落盘，请先发一条消息）");
+	}
+	const log = readSessionLog(sessionFile);
+	const nextSeq = log.events.length;
+	const lastTime = log.events.reduce(
+		(max, ev) => (typeof ev.time === "number" && Number.isFinite(ev.time) ? Math.max(max, ev.time) : max),
+		0,
+	);
+	const event: DshLogEvent = {
+		type: "session/title",
+		seq: nextSeq,
+		time: Math.max(Date.now(), lastTime),
+		data: {
+			title: normalized,
+			messageSeqs: [],
+			source: { kind: "user" },
+		},
+	};
+	const payload = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
+	const frame = sessionFile.endsWith(".zstd")
+		? zstdCompressSync(payload, { params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 } })
+		: payload;
+	appendFileSync(sessionFile, frame);
+	syncDshProjCacheTitle(input.dshHome, input.sessionId, normalized, nextSeq);
+	return { title: normalized, sessionFile };
 }

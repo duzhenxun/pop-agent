@@ -26,6 +26,7 @@ import type { SuggestTitleResult } from "./suggest-title.js";
 import type { GenerateTemplatePromptResult, TemplatePromptInput } from "./template-prompt.js";
 import type { GenerateCronPromptResult } from "./cron-prompt.js";
 import type { CompleteTextInput, TextCompletion } from "./one-shot.js";
+import type { NewChatSuggestInput, NewChatSuggestResult } from "./newchat-suggestions.js";
 import type { EnginePort } from "../engine/port.js";
 import type { EngineCatalog } from "../engine/catalog.js";
 import type { RuleStore } from "../approval/rules.js";
@@ -108,6 +109,13 @@ export type Runtime = {
 	): Promise<GenerateTemplatePromptResult>;
 	/** 定时任务「AI 生成」：按任务标题写一段任务描述（不落盘，结果交回界面） */
 	generateCronPrompt(name: unknown, conversationId?: string | null): Promise<GenerateCronPromptResult>;
+	/**
+	 * 新会话页的「AI 推荐开场」：按工作区 + 用户习惯（最近在聊什么 / git 状态 / 技能）现生成几条胶囊。
+	 * 没有会话可依（新会话还没建），所有信息由客户端在请求里带上来。
+	 */
+	generateNewChatSuggestions(
+		input: Partial<Record<keyof NewChatSuggestInput, unknown>>,
+	): Promise<NewChatSuggestResult>;
 	/** 一次性文本补全（标题 / 模板 / 想想共用）：给「想想」路由之外的直连入口 */
 	completeText(input: CompleteTextInput): Promise<TextCompletion>;
 	/**
@@ -175,7 +183,15 @@ export type Runtime = {
 		conversationId: string,
 		from: string,
 		to: string,
-		sides?: { fromSide?: "left" | "right"; toSide?: "left" | "right" },
+		sides?: {
+			fromSide?: import("../protocol.js").CanvasEdgeSide | null;
+			toSide?: import("../protocol.js").CanvasEdgeSide | null;
+			fromOffset?: number | null;
+			toOffset?: number | null;
+			resetCurve?: boolean;
+			replaceFrom?: string;
+			replaceTo?: string;
+		},
 		parent?: string | null,
 	): Result;
 	canvasUnlink(conversationId: string, from: string, to: string, parent?: string | null): Result;

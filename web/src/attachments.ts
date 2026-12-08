@@ -88,3 +88,57 @@ export async function uploadFile(file: {
 		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}
 }
+
+const LOCAL_RESOLVE_HEAD_BYTES = 64 * 1024;
+
+function isLoopbackPage(): boolean {
+	if (typeof window === "undefined") return false;
+	const host = window.location.hostname.toLowerCase();
+	return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+async function computeFileHeadSha256(file: Blob): Promise<string | null> {
+	if (typeof crypto === "undefined" || !crypto.subtle) return null;
+	try {
+		const slice = file.slice(0, Math.min(file.size, LOCAL_RESOLVE_HEAD_BYTES));
+		const buf = await slice.arrayBuffer();
+		const digest = await crypto.subtle.digest("SHA-256", buf);
+		const bytes = new Uint8Array(digest);
+		let hex = "";
+		for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+		return hex;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * 浏览器本机回环访问时，通过「文件名 + 大小 + 修改时间 + 前 64KB SHA-256」向本机服务端反查真实原路径。
+ * 远程访问、图片、空文件或未唯一命中时均静默返回 null，无缝退回上传副本。
+ */
+export async function resolveLocalFilePath(
+	file: { name: string; size: number; lastModified?: number } & Blob,
+	workspace?: string | null,
+): Promise<string | null> {
+	if (!isLoopbackPage() || file.size <= 0 || !file.name) return null;
+	const headSha256 = await computeFileHeadSha256(file);
+	if (!headSha256) return null;
+	try {
+		const response = await fetch("/api/uploads/resolve-local", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				name: file.name,
+				size: file.size,
+				headSha256,
+				lastModified: typeof file.lastModified === "number" ? file.lastModified : undefined,
+				workspace: workspace ?? undefined,
+			}),
+		});
+		if (!response.ok) return null;
+		const data = (await response.json().catch(() => null)) as { path?: unknown } | null;
+		return typeof data?.path === "string" && data.path !== "" ? data.path : null;
+	} catch {
+		return null;
+	}
+}

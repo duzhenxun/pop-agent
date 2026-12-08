@@ -12,8 +12,12 @@
  */
 import { useEffect, useRef, useState } from "react";
 
-/** 采样间隔：≈4 次/秒（再快也只是数字抖，人眼看不出差别） */
+/** 采样间隔：≈4 次/秒（用于无新 delta 时的速率自然衰减刷新） */
 const LIVE_TICK_MS = 250;
+/** 增量到来的最小记样间隔：快速回复（<250ms）也能及时攒出第二条样本报出 t/s */
+const MIN_SAMPLE_GAP_MS = 100;
+/** 计算速率的最短时间跨度：避免单帧几毫秒把速率放大成几千，又能覆盖快速短回复 */
+const MIN_RATE_SPAN_MS = 150;
 /** 速率的滑动窗口：取最近 4 秒 —— 太短会跳，太长会被「停下来想事」拖住不降 */
 const LIVE_RATE_WINDOW_MS = 4000;
 
@@ -43,16 +47,15 @@ function estimateTokens(text: string): number {
  * 窗口里锚点越老、末点越新 → 生成停下时（tokens 不再涨、末点继续前移）
  * 速率会自己衰减到 0，不需要额外判定「是不是卡住了」。
  */
-function liveRate(samples: readonly StreamSample[], now = Date.now(), windowMs = LIVE_RATE_WINDOW_MS): number {
+export function liveRate(samples: readonly StreamSample[], now = Date.now(), windowMs = LIVE_RATE_WINDOW_MS): number {
 	const from = now - windowMs;
 	const inWindow = samples.filter((sample) => sample.ts >= from);
 	if (inWindow.length < 2) return 0;
 	const first = inWindow[0];
 	const last = inWindow[inWindow.length - 1];
 	if (!first || !last) return 0;
-	// 至少攒够一个采样间隔再报数：否则第一条样本会把速率放大成几千
 	const span = (last.ts - first.ts) / 1000;
-	if (span * 1000 < LIVE_TICK_MS) return 0;
+	if (span * 1000 < MIN_RATE_SPAN_MS) return 0;
 	const delta = last.tokens - first.tokens;
 	return delta > 0 ? delta / span : 0;
 }
@@ -65,29 +68,49 @@ export function formatRate(rate: number): string {
 }
 
 /**
- * 挂着就等于「这条消息正在流式输出」：每 250ms 量一次，返回累计 token 与窗口速率。
- *
- * `text` 是这条消息**已生成的全部内容**（正文 + 思考）：思考也是模型吐出来的 token，
- * 不算进去的话，模型闷头想事的十几秒里数字会一动不动 —— 看着像卡了。
+ * 挂着就等于「这条消息正在流式输出」：
+ *   1. 按新增前缀增量 O(delta) 估算 token，首字到达当帧立即返回 `tokens > 0`（不等 250ms 定时器）；
+ *   2. 首字到达前不把漫长的 TTFT 等待塞进样本，保证 `t/s` 反映真实的出字速度；
+ *   3. 后台每 250ms 继续补样，模型停下来调工具时速率自动平滑衰减回 0。
  */
 export function useLiveStats(text: string): { tokens: number; rate: number } {
 	const samples = useRef<StreamSample[]>([]);
-	const latest = useRef(text);
+	const cache = useRef<{ text: string; tokens: number }>({ text: "", tokens: 0 });
 	const [, bump] = useState(0);
-	// 渲染时只把最新内容记进 ref，真正的估算放到定时器里做（避免每个 delta 都全量扫一遍）
-	latest.current = text;
+
+	if (text !== cache.current.text) {
+		const nextTokens = text.startsWith(cache.current.text)
+			? cache.current.tokens + estimateTokens(text.slice(cache.current.text.length))
+			: estimateTokens(text);
+		cache.current = { text, tokens: nextTokens };
+	}
+
+	const currentTokens = cache.current.tokens;
+	const now = Date.now();
+	if (currentTokens > 0) {
+		const list = samples.current;
+		const last = list[list.length - 1];
+		if (!last) {
+			list.push({ ts: now, tokens: currentTokens });
+		} else if (currentTokens !== last.tokens && now - last.ts >= MIN_SAMPLE_GAP_MS) {
+			list.push({ ts: now, tokens: currentTokens });
+			const cutoff = now - LIVE_RATE_WINDOW_MS - LIVE_TICK_MS;
+			while (list.length > 2 && (list[0]?.ts ?? 0) < cutoff) list.shift();
+		}
+	}
 
 	useEffect(() => {
 		const tick = () => {
-			const now = Date.now();
+			const tokens = cache.current.tokens;
+			if (tokens <= 0) return;
+			const tickNow = Date.now();
 			const list = samples.current;
-			list.push({ ts: now, tokens: estimateTokens(latest.current) });
+			list.push({ ts: tickNow, tokens });
 			// 只留一个窗口（多留一条边界样本，窗口刚好铺满时还能算出速率）
-			const cutoff = now - LIVE_RATE_WINDOW_MS - LIVE_TICK_MS;
+			const cutoff = tickNow - LIVE_RATE_WINDOW_MS - LIVE_TICK_MS;
 			while (list.length > 2 && (list[0]?.ts ?? 0) < cutoff) list.shift();
 			bump((value) => value + 1);
 		};
-		tick(); // 先量一次：挂上的第一帧就有数，不用等 250ms
 		const timer = setInterval(tick, LIVE_TICK_MS);
 		return () => {
 			clearInterval(timer);
@@ -95,5 +118,5 @@ export function useLiveStats(text: string): { tokens: number; rate: number } {
 		};
 	}, []);
 
-	return { tokens: samples.current[samples.current.length - 1]?.tokens ?? 0, rate: liveRate(samples.current) };
+	return { tokens: currentTokens, rate: liveRate(samples.current, now) };
 }

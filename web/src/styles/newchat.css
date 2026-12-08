@@ -13,6 +13,83 @@
 	padding: 24px 12px;
 }
 
+/* ---- 桌面端「方案 C + B」居中落地页 ----
+ * 结构顺序：Logo + 招呼语（.main）→ 居中输入框（.composer-wrap）→ 提示词与项目快捷入口（.newchat-below）。
+ * 用 .main 的 margin-top: auto + .newchat-below 的 margin-bottom: auto 实现安全垂直居中：
+ *   - 窗口充裕时整体视觉居中（靠下 pad 略微上提至 ~44% 光学中心）；
+ *   - 窗口较矮或展开底部终端时 auto 退回 0，整块自然滚动，绝不裁切顶部 Logo。
+ */
+.workspace.workspace-newchat {
+	overflow-y: auto;
+	overflow-x: hidden;
+	gap: 10px;
+	padding-left: 0;
+}
+
+.workspace.workspace-newchat > .main {
+	flex: 0 0 auto;
+	margin-top: auto;
+	overflow: visible;
+	border: 0;
+	background: transparent;
+	padding: 20px 16px 6px;
+}
+
+.workspace.workspace-newchat .newchat-hero-top {
+	min-height: 0;
+	padding: 0;
+	gap: 12px;
+}
+
+.workspace.workspace-newchat > .composer-wrap,
+:root[data-chat-width="full"] .workspace.workspace-newchat > .composer-wrap,
+.workspace.workspace-newchat > .notices,
+:root[data-chat-width="full"] .workspace.workspace-newchat > .notices,
+.workspace.workspace-newchat > .error-bar,
+.workspace.workspace-newchat > .ephemeral-banner {
+	width: min(820px, 100%);
+	margin-left: auto;
+	margin-right: auto;
+	padding-left: 16px;
+	padding-right: 16px;
+}
+
+.workspace.workspace-newchat > .composer-wrap {
+	margin-bottom: 0;
+}
+
+/* 落地页的居中输入框：略微抬升质感，成为整页核心焦点 */
+.workspace.workspace-newchat .composer {
+	background: var(--bg);
+	border-radius: 14px;
+	box-shadow:
+		0 10px 28px -12px rgb(15 23 42 / 11%),
+		0 2px 6px -1px rgb(15 23 42 / 5%);
+}
+
+.workspace.workspace-newchat .composer:focus-within {
+	box-shadow:
+		0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent),
+		0 12px 30px -10px rgb(15 23 42 / 14%);
+}
+
+/* 输入框正下方的「提示词 + 当前项目快捷入口」区域 */
+.newchat-below {
+	flex: 0 0 auto;
+	width: min(820px, 100%);
+	margin: 4px auto auto;
+	padding: 2px 16px clamp(20px, 5.5vh, 60px);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+}
+
+.newchat-below .newchat-quick {
+	width: 100%;
+	margin-top: 2px;
+}
+
 .newchat-meta {
 	display: flex;
 	flex-direction: column;
@@ -118,14 +195,15 @@
 	opacity: 0.85;
 }
 
-/* 招呼语：一个模板都没勾（或模板库是空的）时，替代卡片墙的那一句大字（放在抬头 / logo 下面） */
+/* 招呼语：紧贴 Logo 下方居中，形成稳固的视觉锚点 */
 .newchat-hello {
-	margin: 0;
+	margin: -2px 0 6px;
 	color: var(--text);
-	font-size: 26px;
+	font-size: 24px;
 	font-weight: 600;
-	line-height: 1.4;
+	line-height: 1.35;
 	text-align: center;
+	letter-spacing: -0.01em;
 }
 
 .is-mobile-shell .newchat-hero {
@@ -134,90 +212,501 @@
 }
 
 .is-mobile-shell .newchat-hello {
-	font-size: 22px;
+	font-size: 20px;
 }
 
-/* 卡片墙在旁边时的摆法（`.newchat-tpls` 之后）：
-   上留白把这一句推进卡片与输入框之间那块空白里（用户 2026-12-05 圈的位置），
-   字号降一档、字重回到常规：卡片才是主角，这句是把它交回给输入框的那一问。 */
-.newchat-hello-under {
-	margin-top: clamp(24px, 6vh, 72px);
-	font-size: 22px;
-	font-weight: 500;
-	color: var(--text-dim);
-}
-
-.is-mobile-shell .newchat-hello-under {
-	margin-top: 18px;
-	font-size: 17px;
-}
-
-/* 空会话的提示词列表：居中的卡片网格，每张卡就是一个模板，点击即编辑 */
+/* 空会话的提示词模板：更大方的圆角长方形卡片（图标块 + 标题 + 单行说明），与上下两排胶囊形成视觉主次 */
 .newchat-tpls {
-	width: min(960px, 100%);
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
 	gap: 10px;
+	width: 100%;
+	max-width: 788px;
 }
 
-/* 按钮当卡片用：复位按钮默认样式，内容竖排、左对齐。
-   带上 .tpl-card 提高权重，否则会被 templates.css 里的 .tpl-card { display: flex } 覆盖 */
-.tpl-card.newchat-tpl {
-	display: grid;
-	grid-template-columns: 24px minmax(0, 1fr);
-	align-content: start;
-	align-items: center;
-	column-gap: 7px;
-	row-gap: 5px;
-	min-height: 74px;
-	padding: 11px 13px;
-	border-radius: 11px;
+.newchat-tpl-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 70px;
+	padding: 12px 14px;
+	text-align: left;
+	border-radius: 12px;
 	border: 1px solid var(--border);
 	background: color-mix(in srgb, var(--bg-elev) 62%, var(--bg));
-	box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
 	color: var(--text);
 	font: inherit;
-	text-align: left;
+	cursor: pointer;
+	box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+	transition:
+		background-color 0.16s ease,
+		border-color 0.16s ease,
+		box-shadow 0.16s ease,
+		transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.newchat-tpl-card:hover {
+	background: var(--bg);
+	border-color: color-mix(in srgb, var(--accent) 44%, var(--border-strong));
+	box-shadow:
+		0 6px 18px -6px rgb(15 23 42 / 11%),
+		0 2px 5px -1px rgb(15 23 42 / 5%);
+	transform: translateY(-1.5px);
+}
+
+.newchat-tpl-card:focus-visible {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.newchat-tpl-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+.newchat-tpl-card-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--text) 5%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+	flex: none;
+	font-size: 14px;
+	line-height: 1;
+}
+
+.newchat-tpl-card-title {
+	font-size: 13.5px;
+	font-weight: 600;
+	line-height: 1.3;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-tpl-card-desc {
+	width: 100%;
+	font-size: 11.5px;
+	line-height: 1.4;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---- 当前项目实用快捷入口（Git 动作 / 最近会话 / 高频技能）---- */
+.newchat-quick {
+	width: min(860px, 100%);
+	margin-top: 6px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+
+.newchat-quick-row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+	max-width: 100%;
+}
+
+.newchat-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 240px;
+	padding: 6px 11px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg-elev) 58%, var(--bg));
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12.5px;
+	line-height: 1.3;
 	cursor: pointer;
 	transition:
 		background 0.15s ease,
 		border-color 0.15s ease,
-		box-shadow 0.15s ease,
+		color 0.15s ease,
 		transform 0.15s ease;
 }
 
-.newchat-tpl > .tpl-icon {
-	grid-column: 1;
-	grid-row: 1;
-}
-
-.newchat-tpl > .tpl-name {
-	grid-column: 2;
-	grid-row: 1;
-	min-width: 0;
-	line-height: 1.3;
-}
-
-.newchat-tpl > .tpl-desc {
-	grid-column: 1 / -1;
-	grid-row: 2;
-}
-
-.newchat-tpl:hover {
+.newchat-chip:hover {
 	background: var(--bg);
 	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-	box-shadow:
-		0 6px 16px -4px rgb(15 23 42 / 7%),
-		0 2px 4px rgb(15 23 42 / 4%);
+	color: var(--text);
 	transform: translateY(-1px);
 }
 
-.newchat-tpl.tpl-card-new {
-	background: none;
+.newchat-chip-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-chip-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	flex: none;
+}
+
+.newchat-chip-dot-git {
+	background: var(--accent);
+}
+
+.newchat-chip-alert {
+	border-color: color-mix(in srgb, var(--red) 42%, var(--border));
+	background: color-mix(in srgb, var(--red) 7%, var(--bg));
+	color: var(--red);
+}
+
+.newchat-chip-alert:hover {
+	border-color: var(--red);
+	background: color-mix(in srgb, var(--red) 12%, var(--bg));
+	color: var(--red);
+}
+
+.newchat-chip-dot-alert {
+	background: var(--red);
+}
+
+.newchat-chip-running {
+	border-color: color-mix(in srgb, var(--green, #16a34a) 40%, var(--border));
+	background: color-mix(in srgb, var(--green, #16a34a) 7%, var(--bg));
+	color: var(--green, #15803d);
+}
+
+.newchat-chip-running:hover {
+	border-color: var(--green, #16a34a);
+	background: color-mix(in srgb, var(--green, #16a34a) 12%, var(--bg));
+	color: var(--green, #15803d);
+}
+
+.newchat-chip-dot-running {
+	background: var(--green, #16a34a);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--green, #16a34a) 22%, transparent);
+}
+
+.newchat-chip-tag {
+	flex: none;
+	font-size: 10.5px;
+	font-weight: 600;
+	padding: 1px 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 11%, transparent);
+	color: var(--accent);
+}
+
+.newchat-chip-skill .newchat-chip-tag {
+	background: color-mix(in srgb, var(--text-faint) 14%, transparent);
 	color: var(--text-dim);
-	border-style: dashed;
+	font-weight: 500;
+}
+
+/* 手机上胶囊保持单行折行（不再两列排卡片），字号再收半档 */
+/* ---- AI 推荐开场那几颗（2026-12-07）----
+ * 跟写死的兜底胶囊要一眼分开：主色淡底 + 淡主色描边 + ✨。用户看到会明白
+ * 「这排是给我现算的」，点「↻ 换一批」还能再换一组。
+ * 加载态则刻意收淡并轻轻呼吸 —— 它是个占位，不该抢输入框的注意力。 */
+.newchat-chip-ai {
+	color: var(--text);
+	background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+
+.newchat-chip-ai:hover {
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+
+.newchat-chip-spark {
+	flex: none;
+	font-size: 11px;
+	line-height: 1;
+}
+
+.newchat-chip-wait {
+	color: var(--text-faint);
+	cursor: default;
+	animation: newchat-chip-breathe 1.5s ease-in-out infinite;
+}
+
+/* 换一批：小小一颗 ↻，边长按胶囊的内边距收窄，不占整颗胶囊的宽度 */
+.newchat-chip-refresh {
+	padding: 6px 9px;
+	color: var(--text-faint);
+}
+
+.newchat-chip-refresh:hover {
+	color: var(--accent);
+}
+
+/* 点下去到新一批回来之间：按钮转起来、旧胶囊淡下去 —— 让「点了」这件事看得见 */
+.newchat-quick-row.is-refreshing .newchat-chip-ai {
+	opacity: 0.45;
+	transition: opacity 0.15s ease;
+}
+
+.newchat-chip-refresh.is-loading {
+	color: var(--accent);
+	cursor: progress;
+}
+
+.newchat-chip-refresh.is-loading > span {
+	display: inline-block;
+	animation: newchat-chip-spin 0.9s linear infinite;
+}
+
+@keyframes newchat-chip-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes newchat-chip-breathe {
+	50% {
+		opacity: 0.55;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.newchat-chip-wait {
+		animation: none;
+	}
+
+	.newchat-chip-refresh.is-loading > span {
+		animation: none;
+	}
 }
 
 .is-mobile-shell .newchat-tpls {
 	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
+.is-mobile-shell .newchat-tpl-card {
+	min-height: 62px;
+	padding: 10px 11px;
+}
+
+.is-mobile-shell .newchat-tpl-card-title {
+	font-size: 12.5px;
+}
+
+.is-mobile-shell .newchat-chip {
+	max-width: 180px;
+	font-size: 12px;
+	padding: 5px 10px;
+}
+
+/* ---- ③ 全空白页拖放覆盖层 + 文件智能动作条 ---- */
+.workspace-drop-active {
+	position: relative;
+}
+
+.newchat-drop-overlay {
+	position: absolute;
+	inset: 12px;
+	z-index: 30;
+	display: grid;
+	place-items: center;
+	border: 2px dashed var(--accent);
+	border-radius: 16px;
+	background: color-mix(in srgb, var(--bg) 86%, var(--accent) 6%);
+	backdrop-filter: blur(4px);
+	pointer-events: none;
+}
+
+.newchat-drop-box {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 20px 28px;
+	border-radius: 12px;
+	background: var(--bg);
+	border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+	box-shadow: 0 12px 32px -8px rgb(15 23 42 / 14%);
+}
+
+.newchat-drop-box-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--accent);
+}
+
+.newchat-drop-box-sub {
+	font-size: 12.5px;
+	color: var(--text-dim);
+}
+
+/* ---- ④ 先画方案 + ② 多引擎 PK 轻模式条 ---- */
+.newchat-modes-wrap {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+}
+
+.newchat-modes-row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+
+.newchat-mode-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 11px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.4;
+	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.newchat-mode-pill:hover {
+	color: var(--text);
+	border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+	background: color-mix(in srgb, var(--bg-elev) 75%, var(--bg));
+}
+
+.newchat-mode-pill-active {
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+	font-weight: 500;
+}
+
+.newchat-pk-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 7px 12px;
+	border-radius: 12px;
+	border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+	background: color-mix(in srgb, var(--bg-elev) 70%, var(--bg));
+}
+
+.newchat-pk-hint {
+	font-size: 11.5px;
+	color: var(--text-faint);
+	margin-right: 2px;
+}
+
+.newchat-pk-engine {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.35;
+	cursor: pointer;
+	transition:
+		border-color 0.12s ease,
+		background 0.12s ease,
+		color 0.12s ease;
+}
+
+.newchat-pk-engine:hover {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	color: var(--text);
+}
+
+.newchat-pk-engine-on {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 13%, var(--bg));
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.newchat-pk-logo {
+	width: 14px;
+	height: 14px;
+	border-radius: 3px;
+	object-fit: contain;
+}
+
+.newchat-drop-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-radius: 12px;
+	border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
+	background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
+}
+
+.newchat-drop-file-tag {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 150px;
+	font-size: 12px;
+	color: var(--text-dim);
+	font-weight: 500;
+}
+
+.newchat-drop-file-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.newchat-chip-file {
+	padding: 4px 10px;
+	font-size: 12px;
+	border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+	background: var(--bg);
+	color: var(--text);
+}
+
+.newchat-drop-dismiss {
+	width: 20px;
+	height: 20px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-faint);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.newchat-drop-dismiss:hover {
+	color: var(--text);
+	background: color-mix(in srgb, var(--text-faint) 15%, transparent);
 }

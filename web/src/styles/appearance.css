@@ -7,10 +7,10 @@
 .settings-tabs {
 	display: flex;
 	align-items: center;
-	gap: 4px;
+	gap: 3px;
 	padding: 3px;
 	border: 1px solid var(--border);
-	border-radius: 999px;
+	border-radius: 8px;
 	background: var(--bg-elev);
 	align-self: flex-start;
 	/* 永远不要比面板内容宽（手机上以前会撑出屏幕，右边“远程”卡在边上） */
@@ -20,12 +20,12 @@
 
 .settings-tab {
 	border: 1px solid transparent;
-	border-radius: 999px;
+	border-radius: 6px;
 	background: none;
 	color: var(--text-dim);
 	font: inherit;
 	font-size: 14px;
-	padding: 3px 14px;
+	padding: 4px 13px;
 	cursor: pointer;
 	/* flex 子项默认会被压：压下去「快捷键」这类三字标签就会竖着折行（手机上截图里那块“变形”）。
 	 * 不缩、不换行，放不下就交给外层换行（移动端）或横向溢出。 */

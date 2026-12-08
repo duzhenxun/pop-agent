@@ -47,6 +47,7 @@
 @import "./styles/file-find.css"; /* 代码预览的查找条（Cmd/Ctrl+F）*/
 @import "./styles/files-toolbar.css";
 @import "./styles/content-search.css"; /* 全文搜索浮层（文件管理标题栏那面放大镜 / ⌘⇧F） */
+@import "./styles/command-palette.css"; /* 全局 ⌘K 命令面板 */
 @import "./styles/preview-panel.css";
 @import "./styles/file-preview.css"; /* html 报告：直接内嵌渲染的 iframe 外壳 */
 @import "./styles/work-panel.css"; /* 分栏工作区：工具落地页 / 网页 / 临时聊天 / 文件树 */

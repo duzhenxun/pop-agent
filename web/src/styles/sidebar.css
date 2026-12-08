@@ -234,17 +234,28 @@
 .sidebar-session-search {
 	display: flex;
 	align-items: center;
-	gap: 4px;
+	gap: 6px;
 	margin: 2px 2px 6px;
 	padding: 0 6px 0 8px;
-	height: 28px;
+	height: 30px;
 	border: 1px solid var(--border);
-	border-radius: 7px;
+	border-radius: 8px;
 	background: var(--bg);
+	transition:
+		border-color 0.14s ease,
+		box-shadow 0.14s ease;
 }
 
 .sidebar-session-search:focus-within {
 	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.sidebar-session-search-icon {
+	flex: none;
+	width: 13px;
+	height: 13px;
+	color: var(--text-faint);
 }
 
 .sidebar-session-search-input {
@@ -255,7 +266,7 @@
 	background: transparent;
 	color: var(--text);
 	font: inherit;
-	font-size: 12.5px;
+	font-size: 13px;
 }
 
 .sidebar-session-search-input::placeholder {
@@ -284,14 +295,147 @@
 	color: var(--text);
 }
 
-.sidebar-search-proj {
+.sidebar-search-results {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.sidebar-search-summary {
+	padding: 0 6px 2px;
+	font-size: 11px;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+
+.sidebar-search-list {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.sidebar-search-item {
+	position: relative;
+	width: 100%;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 7px 9px;
+	border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--bg) 72%, transparent);
+	color: var(--text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background 0.12s ease,
+		border-color 0.12s ease;
+}
+
+.sidebar-search-item:hover {
+	background: color-mix(in srgb, var(--bg-elev-2) 78%, var(--bg));
+	border-color: var(--border);
+}
+
+.sidebar-search-item:focus-visible {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.sidebar-search-item-active,
+.sidebar-search-item-active:hover {
+	background: color-mix(in srgb, var(--accent) 10.5%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+	box-shadow: inset 2.5px 0 0 var(--accent);
+}
+
+.sidebar-search-title-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.sidebar-search-run-dot {
 	flex: none;
-	max-width: 78px;
+	width: 6px;
+	height: 6px;
+	margin-top: 6px;
+	border-radius: 999px;
+	background: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.sidebar-search-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: var(--side-session-font-size, 13px);
+	font-weight: 500;
+	line-height: 1.42;
+	color: var(--text);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.sidebar-search-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	min-width: 0;
+}
+
+.sidebar-search-proj {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 72%;
+	padding: 1px 6px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--bg-elev-2) 85%, transparent);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	font-size: 11px;
+	line-height: 1.45;
+	color: var(--text-dim);
+}
+
+.sidebar-search-item-active .sidebar-search-proj {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+}
+
+.sidebar-search-time {
+	flex: none;
+	font-size: 11px;
+	line-height: 1.4;
 	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.sidebar-search-running {
+	flex: none;
+	font-size: 11px;
+	line-height: 1.4;
+	font-weight: 500;
+	color: var(--accent);
+	white-space: nowrap;
+}
+
+.sidebar-search-mark {
+	background: color-mix(in srgb, var(--accent) 22%, transparent);
+	color: inherit;
+	border-radius: 3px;
+	padding: 0 1px;
 }
 
 /* ---- 多选时抬头里的「已选 N 条 · 归档 · 删除 · ✕」----

@@ -25,6 +25,8 @@ export type CronToolJob = {
 	workspace: string;
 	sessionId?: string;
 	model?: string;
+	/** 所属 agent：运行时会自动路由到该 agent 的独立 Runtime 执行 */
+	agent: string;
 	nextRunAt: string | null;
 };
 
@@ -147,6 +149,7 @@ export function createCronToolPort(service: CronService): CronToolPort {
 		workspace: job.workspace,
 		...(job.sessionId ? { sessionId: job.sessionId } : {}),
 		...(job.model ? { model: job.model } : {}),
+		agent: job.agent,
 		nextRunAt: nextOf(job),
 	});
 	/**

@@ -10,7 +10,7 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 } from "react";
-import { imagesMarkdown, pickUploadableFiles, uploadFile } from "../attachments.ts";
+import { imagesMarkdown, pickUploadableFiles, resolveLocalFilePath, uploadFile } from "../attachments.ts";
 import { annotationsAsMessage, type Annotation } from "../annotations.ts";
 import { PLAIN_TEXT_INPUT } from "../plain-text-input.ts";
 import { currentMobileShell } from "../mobile-shell-dom.ts";
@@ -19,7 +19,14 @@ import { ProjectBranchChips } from "./ProjectBranchChips.tsx";
 import { ThinkButton } from "./ThinkButton.tsx";
 import { PanelIcon } from "./PanelIcon.tsx";
 import { requestOpenPanel } from "../open-panel.ts";
-import { setDraft as setStoreDraft, useAppState } from "../store.ts";
+import { setAppState, setDraft as setStoreDraft, useAppState } from "../store.ts";
+import {
+	applyBackgroundTaskPrefix,
+	applyCanvasPlanPrefix,
+	basenameOfLocalPath,
+	extractPastedLocalPaths,
+	type BackgroundTaskPreset,
+} from "../newchat-modes.ts";
 import { textOfMessage } from "../message-text.ts";
 import {
 	COMPOSER_ENTER_SEND_DEFAULT,
@@ -35,6 +42,9 @@ import { interrupt, sendMessage, createSessionAndSend, verifyWithEngines } from 
 import type { ChatSurface } from "../chat-surface.ts";
 import { localizePhrase } from "../templates-lib.ts";
 import { useLanguage, useT } from "../use-language.ts";
+import { recordSkillUsage } from "../skill-usage.ts";
+import { registerComposerDropHandler } from "../newchat-drop.ts";
+import type { DroppedFileHint } from "../file-drop-actions.ts";
 import {
 	bindVoiceBridge,
 	isVoiceListening,
@@ -74,7 +84,7 @@ import {
 } from "../slash-commands.ts";
 
 /** 输入框自适应高度的上限：超过就内部滚动，不把对话区挤没 */
-const INPUT_MAX_HEIGHT = 240;
+const INPUT_MAX_HEIGHT = 280;
 
 /** 快捷短语连点保护窗口：比一次往返慢一点，够挡住手机的「双击」 */
 const QUICK_SEND_GUARD_MS = 700;
@@ -102,6 +112,13 @@ export function Composer({
 	onAnnotationsSent,
 	onOpenFile,
 	annotationSummary = null,
+	onFilesDropped,
+	planWithCanvas = false,
+	onPlanConsumed,
+	backgroundTaskMode = null,
+	onBackgroundTaskConsumed,
+	pkEngines,
+	onPkDispatched,
 }: {
 	running: boolean;
 	conversationId: string | null;
@@ -153,6 +170,17 @@ export function Composer({
 	 * 「每选一个文件就弹一个标签」。
 	 */
 	onOpenFile?: (path: string, root: string | null) => void;
+	/** 拖入或附加文件后通知新会话页弹出按文件类型匹配的智能动作胶囊 */
+	onFilesDropped?: (files: DroppedFileHint[]) => void;
+	/** ④ 开启「先画方案再动手」模式时，首条消息自动包裹画布规划指令并打开右侧画布 */
+	planWithCanvas?: boolean;
+	onPlanConsumed?: () => void;
+	/** ⑤ 开启「后台任务」模式时，首条消息自动包裹 background_task 指引并打开右侧后台任务页签 */
+	backgroundTaskMode?: BackgroundTaskPreset | null;
+	onBackgroundTaskConsumed?: () => void;
+	/** ② 开启「多引擎同题 PK」模式时选中的引擎名列表（≥2 个即走并行 PK） */
+	pkEngines?: readonly string[];
+	onPkDispatched?: () => void;
 }) {
 	const t = useT();
 	const { language } = useLanguage();
@@ -375,6 +403,7 @@ export function Composer({
 
 	/** 补全一个技能：`/skill:<名字> ` —— pi 认这个写法（会展开成技能正文） */
 	const pickSkill = (name: string) => {
+		recordSkillUsage(name);
 		setDraft(`/skill:${name} `);
 		requestAnimationFrame(() => inputRef.current?.focus());
 	};
@@ -812,6 +841,7 @@ export function Composer({
 		if (uploaded.length > 0) {
 			setPending((current) => [...current, ...uploaded].slice(0, 5));
 			setUploadError(null);
+			onFilesDropped?.(uploaded.map((item) => ({ name: item.name, mime: item.mime })));
 		}
 	};
 
@@ -869,11 +899,16 @@ export function Composer({
 		return typeof bridge?.pathOf === "function";
 	};
 
-	/** 把若干路径按 `@路径` 插到草稿末尾（和「@ 提及」同一个语法，服务端照旧解析） */
+	/** 把若干路径按 `@路径` 插到光标处（若当前选中了一段文字，先替换选区再插入） */
 	const insertDroppedPaths = (paths: string[]) => {
 		const element = inputRef.current;
 		let text = element?.value ?? draftRef.current;
-		let caret = element?.selectionStart ?? caretRef.current;
+		const start = element?.selectionStart ?? caretRef.current;
+		const end = element?.selectionEnd ?? start;
+		if (end > start) {
+			text = text.slice(0, start) + text.slice(end);
+		}
+		let caret = start;
 		for (const raw of paths) {
 			// 带空格的路径用引号包起来：不加引号会被下一段空白截断，模型看到的就是一半路径
 			const next = insertReference(text, caret, /\s/.test(raw) ? `"${raw}"` : raw);
@@ -891,40 +926,85 @@ export function Composer({
 		});
 	};
 
-	const onDrop = (event: DragEvent<HTMLDivElement>) => {
-		if (!hasFiles(event)) return;
-		event.preventDefault();
-		setDropActive(false);
+	const handleDropDataTransfer = (dataTransfer: DataTransfer) => {
 		const paths: string[] = [];
-		const uploads: File[] = [];
+		const imageUploads: File[] = [];
+		const probeFiles: File[] = [];
 		const pathless: string[] = [];
-		for (const item of [...event.dataTransfer.items]) {
+		const hinted: DroppedFileHint[] = [];
+		for (const item of [...dataTransfer.items]) {
 			if (item.kind !== "file") continue;
 			const file = item.getAsFile();
 			if (file === null) continue;
 			// 目录（含 `.app` 这种 bundle）浏览器给的 size 是 0，只能靠 entry 判
 			const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
 			const isDir = entry?.isDirectory === true;
+			if (!isDir) hinted.push({ name: file.name, mime: file.type });
 			const path = pathOfDropped(file);
 			if (path !== "") {
 				// 图片要字节（视觉注入），其余一律只给路径
-				if (!isDir && file.type.startsWith("image/")) uploads.push(file);
+				if (!isDir && file.type.startsWith("image/")) imageUploads.push(file);
 				else paths.push(path);
 				continue;
 			}
-			if (isDir) pathless.push(file.name);
-			else uploads.push(file);
+			if (isDir) {
+				pathless.push(file.name);
+			} else if (file.type.startsWith("image/")) {
+				imageUploads.push(file);
+			} else {
+				probeFiles.push(file);
+			}
 		}
 		if (paths.length > 0) insertDroppedPaths(paths);
-		if (uploads.length > 0) void addFiles(uploads);
-		if (uploads.length > 0 && !hasPathBridge() && !pathlessNoticeShown.current) {
-			pathlessNoticeShown.current = true;
-			showToast({
-				text: t(
-					"浏览器拿不到文件的原路径：这次发给模型的是上传副本的路径（要发你拖的那份原路径，用桌面 App）",
-					"A browser cannot read a file's real path: the model gets the uploaded copy's path. Use the desktop app to send the original path",
-				),
-			});
+		if (imageUploads.length > 0) void addFiles(imageUploads);
+		if (hinted.length > 0 && imageUploads.length === 0 && probeFiles.length === 0) onFilesDropped?.(hinted);
+
+		// 浏览器无桌面桥接时，对非图片文件优先做本机指纹反查原路径；未唯一命中再静默退回上传副本
+		if (probeFiles.length > 0) {
+			const wsRoot = newSession ? newSession.workspace : (snapshot?.files?.root ?? null);
+			const startedIn = conversationRef.current;
+			void (async () => {
+				const resolvedPaths: string[] = [];
+				const fallbackUploads: File[] = [];
+				const resolvedHints: DroppedFileHint[] = [];
+				const results = await Promise.all(
+					probeFiles.map(async (file) => ({
+						file,
+						path: await resolveLocalFilePath(file, wsRoot),
+					})),
+				);
+				if (conversationRef.current !== startedIn) return;
+				for (const item of results) {
+					if (item.path !== null) {
+						resolvedPaths.push(item.path);
+						resolvedHints.push({ name: item.file.name, mime: item.file.type });
+					} else {
+						fallbackUploads.push(item.file);
+					}
+				}
+				if (resolvedPaths.length > 0) {
+					insertDroppedPaths(resolvedPaths);
+					onFilesDropped?.(resolvedHints);
+					showToast({
+						text: t(
+							`已定位到本机原路径（${resolvedPaths.length} 项），直接发送原文件`,
+							`Resolved ${resolvedPaths.length} local original path(s) — no upload copy needed`,
+						),
+					});
+				}
+				if (fallbackUploads.length > 0) {
+					void addFiles(fallbackUploads);
+					if (!hasPathBridge() && !pathlessNoticeShown.current) {
+						pathlessNoticeShown.current = true;
+						showToast({
+							text: t(
+								"浏览器拿不到文件的原路径：这次发给模型的是上传副本的路径（要发你拖的那份原路径，用桌面 App 或 Finder ⌥⌘C 粘贴路径）",
+								"A browser cannot read a file's real path: the model gets the uploaded copy's path. Use the desktop app or paste the path directly",
+							),
+						});
+					}
+				}
+			})();
 		}
 		if (pathless.length > 0) {
 			setUploadError(
@@ -936,15 +1016,46 @@ export function Composer({
 		}
 	};
 
+	const dropHandlerRef = useRef(handleDropDataTransfer);
+	dropHandlerRef.current = handleDropDataTransfer;
+	useEffect(() => {
+		if (surface) return;
+		return registerComposerDropHandler((dataTransfer) => dropHandlerRef.current(dataTransfer));
+	}, [surface]);
+
+	const onDrop = (event: DragEvent<HTMLDivElement>) => {
+		if (!hasFiles(event)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		setDropActive(false);
+		handleDropDataTransfer(event.dataTransfer);
+	};
+
 	const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-		// 只看图片：纯文本粘贴交回给浏览器默认行为
+		// 1. 剪贴板带文件/图片：直接走附件上传
 		const files = [...event.clipboardData.items]
 			.filter((item) => item.kind === "file")
 			.map((item) => item.getAsFile())
 			.filter((file): file is File => file !== null);
-		if (files.length === 0) return;
+		if (files.length > 0) {
+			event.preventDefault();
+			void addFiles(files);
+			return;
+		}
+		// 2. 纯文本粘贴：若整段都是本机绝对路径（如 Finder ⌥⌘C 复制的路径），自动转为 `@路径` 引用并触发文件快捷动作
+		const plain = event.clipboardData.getData("text/plain");
+		if (!plain) return;
+		const localPaths = extractPastedLocalPaths(plain);
+		if (localPaths.length === 0) return;
 		event.preventDefault();
-		void addFiles(files);
+		insertDroppedPaths(localPaths);
+		onFilesDropped?.(localPaths.map((each) => ({ name: basenameOfLocalPath(each) })));
+		showToast({
+			text: t(
+				`已识别为原路径引用（${localPaths.length} 项），直接发送本机路径`,
+				`Detected ${localPaths.length} local path(s) — inserted as @ reference`,
+			),
+		});
 	};
 
 	/**
@@ -1011,7 +1122,11 @@ export function Composer({
 			return;
 		}
 		// 技能名对不上是最常见的「发了但没生效」，先把话说清楚（不影响发送）
-		if (/^\/skill:/i.test(value)) void checkSkillName(value);
+		const skillMatch = /^\/skill:([^\s]+)/i.exec(value);
+		if (skillMatch?.[1]) {
+			recordSkillUsage(skillMatch[1]);
+			void checkSkillName(value);
+		}
 		// 斜杠命令：**只有宿主自己做得动的那些**就地做完、不回显成一条聊天消息。
 		// 其余（`/compact`、`/plan`、`/cwd`、`/skill:xxx`、根本不认识的）一律照常发给引擎 ——
 		// 以前这里用「首词是不是 agent 类命令」反推，`/skill:smart-charts …` 两头都不匹配，
@@ -1028,6 +1143,40 @@ export function Composer({
 		}
 		// 标注接在草稿后面（没草稿就单独发一批）：形状跟「放进输入框」一致，模型分得清哪句是引用
 		const body = value === "" ? notes : notes === "" ? value : `${value}\n\n${notes}`;
+		// ② 多引擎同题对比（PK）：新会话态或空会话选中 ≥2 个引擎时，并行发给各引擎独立作答并汇总对比
+		if (!surface && pkEngines && pkEngines.length >= 2) {
+			const sentValue = value;
+			const sentPending = pending;
+			const hadNotes = notes !== "";
+			const pkWorkspace = newSession?.workspace ?? snapshot?.files?.root ?? undefined;
+			void verifyWithEngines({
+				mode: "pk",
+				engines: [...pkEngines],
+				instruction: body,
+				rawText: body,
+				...(newSession ? {} : conversationId ? { conversationId } : {}),
+				...(pkWorkspace ? { workspace: pkWorkspace } : {}),
+				...(sentPending.length > 0 ? { attachments: sentPending } : {}),
+			}).then((outcome) => {
+				if (!outcome.ok) {
+					showToast({
+						text: outcome.message ?? t("启动多引擎 PK 失败", "Failed to start multi-engine PK"),
+					});
+					return;
+				}
+				if (newSession) setAppState({ newSession: null });
+				if (draftRef.current.trim() === sentValue) {
+					setDraft("");
+					setHistoryAt(null);
+					draftBeforeHistory.current = "";
+				}
+				setPending((current) => (current === sentPending ? [] : current));
+				setUploadError(null);
+				if (hadNotes) onAnnotationsSent?.();
+				onPkDispatched?.();
+			});
+			return;
+		}
 		// `@引擎` 交叉验证：支持一句话同时 `@Codex @Claude` 或 `@自己`，以子 Agent 卡片并行只读验证并透传附件，完成后汇总回流当前引擎
 		if (!surface && !newSession && mentionEngines.length > 0) {
 			const cross = extractEngineMentions(body, mentionEngines);
@@ -1061,8 +1210,16 @@ export function Composer({
 			}
 		}
 		if (running && mode === "now") return;
+		// ④ 「先画方案再动手」/ ⑤ 「后台任务」模式：包裹对应起手指引并在发送时自动展开右侧对应页签
+		const finalBody = !surface && planWithCanvas
+			? applyCanvasPlanPrefix(body, language)
+			: !surface && backgroundTaskMode
+				? applyBackgroundTaskPrefix(body, backgroundTaskMode, language)
+				: body;
+		if (!surface && planWithCanvas) onPlanConsumed?.();
+		else if (!surface && backgroundTaskMode) onBackgroundTaskConsumed?.();
 		// 图片引用写进正文（刷新后仍显示）；附件本体走 references
-		const text = body + imagesMarkdown(pending);
+		const text = finalBody + imagesMarkdown(pending);
 		voiceLog("submit:send", { mode, running, len: text.length, attachments: pending.length });
 		deliver(text, pending.length > 0 ? pending : undefined, mode);
 		setDraft(""); // 高度由上面那个 effect 跟着 draft 一起收回一行
@@ -1117,125 +1274,6 @@ export function Composer({
 			{dropActive ? (
 				<div className="composer-drop-hint">{t("松开就把文件加进来", "Drop to attach the file")}</div>
 			) : null}
-			<div
-				className="composer-topbar"
-				onWheel={(event) => {
-					const el = event.currentTarget;
-					if (el.scrollWidth <= el.clientWidth) return;
-					if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-					el.scrollLeft += event.deltaY;
-					event.preventDefault();
-				}}
-			>
-				{/* 输入框上方一行：模型 / 强度 · 模板 · 想想 + 快捷短语（审批在底部状态栏） */}
-				<div className="composer-tools">
-					{/*
-					 * 「新会话界面」的项目 · 分支：排在**模型左边**（用户要求：别单占一整行）。
-					 * 它跟这一行其它颗是同一个样式族（`.tool-chip`），所以看起来就是这一排普通按钮之一；
-					 * 不是 git 仓库时分支那颗自己就不画（见 NewSessionScope），只剩项目一颗。
-					 * 会话一建出来 App 就不再传 `newSession`，这几颗连同下面的竖线一起消失。
-					 */}
-					{/*
-					 * 项目 · 分支：**已建好的会话**在这一排左边常驻两颗（用户 2026-10-29 定：手机也要）。
-					 * 项目那颗只是显示「这条会话落在哪个目录」（已定，改不了，所以不可点）；
-					 * 是 git 仓库时再多一颗分支，点开就是文件区那张分支菜单，选一项真的 checkout。
-					 * 新会话时不画：那一刻 `NewSessionScope` 已经在同一位置画了「项目 ▾ · 分支 ▾」，
-					 * 两套并排会让人分不清哪个算数。
-					 */}
-					{newSession ? (
-						<>
-							<NewSessionScope
-								workspace={newSession.workspace}
-								ephemeral={newSession.ephemeral}
-								onChange={newSession.onWorkspaceChange}
-								onEphemeralChange={newSession.onEphemeralChange}
-							/>
-							{/* 竖线只隔「项目·分支」和紧跟着的「模型·强度」：桌上上它们不在这排（在状态栏），
-							    这条线就交给下面「模板 / 想想」前那根，不在这里重复画 */}
-							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
-						</>
-					) : projectChips ? (
-						<>
-							<ProjectBranchChips projectRoot={projectChips} />
-							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
-						</>
-					) : null}
-					{/* 模型 / 强度：**三处统一在这一排**（2026-11-23），显隐由设置 → 对话窗口控制 */}
-					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
-					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
-					{/* 下面两块的显隐由设置控制；隐藏时分隔线跟着一起消失，免得留下一根悬空的竖线 */}
-					{/* 想想 | 提示词：2026-11-23 用户要求**换个位置**（想想在前、提示词在后） */}
-					{showBlocks.think ? (
-						<>
-							{leading ? <span className="tool-sep" aria-hidden="true" /> : null}
-							<ThinkButton conversationId={conversationId} running={running} />
-						</>
-					) : null}
-					{showBlocks.templates && !tempChat ? (
-						<>
-							{leading || showBlocks.think ? <span className="tool-sep" aria-hidden="true" /> : null}
-							<button
-								type="button"
-								className="tool-chip composer-template-btn"
-								onClick={() => requestOpenPanel("prompts")}
-								title={t("提示词模板库（含快捷指令）", "Prompt templates (with quick commands)")}
-							>
-								<span className="composer-template-icon" aria-hidden="true">
-									<PanelIcon name="prompts" />
-								</span>
-								<span>{t("提示词", "Prompts")}</span>
-							</button>
-						</>
-					) : null}
-					{/* 以前这里有个 `topbar-spacer`（右侧"工具范围 / 压缩"占位，P4 一直没做）：
-					 * 它 `flex: 1 1 auto`，只要这一行有剩余宽度就会把空隙撑出来 ——
-					 * 表现就是「提示词后面空一大块」（用户 2026-11-23）。
-					 * 现在这一排的宽度由内容决定，右边留白交给 `.composer-topbar` 的 `gap`。 */}
-				</div>
-
-				{/* 外面这排：**可选**（设置 → 对话 →「快捷指令（显示在输入框上方）」）。
-				    主入口在「提示词」弹窗里；勾上这一项才会在这里再排一排，点一下直接发送、
-				    Shift+点击只填入（守卫仍在下面那个 onClick 里）。 */}
-				{quickPhrases.length > 0 ? (
-					<>
-						<div className="quick-row">
-							<span className="tool-sep" aria-hidden="true" />
-							{quickPhrases.map((phrase, index) => (
-								<button
-									type="button"
-									key={`${phrase}-${index}`}
-									className="quick-chip"
-									disabled={running}
-									title={t(
-										`${phrase}（点击直接发送 · Shift+点击只填入）`,
-										`${phrase} (click to send · Shift+click to fill in)`,
-									)}
-									onClick={(event) => {
-										if (event.shiftKey) {
-											setDraft(phrase);
-											inputRef.current?.focus();
-											return;
-										}
-										if (running) return;
-										const now = Date.now();
-										if (now - lastQuickSend.current < QUICK_SEND_GUARD_MS) return; // 连点第二下：忽略
-										lastQuickSend.current = now;
-										deliver(phrase);
-									}}
-								>
-									{phrase}
-								</button>
-							))}
-						</div>
-					</>
-				) : null}
-				{/*
-				 * 快捷短语那排 chip **2026-11-23 搬进「提示词」弹窗**（用户：「外面这些放到里面去，
-				 * 弹窗里面，在里面点」）：输入框上方只留「项目 · 模型 · 强度 · 想想 · 提示词」，
-				 * 短语变成弹窗里「快捷指令」那一排可点的胶囊 —— 点一下直接发送，Shift+点击只填入。
-				 * 行为通过 `onQuickPhrase` 传下去，守卫（连点 / 正在跑）仍然留在这一层。
-				 */}
-			</div>
 
 			{pending.length > 0 || uploading || uploadError ? (
 				<div className="attach-row">
@@ -1269,6 +1307,97 @@ export function Composer({
 				</div>
 			) : null}
 
+			{/*
+			 * 「上下文带」：项目 / 分支 / 模型 / 强度 / 想想 / 提示词 + 快捷短语。
+			 * 2026-12-08 用户：「输入框上面的按钮背景看着还是有些大……你可以设计一个有特色好看的布局」——
+			 * 于是把它从**输入框内部**搬到了框上面：框里只剩「麦克风 + 文字 + 发送」，
+			 * 这一排改成无底色的细文字 + 点状分隔（`.tool-spine`），悬停才浮出一层淡底。
+			 */}
+			<div
+				className="composer-topbar"
+				onWheel={(event) => {
+					const el = event.currentTarget;
+					if (el.scrollWidth <= el.clientWidth) return;
+					if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+					el.scrollLeft += event.deltaY;
+					event.preventDefault();
+				}}
+			>
+				{/* 输入框最上面一行：项目 / 分支 / 模型 / 强度 · 想想 · 提示词 + 快捷短语 */}
+				<div className="composer-tools">
+					{newSession ? (
+						<>
+							<NewSessionScope
+								workspace={newSession.workspace}
+								ephemeral={newSession.ephemeral}
+								onChange={newSession.onWorkspaceChange}
+								onEphemeralChange={newSession.onEphemeralChange}
+							/>
+							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
+						</>
+					) : projectChips ? (
+						<>
+							<ProjectBranchChips projectRoot={projectChips} />
+							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
+						</>
+					) : null}
+					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
+					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
+					{showBlocks.think ? (
+						<>
+							{leading ? <span className="tool-sep" aria-hidden="true" /> : null}
+							<ThinkButton conversationId={conversationId} running={running} />
+						</>
+					) : null}
+					{showBlocks.templates && !tempChat ? (
+						<>
+							{leading || showBlocks.think ? <span className="tool-sep" aria-hidden="true" /> : null}
+							<button
+								type="button"
+								className="tool-chip composer-template-btn"
+								onClick={() => requestOpenPanel("prompts")}
+								title={t("提示词模板库（含快捷指令）", "Prompt templates (with quick commands)")}
+							>
+								<span className="composer-template-icon" aria-hidden="true">
+									<PanelIcon name="prompts" />
+								</span>
+								<span>{t("提示词", "Prompts")}</span>
+							</button>
+						</>
+					) : null}
+				</div>
+				{quickPhrases.length > 0 ? (
+					<div className="quick-row">
+						<span className="tool-sep" aria-hidden="true" />
+						{quickPhrases.map((phrase, index) => (
+							<button
+								type="button"
+								key={`${phrase}-${index}`}
+								className="quick-chip"
+								disabled={running}
+								title={t(
+									`${phrase}（点击直接发送 · Shift+点击只填入）`,
+									`${phrase} (click to send · Shift+click to fill in)`,
+								)}
+								onClick={(event) => {
+									if (event.shiftKey) {
+										setDraft(phrase);
+										inputRef.current?.focus();
+										return;
+									}
+									if (running) return;
+									const now = Date.now();
+									if (now - lastQuickSend.current < QUICK_SEND_GUARD_MS) return; // 连点第二下：忽略
+									lastQuickSend.current = now;
+									deliver(phrase);
+								}}
+							>
+								{phrase}
+							</button>
+						))}
+					</div>
+				) : null}
+			</div>
 			<div className={`composer${multiActions ? " composer-has-multi-actions" : ""}`} ref={composerRef}>
 				{slashOpen && mention === null ? (
 					<SlashPalette
@@ -1304,12 +1433,25 @@ export function Composer({
 					/>
 				) : null}
 				{annotationSummary}
-				{/* 麦克风与输入框同一个 flex 行（在输入框**里面**的左侧）：对齐交给布局，不用绝对定位去凑像素 */}
-				<div className="composer-row">
-					{surface ? null : <VoiceInputBadge inline />}
-					<textarea
-						ref={inputRef}
-						className="composer-input"
+				<div className={`composer-body${tempChat ? " is-compact" : ""}`}>
+					{/* 麦克风**永远在输入行行首**（文字左边）。
+					   2026-12-08 用户：「麦克风移动输入框文字左边」—— 早先桌面版把它放在底部
+					   操作行（`.composer-actions`）左端，跟「排队 / 停止 / 发送」挤在一排：
+					   那排回答的是「这句怎么发」，语音输入回答的是「这句话怎么进来」，放回行首更顺。
+					   手机与临时聊天本来就在行首，现在三处统一成一处。 */}
+					<div
+						className={`composer-row${tempChat ? " is-compact" : ""}`}
+						onMouseDown={(event) => {
+							if (event.target === event.currentTarget) {
+								event.preventDefault();
+								inputRef.current?.focus();
+							}
+						}}
+					>
+						{!surface ? <VoiceInputBadge inline /> : null}
+						<textarea
+							ref={inputRef}
+							className={`composer-input${tempChat ? " is-compact" : ""}`}
 						/* 手机点进来时，键盘上方那排「系统猜出来的」东西（密码钥匙 / 联想条）能少一点：
 					   属性包见 plain-text-input.ts（含「网页到底能压掉什么、压不掉什么」的说明）。
 					   回车键印字跟着状态走：空闲时就是「发送」（跟 Enter 直接发一致），
@@ -1433,9 +1575,9 @@ export function Composer({
 						}}
 						rows={1}
 					/>
-				</div>
-				<div className="composer-actions" ref={actionsRef}>
-					{running && canSend ? (
+					</div>
+					<div className="composer-actions" ref={actionsRef}>
+						{running && canSend ? (
 						<>
 							<button
 								type="button"
@@ -1507,6 +1649,7 @@ export function Composer({
 							➤ {t("发送", "Send")}
 						</button>
 					)}
+					</div>
 				</div>
 			</div>
 		</div>

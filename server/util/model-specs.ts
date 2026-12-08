@@ -59,12 +59,58 @@ const CANONICAL_PROVIDERS = new Set([
 	"meta",
 ]);
 
-/** Claude 等引擎上报的短别名 → 对应的标准模型前缀（按版本倒序匹配最新或已知项） */
+/** Claude / Gemini 等引擎上报的短别名或无 preview 后缀名 → 标准模型 id */
 const SHORT_ALIASES: Record<string, string[]> = {
+	default: ["claude-sonnet-4-6", "claude-sonnet-4-5"],
 	opus: ["claude-opus-4-6", "claude-opus-4-5", "claude-opus-5-5"],
 	sonnet: ["claude-sonnet-4-6", "claude-sonnet-4-5", "claude-sonnet-5-5"],
 	haiku: ["claude-haiku-4-5", "claude-haiku-5-5"],
+	"gemini-3.1-pro": ["gemini-3.1-pro-preview"],
+	"gemini-3-pro": ["gemini-3.1-pro-preview"],
+	"gemini-3-flash": ["gemini-3-flash-preview"],
 };
+
+/**
+ * `@earendil-works/pi-ai` 内置目录未收录、但 DSH / Codex 等引擎常用的官方标准模型规格兜底
+ * （优先级最低：内置目录、pi 本地配置、用户手动覆写同名项都会覆盖它）。
+ */
+const FALLBACK_CANONICAL_SPECS: BuiltinModelSpecInput[] = [
+	{
+		provider: "deepseek",
+		id: "deepseek-chat",
+		contextWindow: 128_000,
+		maxTokens: 8_192,
+		cost: { input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
+	},
+	{
+		provider: "deepseek",
+		id: "deepseek-reasoner",
+		contextWindow: 128_000,
+		maxTokens: 64_000,
+		cost: { input: 0.55, output: 2.19, cacheRead: 0.14, cacheWrite: 0 },
+	},
+	{
+		provider: "deepseek",
+		id: "deepseek-v3",
+		contextWindow: 128_000,
+		maxTokens: 8_192,
+		cost: { input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
+	},
+	{
+		provider: "deepseek",
+		id: "deepseek-r1",
+		contextWindow: 128_000,
+		maxTokens: 64_000,
+		cost: { input: 0.55, output: 2.19, cacheRead: 0.14, cacheWrite: 0 },
+	},
+	{
+		provider: "openai",
+		id: "codex-mini-latest",
+		contextWindow: 200_000,
+		maxTokens: 100_000,
+		cost: { input: 1.5, output: 6, cacheRead: 0.375, cacheWrite: 0 },
+	},
+];
 
 type SpecLayer = {
 	byRef: Map<string, ModelSpecData>;
@@ -119,9 +165,9 @@ function buildLayer(entries: BuiltinModelSpecInput[]): SpecLayer {
 	return { byRef, byBare };
 }
 
-/** 注入离线内置模型目录（通常在服务启动时调一次） */
+/** 注入离线内置模型目录（通常在服务启动时调一次；官方标准兜底垫在最底层，有内置项即被覆盖） */
 export function setBuiltinModelSpecs(entries: BuiltinModelSpecInput[]): void {
-	builtinLayer = buildLayer(entries);
+	builtinLayer = buildLayer([...FALLBACK_CANONICAL_SPECS, ...entries]);
 }
 
 /** 注入本地 `pi` 配置里的模型规格（与 `pricing-index.ts` 同步刷新） */

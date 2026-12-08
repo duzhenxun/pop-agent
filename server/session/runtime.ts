@@ -1,6 +1,7 @@
 /** 会话运行时：引擎事件 → UI 状态 / 协议事件，并把转录落盘。规则见 ADR。 */
 import { createMarkerStreamFilter } from "../markers/actions.js";
 import { createRefreshActions } from "./refresh-actions.js";
+import { createNewChatSuggestions } from "./newchat-suggestions.js";
 import { appendText, createMessage } from "../snapshot/messages.js";
 import { createRuntimeServices } from "./runtime-services.js";
 import { createStatsRefresher } from "./stats-refresher.js";
@@ -707,6 +708,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	const generateTemplatePrompt = createTemplatePromptGenerator({ ask: askOneShot });
 	/** 定时任务的「AI 生成」：按任务标题写一段任务描述 */
 	const generateCronPrompt = createCronPromptGenerator({ ask: askOneShot });
+	/** 新会话页的「AI 推荐开场」：只走补全、不碰会话（新会话还没建） */
+	const generateNewChatSuggestions = createNewChatSuggestions({
+		completeText: (input) => options.completeText!(input),
+	});
 
 	const api: Runtime = {
 		async init() {
@@ -1033,6 +1038,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		suggestSessionTitle: (conversationId) => suggestSessionTitle(conversationId),
 		generateTemplatePrompt: (input, conversationId) => generateTemplatePrompt(input, conversationId ?? null),
+		generateNewChatSuggestions: (input) => generateNewChatSuggestions(input),
 		generateCronPrompt: (name, conversationId) => generateCronPrompt(name, conversationId ?? null),
 		/** 「想想」也走同一个补全入口：不再发隐藏回合，不占会话、不进历史 */
 		completeText: (input) => {

@@ -66,6 +66,7 @@
 }
 
 .outline-preview {
+	position: relative;
 	pointer-events: auto;
 	width: min(440px, 44vw);
 	max-height: min(72vh, 100%);
@@ -100,15 +101,9 @@
 .outline-item {
 	display: flex;
 	gap: 8px;
-	padding: 3px 0;
-	font-size: 15px;
-}
-
-.outline-item-answer {
-	border-top: 1px solid var(--border);
-	margin-top: 4px;
-	padding-top: 6px;
-	color: var(--text-dim);
+	padding: 2px 0;
+	font-size: 14px;
+	line-height: 1.45;
 }
 
 .outline-num {
@@ -120,10 +115,6 @@
 
 .outline-q {
 	color: var(--text);
-}
-
-.outline-a {
-	color: var(--text-dim);
 }
 
 .outline-hint {
@@ -150,7 +141,7 @@
 	white-space: nowrap;
 }
 
-/* 大纲预览里的每一条问答（可点击定位）：当前悬停的那条加左侧竖条 */
+/* 大纲预览里的每一条用户提问（可点击定位）：当前悬停的那条加左侧竖条 */
 .outline-entry {
 	display: block;
 	width: 100%;
@@ -160,9 +151,13 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	padding: 4px 6px 4px 4px;
+	padding: 6px 6px 6px 4px;
 	cursor: pointer;
 	border-radius: 4px;
+}
+
+.outline-entry + .outline-entry {
+	margin-top: 2px;
 }
 
 .outline-entry:hover {

@@ -13,24 +13,57 @@ import {
 	type CronPreset,
 	type CronSchedule,
 } from "../cron.ts";
+import { engineBrandName } from "../brand.ts";
 import { useT } from "../use-language.ts";
 import { generateCronPrompt } from "../ws.ts";
+import { EngineLogo } from "./EngineLogo.tsx";
+
+export type CronAgentOption = {
+	name: string;
+	label: string;
+};
+
+function AgentCheckIcon() {
+	return (
+		<svg
+			className="cron-agent-option-check"
+			viewBox="0 0 16 16"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth={2}
+			aria-hidden="true"
+		>
+			<path d="M3.4 8.4 6.6 11.6 12.6 4.8" strokeLinecap="round" strokeLinejoin="round" />
+		</svg>
+	);
+}
 
 export function CronEditor({
 	initial,
 	workspaces,
 	options,
+	agents,
+	currentAgent,
 	busy,
+	error,
 	onSave,
 	onCancel,
+	onAgentChange,
 }: {
 	initial: CronDraft;
 	workspaces: string[];
-	/** 已注册会话与模型候选（agent 任务用） */
+	/** 已注册会话与模型候选（agent 任务用）；跟着「所属 Agent」变 */
 	options: CronOptions;
+	/** 可选哪些 Agent（来自设置中勾选的可用 Agent 列表，带完整显示名） */
+	agents: CronAgentOption[];
+	currentAgent: string;
 	busy: boolean;
+	/** 保存接口返回的报错（显示在弹窗内部，避免被遮罩挡在底层面板上） */
+	error?: string;
 	onSave: (draft: CronDraft) => Promise<void>;
 	onCancel: () => void;
+	/** 换 Agent 时通知面板重拉那边的会话/模型候选 */
+	onAgentChange: (agent: string) => void;
 }) {
 	const t = useT();
 	const [draft, setDraft] = useState(() => ({
@@ -111,318 +144,386 @@ export function CronEditor({
 	// 会话候选按工作目录过滤：任务的工作目录是哪个，就只列哪个目录下的会话
 	const sessions = options.sessions.filter((session) => session.workspace === draft.workspace);
 	const parts = draft.expression.split(" ");
+	/** Agent 显示名：优先用引擎注册表里的全称，兜底内置品牌表 */
+	const agentName = (agent: string) => {
+		const hit = agents.find((item) => item.name === agent);
+		return hit ? t(hit.label) : engineBrandName(agent);
+	};
+	/** 编辑旧任务时若其所属 Agent 未在设置中勾选，仍补到列表里避免看不到当前选中项 */
+	const selectableAgents: CronAgentOption[] =
+		draft.agent && !agents.some((item) => item.name === draft.agent)
+			? [...agents, { name: draft.agent, label: engineBrandName(draft.agent) }]
+			: agents;
 
 	return (
 		<form className="cron-editor" onSubmit={submit}>
-			<h3>{t("任务设置", "Job settings")}</h3>
-			<fieldset disabled={busy}>
-				<label className="cron-field">
-					{t("名称", "Name")}
-					<input required value={draft.name} onChange={(event) => set("name", event.target.value)} />
-				</label>
-				<label className="cron-field">
-					{t("工作目录", "Workspace")}
-					<select
-						aria-label={t("工作目录", "Workspace")}
-						required
-						value={draft.workspace}
-						onChange={(event) => {
-							// 换工作目录就把已选会话清掉：会话候选是按目录过滤的，
-							// 留着旧 id 会在保存后静默去续跑另一个目录里的会话
-							setDraft((old) => ({ ...old, workspace: event.target.value, sessionId: "" }));
-						}}
-					>
-						<option value="" disabled>
-							{t("选择已注册的工作目录", "Select a registered workspace")}
-						</option>
-						{!workspaces.includes(draft.workspace) && draft.workspace ? (
-							<option value={draft.workspace} disabled>
-								{draft.workspace} — {t("未注册", "Unregistered")}
-							</option>
-						) : null}
-						{workspaces.map((workspace) => (
-							<option key={workspace} value={workspace}>
-								{workspace}
-							</option>
-						))}
-					</select>
-				</label>
-				{workspaces.length === 0 ? (
-					<p className="cron-hint">{t("请先注册一个项目工作目录。", "Register a project workspace first.")}</p>
-				) : null}
-				<div className="cron-field">
-					<div className="cron-prompt-head">
-						<span>{t("提示词", "Prompt")}</span>
-						<button
-							type="button"
-							className="btn btn-tiny"
-							disabled={generating || draft.name.trim() === ""}
-							onClick={() => void generatePrompt()}
-							title={t(
-								"根据任务名称，写一段要做的事（会覆盖当前提示词）",
-								"Write the task from its name (replaces the prompt)",
-							)}
-						>
-							✨ {generating ? t("生成中…", "Generating…") : t("AI 生成", "Generate with AI")}
-						</button>
+			<div className="cron-modal-body">
+				{error ? (
+					<div className="cron-error" role="alert">
+						{error}
 					</div>
-					<textarea
-						aria-label={t("提示词", "Prompt")}
-						required
-						rows={5}
-						value={draft.prompt}
-						onChange={(event) => set("prompt", event.target.value)}
-					/>
-					{promptError ? (
-						<p className="cron-hint cron-warn" role="alert">
-							{promptError}
+				) : null}
+				<fieldset disabled={busy}>
+					{/* 所属 Agent：展示设置里勾选的所有 Agent（图标 + 全称）。换它就得换会话与模型，
+					 * 所以切换时同步清掉已选会话/模型，并让面板重拉新 Agent 的候选项。 */}
+					<div className="cron-field">
+						<span className="cron-field-label" id="cron-agent-group-label">
+							{t("所属 Agent", "Owning Agent")}
+						</span>
+						<div className="cron-agent-grid" role="radiogroup" aria-labelledby="cron-agent-group-label">
+							{selectableAgents.map((agent) => {
+								const selected = draft.agent === agent.name;
+								const isCurrent = agent.name === currentAgent;
+								const displayName = t(agent.label);
+								return (
+									<button
+										key={agent.name}
+										type="button"
+										role="radio"
+										aria-checked={selected}
+										disabled={busy}
+										className={`cron-agent-option${selected ? " cron-agent-option-on" : ""}`}
+										onClick={() => {
+											if (selected) return;
+											setDraft((old) => ({ ...old, agent: agent.name, sessionId: "", model: "" }));
+											onAgentChange(agent.name);
+										}}
+									>
+										<EngineLogo engine={agent.name} size={20} className="cron-agent-option-logo" />
+										<span className="cron-agent-option-text">
+											<span className="cron-agent-option-name">{displayName}</span>
+											{isCurrent ? <span className="cron-agent-option-current">{t("当前", "Current")}</span> : null}
+										</span>
+										{selected ? <AgentCheckIcon /> : null}
+									</button>
+								);
+							})}
+						</div>
+						<p className="cron-hint">
+							{draft.agent === currentAgent
+								? t(
+										"默认使用当前 Agent；运行时会自动在所选 Agent 中执行。",
+										"Defaults to the current agent; runs automatically under the selected agent.",
+									)
+								: t(
+										`属于 ${agentName(draft.agent)}：运行时会自动在 ${agentName(draft.agent)} 中执行，使用它的会话与模型。`,
+										`Owned by ${agentName(draft.agent)}: runs automatically under ${agentName(draft.agent)}, using its sessions and models.`,
+									)}
 						</p>
-					) : null}
-				</div>
-				<div className="cron-form-row">
+					</div>
 					<label className="cron-field">
-						{t("任务类型", "Task type")}
+						{t("名称", "Name")}
+						<input required value={draft.name} onChange={(event) => set("name", event.target.value)} />
+					</label>
+					<label className="cron-field">
+						{t("工作目录", "Workspace")}
 						<select
-							aria-label={t("任务类型", "Task type")}
-							value={draft.mode}
-							onChange={(event) => set("mode", event.target.value === "agent" ? "agent" : "text")}
+							aria-label={t("工作目录", "Workspace")}
+							required
+							value={draft.workspace}
+							onChange={(event) => {
+								// 换工作目录就把已选会话清掉：会话候选是按目录过滤的，
+								// 留着旧 id 会在保存后静默去续跑另一个目录里的会话
+								setDraft((old) => ({ ...old, workspace: event.target.value, sessionId: "" }));
+							}}
 						>
-							<option value="text">{t("文本任务（不读写仓库）", "Text task (no repo access)")}</option>
-							<option value="agent">{t("Agent 任务（真开会话执行）", "Agent task (runs in a session)")}</option>
+							<option value="" disabled>
+								{t("选择已注册的工作目录", "Select a registered workspace")}
+							</option>
+							{!workspaces.includes(draft.workspace) && draft.workspace ? (
+								<option value={draft.workspace} disabled>
+									{draft.workspace} — {t("未注册", "Unregistered")}
+								</option>
+							) : null}
+							{workspaces.map((workspace) => (
+								<option key={workspace} value={workspace}>
+									{workspace}
+								</option>
+							))}
 						</select>
 					</label>
-				</div>
-				{draft.mode === "agent" ? (
-					<>
+					{workspaces.length === 0 ? (
+						<p className="cron-hint">{t("请先注册一个项目工作目录。", "Register a project workspace first.")}</p>
+					) : null}
+					<div className="cron-field">
+						<div className="cron-prompt-head">
+							<span>{t("提示词", "Prompt")}</span>
+							<button
+								type="button"
+								className="btn btn-tiny"
+								disabled={generating || draft.name.trim() === ""}
+								onClick={() => void generatePrompt()}
+								title={t(
+									"根据任务名称，写一段要做的事（会覆盖当前提示词）",
+									"Write the task from its name (replaces the prompt)",
+								)}
+							>
+								✨ {generating ? t("生成中…", "Generating…") : t("AI 生成", "Generate with AI")}
+							</button>
+						</div>
+						<textarea
+							aria-label={t("提示词", "Prompt")}
+							required
+							rows={5}
+							value={draft.prompt}
+							onChange={(event) => set("prompt", event.target.value)}
+						/>
+						{promptError ? (
+							<p className="cron-hint cron-warn" role="alert">
+								{promptError}
+							</p>
+						) : null}
+					</div>
+					<div className="cron-form-row">
+						<label className="cron-field">
+							{t("任务类型", "Task type")}
+							<select
+								aria-label={t("任务类型", "Task type")}
+								value={draft.mode}
+								onChange={(event) => set("mode", event.target.value === "agent" ? "agent" : "text")}
+							>
+								<option value="text">{t("文本任务（不读写仓库）", "Text task (no repo access)")}</option>
+								<option value="agent">{t("Agent 任务（真开会话执行）", "Agent task (runs in a session)")}</option>
+							</select>
+						</label>
+					</div>
+					{draft.mode === "agent" ? (
+						<>
+							<p className="cron-hint">
+								{t(
+									"Agent 任务会在该工作区新建一个会话并真跑一遍：能读文件、跑命令。每次运行都会在侧栏留下一条会话记录。",
+									"Agent tasks open a real session in this workspace: they can read files and run commands. Every run leaves a session in the sidebar.",
+								)}
+							</p>
+							<div className="cron-form-row">
+								<label className="cron-field">
+									{t("会话", "Session")}
+									<select
+										aria-label={t("会话", "Session")}
+										value={sessions.some((item) => item.id === draft.sessionId) ? draft.sessionId : ""}
+										onChange={(event) => set("sessionId", event.target.value)}
+									>
+										<option value="">{t("每次新建会话", "New session each run")}</option>
+										{sessions.map((session) => (
+											<option key={session.id} value={session.id}>
+												{session.title || session.id}
+											</option>
+										))}
+									</select>
+								</label>
+								<label className="cron-field">
+									{t("模型", "Model")}
+									<select
+										aria-label={t("模型", "Model")}
+										value={draft.model}
+										onChange={(event) => set("model", event.target.value)}
+									>
+										<option value="">
+											{draft.sessionId
+												? t("沿用该会话原来的模型", "Keep the session's model")
+												: t("跟随项目默认模型", "Use the project default")}
+										</option>
+										{options.models.map((model) => (
+											<option key={model.id} value={model.id}>
+												{model.label}
+											</option>
+										))}
+									</select>
+								</label>
+							</div>
+							{draft.sessionId ? (
+								<p className="cron-hint">
+									{t(
+										"会在这个会话里继续跑：提示词与结果都会进它的历史，同步删掉会话后任务会报错停下。",
+										"Runs inside that session: prompt and result go into its history; deleting the session makes the job fail.",
+									)}
+								</p>
+							) : null}
+							<label className="cron-toggle">
+								<input
+									type="checkbox"
+									checked={draft.allowWrites}
+									onChange={(event) => set("allowWrites", event.target.checked)}
+								/>
+								{t(
+									"允许改动文件（无人值守时会自动执行写操作）",
+									"Allow file writes (unattended writes run without confirmation)",
+								)}
+							</label>
+							{!draft.allowWrites ? (
+								<p className="cron-hint">
+									{t(
+										"未开启时：需要审批的操作会被自动拒绝，agent 只能读 —— 适合「每天检查并汇报」，不适合「自动修 bug」。",
+										"While off, anything needing approval is auto-denied and the agent can only read — fine for daily checks, not for auto-fixing code.",
+									)}
+								</p>
+							) : (
+								<p className="cron-hint cron-warn">
+									{t(
+										"已开启：运行期间 agent 的写操作不会问你，可能直接改掉工作区文件。请确认工作目录里没有不想被改的东西。",
+										"Enabled: the agent's writes will not ask you, and it may modify this workspace directly. Make sure nothing here is unsafe to change.",
+									)}
+								</p>
+							)}
+						</>
+					) : (
 						<p className="cron-hint">
 							{t(
-								"Agent 任务会在该工作区新建一个会话并真跑一遍：能读文件、跑命令。每次运行都会在侧栏留下一条会话记录。",
-								"Agent tasks open a real session in this workspace: they can read files and run commands. Every run leaves a session in the sidebar.",
+								"文本任务只把提示词发给模型，不读文件、不跑命令 —— 便宜且可预测。要让它干活请选 Agent 任务。",
+								"Text tasks only send the prompt to a model: no file access, no commands — cheap and predictable. Choose Agent task to actually do work.",
 							)}
 						</p>
-						<div className="cron-form-row">
+					)}
+					<div className="cron-form-row">
+						<label className="cron-field">
+							{t("计划", "Schedule")}
+							<select
+								aria-label={t("计划", "Schedule")}
+								value={schedule.preset}
+								onChange={(event) => applySchedule({ preset: event.target.value as CronPreset })}
+							>
+								<option value="minutes">{t("每隔几分钟", "Every N minutes")}</option>
+								<option value="hours">{t("每隔几小时", "Every N hours")}</option>
+								<option value="daily">{t("每天", "Daily")}</option>
+								<option value="weekday">{t("工作日", "Weekdays")}</option>
+								<option value="weekly">{t("每周", "Weekly")}</option>
+								<option value="monthly">{t("每月", "Monthly")}</option>
+								<option value="advanced">{t("高级（五字段）", "Advanced (five fields)")}</option>
+							</select>
+						</label>
+						{schedule.preset === "weekly" ? (
 							<label className="cron-field">
-								{t("会话", "Session")}
+								{t("星期", "Weekday")}
 								<select
-									aria-label={t("会话", "Session")}
-									value={sessions.some((item) => item.id === draft.sessionId) ? draft.sessionId : ""}
-									onChange={(event) => set("sessionId", event.target.value)}
+									aria-label={t("星期", "Weekday")}
+									value={schedule.weekday}
+									onChange={(event) => applySchedule({ preset: "weekly", weekday: event.target.value })}
 								>
-									<option value="">{t("每次新建会话", "New session each run")}</option>
-									{sessions.map((session) => (
-										<option key={session.id} value={session.id}>
-											{session.title || session.id}
+									{weekdays.map((day, index) => (
+										<option key={index} value={String(index)}>
+											{day}
 										</option>
 									))}
 								</select>
 							</label>
-							<label className="cron-field">
-								{t("模型", "Model")}
-								<select
-									aria-label={t("模型", "Model")}
-									value={draft.model}
-									onChange={(event) => set("model", event.target.value)}
-								>
-									<option value="">
-										{draft.sessionId
-											? t("沿用该会话原来的模型", "Keep the session's model")
-											: t("跟随项目默认模型", "Use the project default")}
-									</option>
-									{options.models.map((model) => (
-										<option key={model.id} value={model.id}>
-											{model.label}
-										</option>
-									))}
-								</select>
-							</label>
-						</div>
-						{draft.sessionId ? (
-							<p className="cron-hint">
-								{t(
-									"会在这个会话里继续跑：提示词与结果都会进它的历史，同步删掉会话后任务会报错停下。",
-									"Runs inside that session: prompt and result go into its history; deleting the session makes the job fail.",
-								)}
-							</p>
 						) : null}
-						<label className="cron-toggle">
-							<input
-								type="checkbox"
-								checked={draft.allowWrites}
-								onChange={(event) => set("allowWrites", event.target.checked)}
-							/>
-							{t("允许改动文件（无人值守时会自动执行写操作）", "Allow file writes (unattended writes run without confirmation)")}
-						</label>
-						{!draft.allowWrites ? (
-							<p className="cron-hint">
-								{t(
-									"未开启时：需要审批的操作会被自动拒绝，agent 只能读 —— 适合「每天检查并汇报」，不适合「自动修 bug」。",
-									"While off, anything needing approval is auto-denied and the agent can only read — fine for daily checks, not for auto-fixing code.",
-								)}
-							</p>
-						) : (
-							<p className="cron-hint cron-warn">
-								{t(
-									"已开启：运行期间 agent 的写操作不会问你，可能直接改掉工作区文件。请确认工作目录里没有不想被改的东西。",
-									"Enabled: the agent's writes will not ask you, and it may modify this workspace directly. Make sure nothing here is unsafe to change.",
-								)}
-							</p>
-						)}
-					</>
-				) : (
-					<p className="cron-hint">
-						{t(
-							"文本任务只把提示词发给模型，不读文件、不跑命令 —— 便宜且可预测。要让它干活请选 Agent 任务。",
-							"Text tasks only send the prompt to a model: no file access, no commands — cheap and predictable. Choose Agent task to actually do work.",
-						)}
-					</p>
-				)}
-				<div className="cron-form-row">
-					<label className="cron-field">
-						{t("计划", "Schedule")}
-						<select
-							aria-label={t("计划", "Schedule")}
-							value={schedule.preset}
-							onChange={(event) => applySchedule({ preset: event.target.value as CronPreset })}
-						>
-							<option value="minutes">{t("每隔几分钟", "Every N minutes")}</option>
-							<option value="hours">{t("每隔几小时", "Every N hours")}</option>
-							<option value="daily">{t("每天", "Daily")}</option>
-							<option value="weekday">{t("工作日", "Weekdays")}</option>
-							<option value="weekly">{t("每周", "Weekly")}</option>
-							<option value="monthly">{t("每月", "Monthly")}</option>
-							<option value="advanced">{t("高级（五字段）", "Advanced (five fields)")}</option>
-						</select>
-					</label>
-					{schedule.preset === "weekly" ? (
-						<label className="cron-field">
-							{t("星期", "Weekday")}
-							<select
-								aria-label={t("星期", "Weekday")}
-								value={schedule.weekday}
-								onChange={(event) => applySchedule({ preset: "weekly", weekday: event.target.value })}
-							>
-								{weekdays.map((day, index) => (
-									<option key={index} value={String(index)}>
-										{day}
-									</option>
-								))}
-							</select>
-						</label>
-					) : null}
-					{schedule.preset === "monthly" ? (
-						<label className="cron-field">
-							{t("每月几号", "Day of month")}
-							<select
-								aria-label={t("每月几号", "Day of month")}
-								value={schedule.dayOfMonth}
-								onChange={(event) => applySchedule({ dayOfMonth: event.target.value })}
-							>
-								{Array.from({ length: 31 }, (_, index) => String(index + 1)).map((day) => (
-									<option key={day} value={day}>
-										{day}
-									</option>
-								))}
-							</select>
-						</label>
-					) : null}
-					{schedule.preset === "minutes" || schedule.preset === "hours" ? (
-						<label className="cron-field">
-							{schedule.preset === "minutes" ? t("每隔（分钟）", "Every (minutes)") : t("每隔（小时）", "Every (hours)")}
-							<input
-								type="number"
-								required
-								min={CRON_EVERY_MIN}
-								max={schedule.preset === "minutes" ? CRON_EVERY_MAX_MINUTES : CRON_EVERY_MAX_HOURS}
-								value={schedule.every}
-								onChange={(event) => applySchedule({ every: event.target.value })}
-							/>
-						</label>
-					) : null}
-					{schedule.preset !== "advanced" && schedule.preset !== "minutes" && schedule.preset !== "hours" ? (
-						<label className="cron-field">
-							{t("时间", "Time")}
-							<input
-								type="time"
-								required
-								value={schedule.time}
-								onChange={(event) => applySchedule({ time: event.target.value })}
-							/>
-						</label>
-					) : null}
-				</div>
-				{schedule.preset === "advanced" ? (
-					<div className="cron-fields">
-						{fields.map((label, index) => (
-							<label className="cron-field" key={index}>
-								{label}
+						{schedule.preset === "monthly" ? (
+							<label className="cron-field">
+								{t("每月几号", "Day of month")}
+								<select
+									aria-label={t("每月几号", "Day of month")}
+									value={schedule.dayOfMonth}
+									onChange={(event) => applySchedule({ dayOfMonth: event.target.value })}
+								>
+									{Array.from({ length: 31 }, (_, index) => String(index + 1)).map((day) => (
+										<option key={day} value={day}>
+											{day}
+										</option>
+									))}
+								</select>
+							</label>
+						) : null}
+						{schedule.preset === "minutes" || schedule.preset === "hours" ? (
+							<label className="cron-field">
+								{schedule.preset === "minutes"
+									? t("每隔（分钟）", "Every (minutes)")
+									: t("每隔（小时）", "Every (hours)")}
 								<input
+									type="number"
 									required
-									spellCheck={false}
-									value={parts[index] ?? ""}
-									onChange={(event) => {
-										const next = Array.from({ length: 5 }, (_, i) => parts[i] ?? "");
-										next[index] = event.target.value.replace(/\s/g, "");
-										set("expression", next.join(" "));
-									}}
+									min={CRON_EVERY_MIN}
+									max={schedule.preset === "minutes" ? CRON_EVERY_MAX_MINUTES : CRON_EVERY_MAX_HOURS}
+									value={schedule.every}
+									onChange={(event) => applySchedule({ every: event.target.value })}
 								/>
 							</label>
-						))}
+						) : null}
+						{schedule.preset !== "advanced" && schedule.preset !== "minutes" && schedule.preset !== "hours" ? (
+							<label className="cron-field">
+								{t("时间", "Time")}
+								<input
+									type="time"
+									required
+									value={schedule.time}
+									onChange={(event) => applySchedule({ time: event.target.value })}
+								/>
+							</label>
+						) : null}
 					</div>
-				) : null}
-				<code className="cron-expression">{draft.expression}</code>
-				{schedule.preset === "minutes" || schedule.preset === "hours" ? (
-					<p className="cron-hint">
-						{t(
-							`每 ${schedule.every} ${schedule.preset === "minutes" ? "分钟" : "小时"}运行一次（按整点对齐，如每 15 分钟在 :00 / :15 / :30 / :45）`,
-							`Runs every ${schedule.every} ${schedule.preset === "minutes" ? "minutes" : "hours"} (aligned to the clock: every 15 minutes fires at :00 / :15 / :30 / :45)`,
-						)}
-					</p>
-				) : null}
-				<label className="cron-field">
-					{t("时区", "Timezone")}
-					<input
-						required
-						placeholder="Asia/Shanghai"
-						spellCheck={false}
-						value={draft.timezone}
-						onChange={(event) => set("timezone", event.target.value)}
-					/>
-				</label>
-				<label className="cron-toggle">
-					<input type="checkbox" checked={draft.enabled} onChange={(event) => set("enabled", event.target.checked)} />
-					{t("启用", "Enabled")}
-				</label>
-			</fieldset>
-			<section className="cron-preview" aria-live="polite" aria-busy={canPreview && !currentPreview}>
-				<strong>{t("下次运行预览", "Upcoming runs")}</strong>
-				{!canPreview ? (
-					<p>{t("请输入五字段表达式和时区。", "Enter a five-field expression and timezone.")}</p>
-				) : !currentPreview ? (
-					<p>{t("正在预览…", "Loading preview…")}</p>
-				) : currentPreview.error ? (
-					<p role="alert">{currentPreview.error}</p>
-				) : currentPreview.times.length === 0 ? (
-					<p>{t("没有即将运行的时间", "No upcoming runs")}</p>
-				) : (
-					<ul>
-						{currentPreview.times.map((time, index) => (
-							<li key={`${time}-${index}`}>
-								<time dateTime={time}>{cronTime(time, true)}</time>
-							</li>
-						))}
-					</ul>
-				)}
-			</section>
-			<div className="cron-actions">
+					{schedule.preset === "advanced" ? (
+						<div className="cron-fields">
+							{fields.map((label, index) => (
+								<label className="cron-field" key={index}>
+									{label}
+									<input
+										required
+										spellCheck={false}
+										value={parts[index] ?? ""}
+										onChange={(event) => {
+											const next = Array.from({ length: 5 }, (_, i) => parts[i] ?? "");
+											next[index] = event.target.value.replace(/\s/g, "");
+											set("expression", next.join(" "));
+										}}
+									/>
+								</label>
+							))}
+						</div>
+					) : null}
+					<code className="cron-expression">{draft.expression}</code>
+					{schedule.preset === "minutes" || schedule.preset === "hours" ? (
+						<p className="cron-hint">
+							{t(
+								`每 ${schedule.every} ${schedule.preset === "minutes" ? "分钟" : "小时"}运行一次（按整点对齐，如每 15 分钟在 :00 / :15 / :30 / :45）`,
+								`Runs every ${schedule.every} ${schedule.preset === "minutes" ? "minutes" : "hours"} (aligned to the clock: every 15 minutes fires at :00 / :15 / :30 / :45)`,
+							)}
+						</p>
+					) : null}
+					<label className="cron-field">
+						{t("时区", "Timezone")}
+						<input
+							required
+							placeholder="Asia/Shanghai"
+							spellCheck={false}
+							value={draft.timezone}
+							onChange={(event) => set("timezone", event.target.value)}
+						/>
+					</label>
+					<label className="cron-toggle">
+						<input type="checkbox" checked={draft.enabled} onChange={(event) => set("enabled", event.target.checked)} />
+						{t("启用", "Enabled")}
+					</label>
+				</fieldset>
+				<section className="cron-preview" aria-live="polite" aria-busy={canPreview && !currentPreview}>
+					<strong>{t("下次运行预览", "Upcoming runs")}</strong>
+					{!canPreview ? (
+						<p>{t("请输入五字段表达式和时区。", "Enter a five-field expression and timezone.")}</p>
+					) : !currentPreview ? (
+						<p>{t("正在预览…", "Loading preview…")}</p>
+					) : currentPreview.error ? (
+						<p role="alert">{currentPreview.error}</p>
+					) : currentPreview.times.length === 0 ? (
+						<p>{t("没有即将运行的时间", "No upcoming runs")}</p>
+					) : (
+						<ul>
+							{currentPreview.times.map((time, index) => (
+								<li key={`${time}-${index}`}>
+									<time dateTime={time}>{cronTime(time, true)}</time>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+			</div>
+			<div className="cron-modal-foot">
+				<button className="btn btn-tiny" type="button" disabled={busy} onClick={onCancel}>
+					{t("取消", "Cancel")}
+				</button>
 				<button
 					className="btn btn-tiny btn-primary"
 					type="submit"
 					disabled={busy || !cronDraftReady(draft, workspaces) || !currentPreview || Boolean(currentPreview.error)}
 				>
 					{busy ? t("保存中…", "Saving…") : t("保存", "Save")}
-				</button>
-				<button className="btn btn-tiny" type="button" disabled={busy} onClick={onCancel}>
-					{t("取消", "Cancel")}
 				</button>
 			</div>
 		</form>

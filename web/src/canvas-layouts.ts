@@ -1,6 +1,6 @@
-import type { CanvasNode } from "./types.ts";
+import type { CanvasLayoutStyle, CanvasNode } from "./types.ts";
 
-export type LayoutStyle = "card" | "flowchart" | "kanban" | "mindmap" | "timeline" | "checklist" | "swimlane";
+export type LayoutStyle = CanvasLayoutStyle;
 
 export type LayoutPos = { x: number; y: number };
 
@@ -11,8 +11,8 @@ export type DiagramBand = {
 	w: number;
 	h: number;
 	label: string;
-	variant: "swimlane" | "kanban" | "timeline" | "checklist";
-	tone?: "todo" | "doing" | "blocked" | "done" | "accent";
+	variant: "swimlane" | "kanban" | "timeline" | "checklist" | "arch" | "radial" | "gantt" | "matrix" | "grouped";
+	tone?: "todo" | "doing" | "blocked" | "done" | "accent" | "milestone" | "decision" | "risk" | "doc" | "task";
 	count?: number;
 	total?: number;
 	stepNum?: number;
@@ -25,10 +25,17 @@ export function mainNodeWidthOf(style: LayoutStyle): number {
 			return 440;
 		case "mindmap":
 			return 212;
+		case "radial":
+			return 216;
 		case "flowchart":
+		case "arch":
 			return 220;
 		case "kanban":
+		case "matrix":
+		case "grouped":
 			return 232;
+		case "gantt":
+			return 236;
 		default:
 			return 240;
 	}
@@ -564,4 +571,680 @@ export function checklistLayout(
 	];
 
 	return { positions, bands };
+}
+
+/**
+ * 5. 架构分层图（`arch`）：自上而下按依赖层级铺开为清晰水平分层框（Layer 01 / 02 / ...），
+ * 每层内卡片居中对齐，层间预留垂直连线通道，适合系统架构、技术方案与模块分层评审。
+ */
+export function archLayout(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	heightOf: (id: string) => number,
+	layerPrefix: string,
+): { positions: Map<string, LayoutPos>; bands: DiagramBand[] } {
+	const positions = new Map<string, LayoutPos>();
+	const bands: DiagramBand[] = [];
+	if (nodes.length === 0) return { positions, bands };
+
+	const NODE_W = mainNodeWidthOf("arch");
+	const COL_GAP = 32;
+	const BAND_PAD_X = 24;
+	const BAND_HEAD_H = 38;
+	const BAND_PAD_BOTTOM = 18;
+	const LAYER_GAP = 42;
+	const LEFT = 40;
+	const TOP = 64;
+
+	const depths = computeNodeDepths(nodes, edges);
+	const parentsOf = new Map<string, string[]>();
+	for (const node of nodes) parentsOf.set(node.id, []);
+	for (const edge of edges) {
+		if (parentsOf.has(edge.to) && edge.from !== edge.to) parentsOf.get(edge.to)!.push(edge.from);
+	}
+
+	const rows = new Map<number, CanvasNode[]>();
+	let maxRowCount = 1;
+	for (const node of nodes) {
+		const d = depths.get(node.id) ?? 0;
+		const list = rows.get(d) ?? [];
+		list.push(node);
+		rows.set(d, list);
+		maxRowCount = Math.max(maxRowCount, list.length);
+	}
+
+	const sortedDepths = [...rows.keys()].sort((a, b) => a - b);
+	const bandW = Math.max(NODE_W + BAND_PAD_X * 2, maxRowCount * NODE_W + (maxRowCount - 1) * COL_GAP + BAND_PAD_X * 2);
+	const centerX = LEFT + bandW / 2;
+
+	let cursorY = TOP;
+	sortedDepths.forEach((depth, layerIdx) => {
+		const group = rows.get(depth)!;
+		group.sort((a, b) => {
+			const pa = (parentsOf.get(a.id) ?? [])
+				.map((id) => positions.get(id)?.x)
+				.filter((v): v is number => v !== undefined);
+			const pb = (parentsOf.get(b.id) ?? [])
+				.map((id) => positions.get(id)?.x)
+				.filter((v): v is number => v !== undefined);
+			const avgA = pa.length > 0 ? pa.reduce((s, v) => s + v, 0) / pa.length : Number.POSITIVE_INFINITY;
+			const avgB = pb.length > 0 ? pb.reduce((s, v) => s + v, 0) / pb.length : Number.POSITIVE_INFINITY;
+			return avgA - avgB || (a.order ?? 0) - (b.order ?? 0);
+		});
+
+		const rowW = group.length * NODE_W + (group.length - 1) * COL_GAP;
+		const startX = Math.round(centerX - rowW / 2);
+		let maxH = 0;
+		let done = 0;
+		group.forEach((node, idx) => {
+			const h = heightOf(node.id);
+			maxH = Math.max(maxH, h);
+			if (node.status === "done") done += 1;
+			positions.set(node.id, { x: startX + idx * (NODE_W + COL_GAP), y: cursorY + BAND_HEAD_H });
+		});
+
+		const bandH = BAND_HEAD_H + maxH + BAND_PAD_BOTTOM;
+		bands.push({
+			key: `arch-layer-${depth}`,
+			x: LEFT,
+			y: cursorY,
+			w: bandW,
+			h: bandH,
+			label: `${layerPrefix} ${layerIdx + 1}`,
+			variant: "arch",
+			tone: done === group.length ? "done" : done > 0 ? "doing" : "accent",
+			count: done,
+			total: group.length,
+			stepNum: layerIdx + 1,
+		});
+		cursorY += bandH + LAYER_GAP;
+	});
+
+	return { positions, bands };
+}
+
+/**
+ * 6. 星系辐射图（`radial`）：核心节点居圆心，下游按依赖层级沿同心圆轨道向四周放射展开，
+ * 彻底打破横平竖直网格，适合架构全景、发散脑暴与汇报展示。
+ */
+export function radialLayout(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	heightOf: (id: string) => number,
+	ringPrefix: string,
+): { positions: Map<string, LayoutPos>; bands: DiagramBand[] } {
+	const positions = new Map<string, LayoutPos>();
+	const bands: DiagramBand[] = [];
+	if (nodes.length === 0) return { positions, bands };
+
+	const NODE_W = mainNodeWidthOf("radial");
+	const depths = computeNodeDepths(nodes, edges);
+	const parentsOf = new Map<string, string[]>();
+	for (const node of nodes) parentsOf.set(node.id, []);
+	for (const edge of edges) {
+		if (parentsOf.has(edge.to) && edge.from !== edge.to) parentsOf.get(edge.to)!.push(edge.from);
+	}
+
+	const rings = new Map<number, CanvasNode[]>();
+	for (const node of nodes) {
+		const d = depths.get(node.id) ?? 0;
+		const list = rings.get(d) ?? [];
+		list.push(node);
+		rings.set(d, list);
+	}
+	const sortedDepths = [...rings.keys()].sort((a, b) => a - b);
+
+	// 估算每圈半径：保证同圈相邻节点弧长充足不互压
+	const ringRadii = new Map<number, number>();
+	let prevR = 0;
+	for (const depth of sortedDepths) {
+		const group = rings.get(depth)!;
+		if (depth === 0 && group.length === 1) {
+			ringRadii.set(depth, 0);
+			prevR = 0;
+			continue;
+		}
+		const maxH = group.reduce((m, n) => Math.max(m, heightOf(n.id)), 92);
+		const slotArc = Math.hypot(NODE_W * 0.85, maxH * 0.9) + 34;
+		const minByCircumference = group.length > 1 ? (group.length * slotArc) / (2 * Math.PI) : 0;
+		const minStep = prevR === 0 ? 270 : prevR + 245;
+		const r = Math.round(Math.max(minStep, minByCircumference));
+		ringRadii.set(depth, r);
+		prevR = r;
+	}
+
+	const maxR = Math.max(260, prevR);
+	const cx = maxR + NODE_W / 2 + 72;
+	const cy = maxR + 120;
+	const angleOf = new Map<string, number>();
+
+	for (const depth of sortedDepths) {
+		const group = rings.get(depth)!;
+		const r = ringRadii.get(depth) ?? 0;
+		if (r === 0) {
+			const node = group[0]!;
+			const h = heightOf(node.id);
+			positions.set(node.id, { x: Math.round(cx - NODE_W / 2), y: Math.round(cy - h / 2) });
+			angleOf.set(node.id, -Math.PI / 2);
+			continue;
+		}
+
+		// 按上游父节点角度均值排序，显著减少辐射连线交叉
+		group.sort((a, b) => {
+			const pa = (parentsOf.get(a.id) ?? [])
+				.map((id) => angleOf.get(id))
+				.filter((v): v is number => v !== undefined);
+			const pb = (parentsOf.get(b.id) ?? [])
+				.map((id) => angleOf.get(id))
+				.filter((v): v is number => v !== undefined);
+			const avgA = pa.length > 0 ? pa.reduce((s, v) => s + v, 0) / pa.length : Number.POSITIVE_INFINITY;
+			const avgB = pb.length > 0 ? pb.reduce((s, v) => s + v, 0) / pb.length : Number.POSITIVE_INFINITY;
+			return avgA - avgB || (a.order ?? 0) - (b.order ?? 0);
+		});
+
+		const baseAngle = -Math.PI / 2 + (depth % 2 === 0 ? 0.14 : 0);
+		const step = (2 * Math.PI) / group.length;
+		group.forEach((node, idx) => {
+			const angle = baseAngle + idx * step;
+			angleOf.set(node.id, angle);
+			const h = heightOf(node.id);
+			positions.set(node.id, {
+				x: Math.round(cx + Math.cos(angle) * r - NODE_W / 2),
+				y: Math.round(cy + Math.sin(angle) * r - h / 2),
+			});
+		});
+
+		bands.push({
+			key: `radial-ring-${depth}`,
+			x: Math.round(cx - r),
+			y: Math.round(cy - r),
+			w: r * 2,
+			h: r * 2,
+			label: `${ringPrefix} ${depth}`,
+			variant: "radial",
+			stepNum: depth,
+		});
+	}
+
+	return { positions, bands };
+}
+
+/**
+ * 7. 甘特图（`gantt`）：每项任务独占一行，按依赖拓扑阶梯从左向右展开，
+ * 顶部带阶段标尺列与进度统计，清晰呈现关键路径、先后跨度与并行窗口。
+ */
+export function ganttLayout(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	heightOf: (id: string) => number,
+	phasePrefix: string,
+): { positions: Map<string, LayoutPos>; bands: DiagramBand[] } {
+	const positions = new Map<string, LayoutPos>();
+	const bands: DiagramBand[] = [];
+	if (nodes.length === 0) return { positions, bands };
+
+	const CARD_W = mainNodeWidthOf("gantt");
+	const COL_STEP = 264;
+	const ROW_GAP = 16;
+	const HEAD_H = 44;
+	const PAD_BOTTOM = 20;
+	const LEFT = 40;
+	const TOP = 64;
+
+	const depths = computeNodeDepths(nodes, edges);
+	const ordered = [...nodes].sort(
+		(a, b) => (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) || (a.order ?? 0) - (b.order ?? 0),
+	);
+
+	let maxDepth = 0;
+	const totalByDepth = new Map<number, number>();
+	const doneByDepth = new Map<number, number>();
+	let y = TOP + HEAD_H;
+	for (const node of ordered) {
+		const d = depths.get(node.id) ?? 0;
+		maxDepth = Math.max(maxDepth, d);
+		positions.set(node.id, { x: LEFT + d * COL_STEP + 10, y });
+		y += heightOf(node.id) + ROW_GAP;
+		totalByDepth.set(d, (totalByDepth.get(d) ?? 0) + 1);
+		if (node.status === "done") doneByDepth.set(d, (doneByDepth.get(d) ?? 0) + 1);
+	}
+
+	const totalH = Math.max(200, y - TOP - ROW_GAP + PAD_BOTTOM);
+	for (let d = 0; d <= maxDepth; d += 1) {
+		const total = totalByDepth.get(d) ?? 0;
+		const done = doneByDepth.get(d) ?? 0;
+		bands.push({
+			key: `gantt-phase-${d}`,
+			x: LEFT + d * COL_STEP,
+			y: TOP,
+			w: CARD_W + 20,
+			h: totalH,
+			label: `${phasePrefix} ${d + 1}`,
+			variant: "gantt",
+			tone: total > 0 && done === total ? "done" : done > 0 ? "doing" : "todo",
+			count: done,
+			total,
+			stepNum: d + 1,
+		});
+	}
+
+	return { positions, bands };
+}
+
+/**
+ * 8. 四象限矩阵（`matrix`）：2×2 决策与风险矩阵，自动归类到
+ * 「核心拍板与里程碑 / 重点推进执行 / 风险与阻塞防线 / 参考与待办沉淀」四个象限。
+ */
+export function matrixLayout(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	heightOf: (id: string) => number,
+	labels: { q1: string; q2: string; q3: string; q4: string },
+): { positions: Map<string, LayoutPos>; bands: DiagramBand[] } {
+	const positions = new Map<string, LayoutPos>();
+	const bands: DiagramBand[] = [];
+	if (nodes.length === 0) return { positions, bands };
+
+	const depths = computeNodeDepths(nodes, edges);
+	const ordered = [...nodes].sort(
+		(a, b) => (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) || (a.order ?? 0) - (b.order ?? 0),
+	);
+
+	const CARD_W = mainNodeWidthOf("matrix");
+	const CARD_GAP_X = 14;
+	const CARD_GAP_Y = 12;
+	const PAD_X = 16;
+	const HEAD_H = 42;
+	const PAD_BOTTOM = 16;
+	const QUAD_GAP = 18;
+	const LEFT = 40;
+	const TOP = 64;
+
+	const buckets: [CanvasNode[], CanvasNode[], CanvasNode[], CanvasNode[]] = [[], [], [], []];
+	for (const node of ordered) {
+		const kind = node.kind ?? "task";
+		if (kind === "risk" || node.status === "blocked") {
+			buckets[2].push(node);
+		} else if (kind === "decision" || kind === "milestone") {
+			buckets[0].push(node);
+		} else if (node.status === "doing" || (kind === "task" && node.status === "todo")) {
+			buckets[1].push(node);
+		} else {
+			buckets[3].push(node);
+		}
+	}
+
+	const quadW = CARD_W * 2 + CARD_GAP_X + PAD_X * 2;
+	const placeQuad = (items: readonly CanvasNode[], originX: number, originY: number): number => {
+		const colY = [originY + HEAD_H, originY + HEAD_H];
+		for (const node of items) {
+			const col = colY[0]! <= colY[1]! ? 0 : 1;
+			positions.set(node.id, {
+				x: originX + PAD_X + col * (CARD_W + CARD_GAP_X),
+				y: colY[col]!,
+			});
+			colY[col] = colY[col]! + heightOf(node.id) + CARD_GAP_Y;
+		}
+		const maxBottom = Math.max(colY[0]!, colY[1]!);
+		return Math.max(196, maxBottom - originY - (items.length > 0 ? CARD_GAP_Y : 0) + PAD_BOTTOM);
+	};
+
+	const h0 = placeQuad(buckets[0], LEFT, TOP);
+	const h1 = placeQuad(buckets[1], LEFT + quadW + QUAD_GAP, TOP);
+	const topRowH = Math.max(h0, h1);
+
+	const row2Y = TOP + topRowH + QUAD_GAP;
+	const h2 = placeQuad(buckets[2], LEFT, row2Y);
+	const h3 = placeQuad(buckets[3], LEFT + quadW + QUAD_GAP, row2Y);
+	const botRowH = Math.max(h2, h3);
+
+	const specs: {
+		key: string;
+		x: number;
+		y: number;
+		h: number;
+		label: string;
+		tone: DiagramBand["tone"];
+		count: number;
+	}[] = [
+		{ key: "matrix-q1", x: LEFT, y: TOP, h: topRowH, label: labels.q1, tone: "decision", count: buckets[0].length },
+		{
+			key: "matrix-q2",
+			x: LEFT + quadW + QUAD_GAP,
+			y: TOP,
+			h: topRowH,
+			label: labels.q2,
+			tone: "doing",
+			count: buckets[1].length,
+		},
+		{ key: "matrix-q3", x: LEFT, y: row2Y, h: botRowH, label: labels.q3, tone: "risk", count: buckets[2].length },
+		{
+			key: "matrix-q4",
+			x: LEFT + quadW + QUAD_GAP,
+			y: row2Y,
+			h: botRowH,
+			label: labels.q4,
+			tone: "doc",
+			count: buckets[3].length,
+		},
+	];
+
+	for (const spec of specs) {
+		bands.push({
+			key: spec.key,
+			x: spec.x,
+			y: spec.y,
+			w: quadW,
+			h: spec.h,
+			label: spec.label,
+			variant: "matrix",
+			tone: spec.tone,
+			count: spec.count,
+		});
+	}
+
+	return { positions, bands };
+}
+
+/**
+ * 9. 按类型分组板（`grouped`）：按 决策 / 里程碑 / 风险 / 任务 / 参考 语义分栏归类，
+ * 只渲染非空分组列，与按状态的「看板」形成互补。
+ */
+export function groupedByKindLayout(
+	nodes: readonly CanvasNode[],
+	edges: readonly { from: string; to: string }[],
+	heightOf: (id: string) => number,
+	labels: { decision: string; milestone: string; risk: string; task: string; doc: string },
+): { positions: Map<string, LayoutPos>; bands: DiagramBand[] } {
+	const positions = new Map<string, LayoutPos>();
+	const bands: DiagramBand[] = [];
+	if (nodes.length === 0) return { positions, bands };
+
+	const depths = computeNodeDepths(nodes, edges);
+	const ordered = [...nodes].sort(
+		(a, b) => (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) || (a.order ?? 0) - (b.order ?? 0),
+	);
+
+	const CARD_W = mainNodeWidthOf("grouped");
+	const PAD_X = 12;
+	const COL_W = CARD_W + PAD_X * 2;
+	const COL_GAP = 16;
+	const HEAD_H = 42;
+	const CARD_GAP = 12;
+	const PAD_BOTTOM = 16;
+	const LEFT = 40;
+	const TOP = 64;
+
+	const defs: { kind: "decision" | "milestone" | "risk" | "task" | "doc"; label: string }[] = [
+		{ kind: "decision", label: labels.decision },
+		{ kind: "milestone", label: labels.milestone },
+		{ kind: "risk", label: labels.risk },
+		{ kind: "task", label: labels.task },
+		{ kind: "doc", label: labels.doc },
+	];
+
+	const activeCols = defs
+		.map((def) => ({
+			...def,
+			items: ordered.filter((n) => (n.kind ?? "task") === def.kind),
+		}))
+		.filter((col) => col.items.length > 0);
+
+	let maxColH = 220;
+	activeCols.forEach((col, colIdx) => {
+		const colX = LEFT + colIdx * (COL_W + COL_GAP);
+		let y = TOP + HEAD_H;
+		for (const item of col.items) {
+			positions.set(item.id, { x: colX + PAD_X, y });
+			y += heightOf(item.id) + CARD_GAP;
+		}
+		const h = Math.max(180, y - TOP - CARD_GAP + PAD_BOTTOM);
+		maxColH = Math.max(maxColH, h);
+	});
+
+	activeCols.forEach((col, colIdx) => {
+		bands.push({
+			key: `grouped-${col.kind}`,
+			x: LEFT + colIdx * (COL_W + COL_GAP),
+			y: TOP,
+			w: COL_W,
+			h: maxColH,
+			label: col.label,
+			variant: "grouped",
+			tone: col.kind,
+			count: col.items.length,
+		});
+	});
+
+	return { positions, bands };
+}
+
+export type LayoutRecommendation = {
+	style: LayoutStyle;
+	reasonZh: string;
+	reasonEn: string;
+};
+
+/**
+ * 按画布内容（目标文案 + 节点语义分布 + 依赖拓扑结构）自动推荐最契合的默认视图。
+ *
+ * 刻意不依赖实时变化的 `node.status`（todo/doing/done），
+ * 防止任务执行推进过程中画布突然自动切换布局打断视线。
+ */
+export function recommendLayoutStyle(input: {
+	goal?: string;
+	nodes: readonly CanvasNode[];
+	edges: readonly { from: string; to: string }[];
+}): LayoutRecommendation {
+	const { nodes } = input;
+	if (nodes.length === 0) {
+		return { style: "card", reasonZh: "默认自由卡片画布", reasonEn: "Default freeform card canvas" };
+	}
+
+	const goalText = (input.goal ?? "").toLowerCase();
+	const allText = `${goalText} ${nodes.map((n) => n.title).join(" ")}`.toLowerCase();
+	const nodeIds = new Set(nodes.map((n) => n.id));
+	const validEdges = input.edges.filter((e) => e.from !== e.to && nodeIds.has(e.from) && nodeIds.has(e.to));
+
+	// 1. 优先识别目标语义中明确指向的图谱类型
+	if (/(清单|核对|自测|检查项|验收项|cr\s*检查|上线检查|checklist|check\s*list)/i.test(goalText)) {
+		return {
+			style: "checklist",
+			reasonZh: "目标偏向核对检查清单",
+			reasonEn: "Goal describes a verification checklist",
+		};
+	}
+	if (/(看板|kanban|sprint|迭代跟踪|状态跟踪|需求池)/i.test(goalText)) {
+		return { style: "kanban", reasonZh: "目标偏向状态看板推进", reasonEn: "Goal describes status tracking board" };
+	}
+	if (/(四象限|象限|矩阵|优先级评审|重要紧急|matrix)/i.test(goalText)) {
+		return { style: "matrix", reasonZh: "目标偏向四象限决策评估", reasonEn: "Goal describes a 2x2 priority matrix" };
+	}
+	if (/(甘特|gantt|工期|排期表|档期|关键路径)/i.test(goalText)) {
+		return { style: "gantt", reasonZh: "目标偏向排期与关键路径", reasonEn: "Goal describes schedule & critical path" };
+	}
+	if (/(时间线|路线图|roadmap|灰度发布|发布节奏|阶段推进|timeline)/i.test(goalText)) {
+		return { style: "timeline", reasonZh: "目标偏向阶段时间线推进", reasonEn: "Goal describes phased timeline rollout" };
+	}
+	if (/(架构|分层|系统设计|技术方案|模块分层|architecture|layered)/i.test(goalText)) {
+		return { style: "arch", reasonZh: "目标偏向系统分层架构", reasonEn: "Goal describes layered architecture" };
+	}
+	if (/(辐射|星图|全景图|中心发散|radial)/i.test(goalText)) {
+		return { style: "radial", reasonZh: "目标偏向中心辐射全景", reasonEn: "Goal describes a radial overview" };
+	}
+	if (/(思维导图|脑图|脑暴|头脑风暴|模块梳理|知识树|mind\s*map|brainstorm)/i.test(goalText)) {
+		return { style: "mindmap", reasonZh: "目标偏向主题拆解导图", reasonEn: "Goal describes brainstorming mind map" };
+	}
+	if (/(泳道|联调|多端|跨端|前后端|协作分工|swimlane)/i.test(goalText)) {
+		return { style: "swimlane", reasonZh: "目标偏向多轨并行协作", reasonEn: "Goal describes multi-track swimlanes" };
+	}
+	if (/(流程图|调用链|状态机|审批流|主链路|测试链路|flowchart|workflow)/i.test(goalText)) {
+		return { style: "flowchart", reasonZh: "目标偏向流程与调用链路", reasonEn: "Goal describes a workflow or call flow" };
+	}
+	if (/(按类型|分类盘点|归类整理|语义分类)/i.test(goalText)) {
+		return { style: "grouped", reasonZh: "目标偏向按节点类型归类", reasonEn: "Goal describes grouping by node kind" };
+	}
+
+	// 2. 无显式指定时，根据节点语义分布与依赖图拓扑自动推断
+	const kindCounts = new Map<string, number>();
+	for (const node of nodes) {
+		const k = node.kind ?? "task";
+		kindCounts.set(k, (kindCounts.get(k) ?? 0) + 1);
+	}
+	const nonTaskKinds = [...kindCounts.keys()].filter((k) => k !== "task").length;
+	const hasDecision = (kindCounts.get("decision") ?? 0) > 0;
+	const hasMilestone = (kindCounts.get("milestone") ?? 0) > 0;
+	const hasRisk = (kindCounts.get("risk") ?? 0) > 0;
+
+	// 无依赖连线：区分核对单 / 按类型盘点 / 网格卡片
+	if (validEdges.length === 0) {
+		if (nonTaskKinds >= 3 && nodes.length >= 4) {
+			return {
+				style: "grouped",
+				reasonZh: "无连线且包含多种语义类型，适合按类型分栏盘点",
+				reasonEn: "Unlinked nodes across multiple kinds fit kind columns",
+			};
+		}
+		if (
+			nodes.length >= 4 &&
+			((kindCounts.get("task") ?? 0) / nodes.length >= 0.8 || /(检查|核对|清单|验证|确认|回归)/.test(allText))
+		) {
+			return {
+				style: "checklist",
+				reasonZh: "平铺待办项无依赖连线，适合清单逐项核对",
+				reasonEn: "Flat list of tasks fits an interactive checklist",
+			};
+		}
+		return {
+			style: "card",
+			reasonZh: "自由平铺节点，适合卡片画布",
+			reasonEn: "Freeform unlinked items fit the card grid",
+		};
+	}
+
+	// 计算图拓扑指标
+	const inDeg = new Map<string, number>();
+	const outDeg = new Map<string, number>();
+	const adj = new Map<string, Set<string>>();
+	for (const node of nodes) {
+		inDeg.set(node.id, 0);
+		outDeg.set(node.id, 0);
+		adj.set(node.id, new Set());
+	}
+	for (const edge of validEdges) {
+		outDeg.set(edge.from, (outDeg.get(edge.from) ?? 0) + 1);
+		inDeg.set(edge.to, (inDeg.get(edge.to) ?? 0) + 1);
+		adj.get(edge.from)!.add(edge.to);
+		adj.get(edge.to)!.add(edge.from);
+	}
+
+	const depths = computeNodeDepths(nodes, validEdges);
+	let maxDepth = 0;
+	const depthCounts = new Map<number, number>();
+	for (const d of depths.values()) {
+		maxDepth = Math.max(maxDepth, d);
+		depthCounts.set(d, (depthCounts.get(d) ?? 0) + 1);
+	}
+	const maxWidthAtDepth = Math.max(1, ...depthCounts.values());
+
+	let rootCount = 0;
+	let maxIn = 0;
+	let maxOut = 0;
+	for (const node of nodes) {
+		const ind = inDeg.get(node.id) ?? 0;
+		const outd = outDeg.get(node.id) ?? 0;
+		if (ind === 0) rootCount += 1;
+		maxIn = Math.max(maxIn, ind);
+		maxOut = Math.max(maxOut, outd);
+	}
+
+	// 无向连通分量统计（判断是否存在多条独立并行轨道）
+	const visited = new Set<string>();
+	const compSizes: number[] = [];
+	for (const node of nodes) {
+		if (visited.has(node.id)) continue;
+		const queue = [node.id];
+		visited.add(node.id);
+		let size = 0;
+		while (queue.length > 0) {
+			const cur = queue.shift()!;
+			size += 1;
+			for (const nb of adj.get(cur) ?? []) {
+				if (!visited.has(nb)) {
+					visited.add(nb);
+					queue.push(nb);
+				}
+			}
+		}
+		compSizes.push(size);
+	}
+	const multiNodeTracks = compSizes.filter((s) => s >= 2).length;
+
+	// A) 多条独立并行链路 → 泳道
+	if (multiNodeTracks >= 2) {
+		return {
+			style: "swimlane",
+			reasonZh: `检测到 ${multiNodeTracks} 条独立并行链路，适合泳道分轨展示`,
+			reasonEn: `Detected ${multiNodeTracks} parallel tracks — swimlanes fit best`,
+		};
+	}
+
+	// B) 纯单根发散树（无汇聚）：浅层星型 → 辐射图；多级分支 → 导图
+	const isSingleRootTree = rootCount === 1 && maxIn <= 1;
+	if (isSingleRootTree && maxOut >= 3) {
+		if (maxDepth === 1 || (maxDepth === 2 && nodes.length >= 6 && maxOut >= 4)) {
+			return {
+				style: "radial",
+				reasonZh: "单核心多方向辐射结构，适合星系辐射图",
+				reasonEn: "Hub-and-spoke structure fits a radial map",
+			};
+		}
+		return {
+			style: "mindmap",
+			reasonZh: "单根多级树状拆解，适合思维导图",
+			reasonEn: "Multi-level topic tree fits a mind map",
+		};
+	}
+
+	// C) 带决策或风险防线的分叉汇聚 DAG → 流程图
+	const hasForkMerge = maxOut >= 2 && maxIn >= 2;
+	if (hasDecision || (hasForkMerge && hasRisk)) {
+		return {
+			style: "flowchart",
+			reasonZh: "包含决策/分叉汇聚流程，适合纵向流程图展示",
+			reasonEn: "Branching & decision DAG fits a top-down flowchart",
+		};
+	}
+
+	// D) 多阶段推进且含里程碑或深链：多并行节点 → 时间线；阶梯推进 → 甘特图
+	if (maxDepth >= 3 && (hasMilestone || nodes.length >= 5)) {
+		if (maxWidthAtDepth >= 3) {
+			return {
+				style: "timeline",
+				reasonZh: "多阶段并行推进结构，适合阶段时间线",
+				reasonEn: "Multi-phase parallel milestones fit a timeline",
+			};
+		}
+		return {
+			style: "gantt",
+			reasonZh: "存在明确先后阶段跨度，适合甘特阶梯图",
+			reasonEn: "Sequential phased steps fit a stepped Gantt view",
+		};
+	}
+
+	// E) 一般分叉汇聚流程 → 流程图
+	if (hasForkMerge) {
+		return {
+			style: "flowchart",
+			reasonZh: "存在分叉与汇聚依赖，适合流程图",
+			reasonEn: "Fork-join dependencies fit a flowchart",
+		};
+	}
+
+	// F) 默认自由卡片画布
+	return {
+		style: "card",
+		reasonZh: "通用依赖规划，使用自由卡片画布",
+		reasonEn: "General plan fits the freeform card canvas",
+	};
 }

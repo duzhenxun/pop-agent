@@ -38,7 +38,7 @@ import { createTtsRouter, ttsJsonErrorHandler } from "./tts/routes.js";
 import { createTtsService } from "./tts/service.js";
 import { approvalModeOf, forgetApprovalModeOf, setApprovalModeOf } from "./snapshot/state.js";
 import { createCrossEngineVerifier } from "./session/cross-engine-verify.js";
-import { createAgentRunner } from "./cron/agent-run.js";
+import { createAgentRunner, type AgentRunInput } from "./cron/agent-run.js";
 import { createTextCompleter, type OneShotTarget } from "./session/one-shot.js";
 import { createEnabledStore, isModelEnabled } from "./providers/enabled-models.js";
 import { createPluginStore, type PluginStore } from "./engine/pi-plugins.js";
@@ -540,7 +540,9 @@ const createCompleteTextFor = (getRuntime: () => Runtime | null) =>
  * 为什么不在 runtime 里加钩子：runtime 已经通过 `onTurnFinished` 把这件事广播出来了，
  * 这里只是多一个进程内的旁听者，改动面最小。
  */
-const turnEndListeners = new Set<(info: { conversationId: string; failed: boolean; interrupted: boolean }) => void>();
+const turnEndListeners = new Set<
+	(info: { engine: string; conversationId: string; failed: boolean; interrupted: boolean }) => void
+>();
 
 /**
  * 快照体积/序列化耗时只在这些阈值之上才落一条日志（且 3 秒内最多一条）。
@@ -593,7 +595,7 @@ const runtimePool = createRuntimePool({
 			onTurnFinished: (info) => {
 				notifyTurnFinished(pushStore, info);
 				mobilePushStore.notifyTurnFinished(info);
-				for (const listener of turnEndListeners) listener(info);
+				for (const listener of turnEndListeners) listener({ ...info, engine: entry.descriptor.name });
 			},
 			onApprovalPending: (info) => {
 				notifyApprovalRequired(pushStore, info);
@@ -686,8 +688,13 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 		},
 		verifyWithEngines: async (payload, requester) => {
 			const state = targetRuntime.state();
-			const conversationId =
+			let conversationId =
 				payload.conversationId ?? targetRuntime.clientView.activeFor(requester, state.activeId) ?? null;
+			if (payload.mode === "pk" && !payload.conversationId) {
+				const created = await targetRuntime.newConversation(payload.workspace, requester);
+				if (!created.ok) return created;
+				conversationId = created.conversationId;
+			}
 			if (!conversationId) {
 				return { ok: false, error: { code: "verify.no_conversation", message: "当前还没有活动会话可供对比验证" } };
 			}
@@ -695,7 +702,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			const messages = state.messages[conversationId] ?? [];
 			const started = await crossEngineVerifier.start({
 				conversationId,
-				workspace: workspaceOfConversation(conversationId),
+				workspace: payload.workspace?.trim() || workspaceOfConversation(conversationId),
 				sourceEngineName: state.engine,
 				sourceEngineLabel: sourceEntry?.descriptor.label ?? state.engine,
 				messages,
@@ -703,6 +710,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 				engines: payload.engines,
 				instruction: payload.instruction,
 				rawText: payload.rawText,
+				...(payload.mode ? { mode: payload.mode } : {}),
 				...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
 			});
 			return started.ok ? { ok: true, result: started.result } : started;
@@ -802,64 +810,81 @@ app.use(
  * 权限策略在 `cron/agent-run.ts` + `approval/unattended.ts`：默认只读，写操作直接被拒。
  */
 /**
- * 「这台机器上有哪些会话」= 已打开的 + 历史清单里的。
+ * 「某个引擎里有哪些会话」= 已打开的 + 历史清单里的。
  *
  * 只列已打开的会有个坑：定时任务想续跑一条上个月的会话，但它在内存里没开过 ——
  * 界面上选不到，或者选了之后 `conversationExists` 判成不存在。
  */
-const knownSessionIds = (): string[] => {
-	const state = activeRuntime().state();
+const knownSessionIdsOf = (rt: Runtime): string[] => {
+	const state = rt.state();
 	const ids = new Set(state.conversations.map((item) => item.id));
 	for (const project of state.piProjects) for (const session of project.sessions) ids.add(session.id);
 	return [...ids];
 };
 
-const runAgentTask = createAgentRunner({
-	newConversation: (workspace) => activeRuntime().newConversation(workspace),
-	setApprovalMode: (mode, conversationId) => {
-		activeRuntime().setApprovalMode(mode, conversationId);
-	},
-	// 续跑一个已有会话时，跑完要把审批模式还原 —— 不能因为一次定时任务把用户的会话永久改成 ask
-	getApprovalMode: (conversationId) => approvalModeOf(activeRuntime().state(), conversationId),
-	conversationExists: (conversationId) => knownSessionIds().includes(conversationId),
-	openConversation: async (conversationId) => {
-		const result = await activeRuntime().openConversation(conversationId);
-		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
-	},
-	conversationBusy: (conversationId) => {
-		const status = activeRuntime().state().runningByConversation[conversationId]?.status ?? "idle";
-		return status !== "idle" && status !== "error";
-	},
-	setModel: async (model, conversationId) => {
-		const result = await activeRuntime().setModel(model, conversationId);
-		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
-	},
-	sendMessage: async (text, conversationId) => {
-		const result = await activeRuntime().sendMessage(text, undefined, undefined, conversationId);
-		return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
-	},
-	interrupt: (conversationId) => activeRuntime().interrupt(conversationId),
-	messages: (conversationId) => activeRuntime().state().messages[conversationId] ?? [],
-	subscribeTurnEnd: (listener) => {
-		turnEndListeners.add(listener);
-		return () => turnEndListeners.delete(listener);
-	},
-});
+/** 在指定引擎的独立 Runtime 上跑一次 Agent 定时任务（不切换前台视图、不干扰当前 Agent） */
+const runAgentTaskOn = (rt: Runtime, input: AgentRunInput): Promise<string> => {
+	const targetEngine = rt.state().engine;
+	return createAgentRunner({
+		newConversation: (workspace) => rt.newConversation(workspace),
+		setApprovalMode: (mode, conversationId) => {
+			rt.setApprovalMode(mode, conversationId);
+		},
+		// 续跑一个已有会话时，跑完要把审批模式还原 —— 不能因为一次定时任务把用户的会话永久改成 ask
+		getApprovalMode: (conversationId) => approvalModeOf(rt.state(), conversationId),
+		conversationExists: (conversationId) => knownSessionIdsOf(rt).includes(conversationId),
+		openConversation: async (conversationId) => {
+			const result = await rt.openConversation(conversationId);
+			return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
+		},
+		conversationBusy: (conversationId) => {
+			const status = rt.state().runningByConversation[conversationId]?.status ?? "idle";
+			return status !== "idle" && status !== "error";
+		},
+		setModel: async (model, conversationId) => {
+			const result = await rt.setModel(model, conversationId);
+			return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
+		},
+		sendMessage: async (text, conversationId) => {
+			const result = await rt.sendMessage(text, undefined, undefined, conversationId);
+			return result.ok ? { ok: true as const } : { ok: false as const, error: { message: result.error.message } };
+		},
+		interrupt: (conversationId) => rt.interrupt(conversationId),
+		messages: (conversationId) => rt.state().messages[conversationId] ?? [],
+		subscribeTurnEnd: (listener) => {
+			const wrapped = (info: { engine: string; conversationId: string; failed: boolean; interrupted: boolean }) => {
+				if (info.engine !== targetEngine) return;
+				listener(info);
+			};
+			turnEndListeners.add(wrapped);
+			return () => turnEndListeners.delete(wrapped);
+		},
+	})(input);
+};
 
 const cron = createCronService({
 	dataDir: config.dataDir,
-	// 任务按引擎分开存（`cron/<engine>.json`）：切引擎时只看到、只调度当前引擎自己的任务
-	engine: () => activeRuntime().state().engine,
-	// 已打开的会话也算工作区：在另一个目录里开的会话，用户可能直接让它建定时任务
+	// 任务统一存在 cron.json：新建默认归当前激活 agent；运行时按 job.agent 路由到对应引擎执行
+	agent: () => activeRuntime().state().engine,
+	agents: () =>
+		engineCatalog
+			.descriptors()
+			.filter((descriptor) => !descriptor.hidden)
+			.map((descriptor) => descriptor.name),
+	// 汇总所有已实例化引擎的工作区：避免在一个 Agent 视图下管理另一个 Agent 任务时报目录未注册
 	workspaces: () => [
 		config.workspace,
-		...activeRuntime().state().piProjects.map((project) => project.cwd),
-		...activeRuntime().state().conversations.map((item) => item.workspace),
+		...runtimePool.all().flatMap((rt) => {
+			const state = rt.state();
+			return [...state.piProjects.map((project) => project.cwd), ...state.conversations.map((item) => item.workspace)];
+		}),
 	],
 	async execute(job, signal) {
-		// agent 任务：真开会话干活（能读文件、跑命令；写操作要任务上显式开启）
+		// agent 任务：路由到任务所属 agent 的独立 Runtime 执行（能读文件、跑命令；写操作要任务上显式开启）
 		if (job.mode === "agent") {
-			return runAgentTask({
+			const targetRuntime = await runtimePool.readyEngine(job.agent);
+			signal.throwIfAborted();
+			return runAgentTaskOn(targetRuntime, {
 				prompt: job.prompt,
 				workspace: job.workspace,
 				allowWrites: job.allowWrites === true,
@@ -913,9 +938,17 @@ registerBackgroundTaskRoutes(app, { manager: backgroundTasks, workspaceOf: works
 app.use(
 	"/api/cron",
 	createCronRouter(cron, {
-		// 编辑器里的「会话 / 模型」选择器：读当前引擎的内存清单（不需要扫盘，量也小）
-		options: () => {
-			const state = activeRuntime().state();
+		// 编辑器里的「会话 / 模型」选择器：按目标 agent 从对应引擎的独立 Runtime 读取清单
+		options: async (agent?: string) => {
+			let rt: Runtime;
+			if (!agent) {
+				rt = activeRuntime();
+			} else if (engineCatalog.get(agent)) {
+				rt = await runtimePool.readyEngine(agent);
+			} else {
+				return { sessions: [], models: [] };
+			}
+			const state = rt.state();
 			const sessions = new Map<string, { id: string; title: string; workspace: string; model: string | null }>();
 			// 已打开的会话：标题 / 模型都以内存里的为准（刚改过名也能看到新名字）
 			for (const item of state.conversations) {
@@ -973,7 +1006,14 @@ function shownHostOf(host: string): string {
 app.use(compressText());
 app.use(immutableAssets());
 const uploadStore = createUploadStore({ dataDir: config.dataDir });
-registerUploadRoutes(app, { uploadStore, logger }); // 附件（ADR-0020 §P3）
+registerUploadRoutes(app, { uploadStore, logger, dataDir: config.dataDir }); // 附件（ADR-0020 §P3）
+// 仅保留最近 7 天上传：服务启动时清理一次，平时由 uploadStore.save() 顺手清理（不额外开定时器）
+void uploadStore.cleanup().then(
+	(removed) => {
+		if (removed > 0) logger.info("已清理超过 7 天的过期上传文件", { removed });
+	},
+	() => {},
+);
 // 本地语音识别（macOS 原生、离线）：桥由 `open` 拉起，首次会弹一次系统授权。
 // .app 的路径不在这里定死 —— 桥每次启动时现找，用户刚点完「安装」就能直接用
 const asrService = new AsrService({ log: logger, dataDir: config.dataDir });
@@ -1052,7 +1092,7 @@ const auxRoutes = registerAuxRoutes(app, {
 	workspaceOf,
 	projects: () => activeRuntime().state().piProjects,
 	deleteSession: (id, options) => activeRuntime().deleteSession(id, options),
-	// 「完整历史」/「系统提示词」：只有 pi 有（快照的 capabilities 也是这么宣的）
+	// 「完整历史」（仅 pi）与「系统提示词」（全引擎支持）
 	sessionHistory: (id) => activeRuntime().sessionHistoryHtml(id),
 	sessionSystemPrompt: (id) => activeRuntime().sessionSystemPrompt(id),
 	pushStore,
@@ -1071,6 +1111,8 @@ const auxRoutes = registerAuxRoutes(app, {
 		const rt = activeRuntime();
 		return rt.generateCronPrompt(name, conversationId ?? rt.state().activeId);
 	},
+	// 新会话页的「AI 推荐开场」：没有会话，模型按当前引擎/workbench 的默认挑
+	generateNewChatSuggestions: (input) => activeRuntime().generateNewChatSuggestions(input),
 	// 引擎当前报上来的模型：逐模型测试碰到「工作台没凭证」时靠它判断能不能交给引擎自己跑
 	engineModels: () => activeRuntime().state().models,
 	// 插件 / MCP：按当前请求对应引擎分发

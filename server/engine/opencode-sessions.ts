@@ -19,6 +19,7 @@
  * 分组规则与 codex / dsh 保持一致：按 cwd 分组、组名取目录名、临时目录里的会话不进侧栏。
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { killTree, resolveCli } from "../util/spawn-cli.js";
 import type { PiProject, PiSessionSummary } from "../protocol.js";
@@ -275,4 +276,88 @@ export async function readOpencodeExport(
 /** 删一条会话（opencode 原生删除：`opencode session delete <sid>`） */
 export async function deleteOpencodeSession(bin: string, sessionId: string): Promise<void> {
 	await runOpencode(bin, ["session", "delete", sessionId], { timeoutMs: 20_000 });
+}
+
+/** 改会话显示名（opencode 原生接口：`opencode api session.update --param sessionID=<sid> -d '{"title":...}'`） */
+export async function renameOpencodeSession(
+	bin: string,
+	sessionId: string,
+	title: string,
+	options: { cwd?: string; timeoutMs?: number } = {},
+): Promise<void> {
+	const normalized = title.replace(/\s+/g, " ").trim().slice(0, 120);
+	if (normalized === "") {
+		throw new Error("会话名称不能为空");
+	}
+	const cwd = options.cwd && existsSync(options.cwd) ? options.cwd : undefined;
+	const stdout = await runOpencode(
+		bin,
+		["api", "session.update", "--param", `sessionID=${sessionId}`, "-d", JSON.stringify({ title: normalized })],
+		{ ...(cwd ? { cwd } : {}), timeoutMs: options.timeoutMs ?? 20_000 },
+	);
+	const start = stdout.indexOf("{");
+	if (start >= 0) {
+		try {
+			const parsed = JSON.parse(stdout.slice(start)) as {
+				_tag?: unknown;
+				message?: unknown;
+				error?: unknown;
+			};
+			if (typeof parsed._tag === "string" && parsed._tag.endsWith("Error")) {
+				throw new Error(typeof parsed.message === "string" ? parsed.message : parsed._tag);
+			}
+			if (typeof parsed.error === "string" && parsed.error.trim() !== "") {
+				throw new Error(parsed.error.trim());
+			}
+		} catch (error) {
+			if (error instanceof SyntaxError) return;
+			throw error;
+		}
+	}
+}
+
+/**
+ * 调用 OpenCode 官方 CLI `opencode api session.fork` 按排他边界 `before` 原生分叉：
+ *   - `beforeMessageId === null`：整会话分叉；
+ *   - `beforeMessageId !== null`：保留 `beforeMessageId` 之前的全部消息（即 `[开头 .. 点击的那条消息]`）。
+ * 返回 OpenCode 分配的新 `ses_*` 会话 ID。
+ */
+export async function forkOpencodeSession(
+	bin: string,
+	sourceSessionId: string,
+	beforeMessageId: string | null,
+	options: { cwd?: string; timeoutMs?: number } = {},
+): Promise<string> {
+	const body = JSON.stringify(beforeMessageId ? { before: beforeMessageId } : {});
+	const stdout = await runOpencode(
+		bin,
+		["api", "session.fork", "--param", `sessionID=${sourceSessionId}`, "-d", body],
+		{ cwd: options.cwd, timeoutMs: options.timeoutMs ?? 25_000 },
+	);
+	const start = stdout.indexOf("{");
+	if (start < 0) {
+		throw new Error(`opencode session.fork 未返回 JSON：${stdout.trim().slice(0, 160)}`);
+	}
+	const parsed = JSON.parse(stdout.slice(start)) as {
+		id?: unknown;
+		data?: { id?: unknown };
+		message?: unknown;
+		error?: unknown;
+	};
+	const forkedId =
+		typeof parsed.data?.id === "string"
+			? parsed.data.id.trim()
+			: typeof parsed.id === "string"
+				? parsed.id.trim()
+				: "";
+	if (!forkedId) {
+		const reason =
+			typeof parsed.message === "string"
+				? parsed.message
+				: typeof parsed.error === "string"
+					? parsed.error
+					: "opencode session.fork 没有返回新会话 id";
+		throw new Error(reason);
+	}
+	return forkedId;
 }

@@ -18,10 +18,13 @@ import type {
 	ModelProbeResult,
 } from "./port.js";
 import {
+	codexSessionStats,
 	friendlyCodexError,
 	itemsToTranscript,
 	itemsToUiMessages,
 	mapModels,
+	parseCodexRolloutMeta,
+	parseCodexTurnId,
 	thinkingLevelsOf,
 	toolEndOf,
 	toolStartOf,
@@ -40,9 +43,15 @@ import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { ensureCodexProject } from "./codex-sessions.js";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	collectContextFiles,
+	extractCodexRolloutSystemPrompt,
+	formatContextFiles,
+	formatPromptSections,
+} from "./system-prompt-helpers.js";
 
 type Binding = {
 	threadId: string;
@@ -51,6 +60,12 @@ type Binding = {
 	live: boolean;
 	/** 一次性无会话验证线程：跳过子代理追踪，避免对 ephemeral thread 调 thread/turns/list */
 	ephemeral?: boolean;
+	/** 该 thread 当前绑定的模型 slug（减少重复 `thread/read` 并供流式抬头立即上报） */
+	model?: string | null;
+	/** Codex 原生只读 rollout JSONL 路径（供历史消息恢复每轮模型名与 token 用量） */
+	rolloutPath?: string | null;
+	/** 本次建会话 / resume 传给 Codex 的 developerInstructions（首轮未落盘时兜底展示） */
+	developerInstructions?: string;
 };
 
 const EPHEMERAL_VERIFY_DEVELOPER_INSTRUCTIONS = [
@@ -80,6 +95,8 @@ type ActiveTurn = {
 	 */
 	settled: Promise<void>;
 	ended: boolean;
+	/** 已收到过流式思考增量的 reasoning itemId（若某些加密推理模型只在 item/completed 一次性给 summary，则收尾补发） */
+	streamedThinkingIds: Set<string>;
 };
 
 /** 一次测速的中间状态（探针 thread 不属于任何会话，所以单独一张表） */
@@ -342,6 +359,12 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 				return;
 			case "item/reasoning/textDelta":
 			case "item/reasoning/summaryTextDelta":
+				if (turn && typeof params.itemId === "string" && params.itemId !== "") {
+					turn.streamedThinkingIds.add(params.itemId);
+				}
+				emit({ type: "thinking_delta", text: typeof params.delta === "string" ? params.delta : "" });
+				return;
+			case "item/plan/delta":
 				emit({ type: "thinking_delta", text: typeof params.delta === "string" ? params.delta : "" });
 				return;
 			case "item/started": {
@@ -354,6 +377,20 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			case "item/completed": {
 				const item = (params.item ?? {}) as CodexItem;
 				ingestSubagent(conversationId, item);
+				if (item.type === "agentMessage" && typeof item.text === "string" && item.text !== "") {
+					emit({ type: "text_end", text: item.text });
+					return;
+				}
+				if (item.type === "reasoning" && item.id && turn && !turn.streamedThinkingIds.has(item.id)) {
+					const summaryText = [
+						...(item.summary ?? []),
+						...(Array.isArray(item.content) ? item.content.filter((c): c is string => typeof c === "string") : []),
+					]
+						.join("\n")
+						.trim();
+					if (summaryText !== "") emit({ type: "thinking_delta", text: summaryText });
+					return;
+				}
 				const event = toolEndOf(item);
 				if (event) emit(event);
 				return;
@@ -412,18 +449,37 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 	client.onNotification(handleNotification);
 	registerCodexApprovals({ client, getHandler: () => approvalHandler });
 
-	/** 当前模型（provider/model 口径）：thread/read 是最准的来源 */
-	const currentModelOf = async (sessionId: string) => {
+	/** 读取 thread 的当前模型、cwd 与原生只读 rollout 文件路径（顺手缓存在 binding 上） */
+	const readThreadMeta = async (
+		sessionId: string,
+	): Promise<{ model: string | null; rolloutPath: string | null; cwd: string | null } | null> => {
 		const binding = threadOf(sessionId);
 		if (!binding) return null;
-		const result = await client.request<{ thread?: { model?: string | null; modelProvider?: string | null } }>(
-			"thread/read",
-			{ threadId: binding.threadId },
-		);
-		const model = result?.thread?.model ?? null;
-		if (!model) return null;
+		const result = await client
+			.request<{
+				thread?: { model?: string | null; modelProvider?: string | null; path?: string | null; cwd?: string | null };
+			}>("thread/read", { threadId: binding.threadId })
+			.catch(() => null);
+		const model = typeof result?.thread?.model === "string" && result.thread.model !== "" ? result.thread.model : null;
+		const rolloutPath =
+			typeof result?.thread?.path === "string" && result.thread.path !== "" ? result.thread.path : null;
+		const cwd = typeof result?.thread?.cwd === "string" && result.thread.cwd !== "" ? result.thread.cwd : null;
+		if (model) binding.model = model;
+		if (rolloutPath) binding.rolloutPath = rolloutPath;
+		if (cwd && !binding.workspace) binding.workspace = cwd;
+		return {
+			model: model ?? binding.model ?? null,
+			rolloutPath: rolloutPath ?? binding.rolloutPath ?? null,
+			cwd: cwd ?? (binding.workspace || null),
+		};
+	};
+
+	/** 当前模型（provider/model 口径）：thread/read 是最准的来源 */
+	const currentModelOf = async (sessionId: string) => {
+		const meta = await readThreadMeta(sessionId);
+		if (!meta?.model) return null;
 		// provider 留空 = 「id 本身就是全名」：codex 的模型 id 就是 slug，界面上不该显示 `codex/xxx`
-		return { provider: "", model };
+		return { provider: "", model: meta.model };
 	};
 
 	/** 读最近若干轮（codex 默认倒序分页 → 翻正序；40 轮够对话区与侧栏用） */
@@ -434,7 +490,7 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		try {
 			result = await client.request<{ data?: CodexTurn[] }>("thread/turns/list", {
 				threadId: binding.threadId,
-				limit: 40,
+				limit: 100,
 				sortDirection: "desc",
 			});
 		} catch (error) {
@@ -475,12 +531,14 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		if (sessionId !== binding.threadId) {
 			options.aliasSession?.(sessionId, binding.threadId);
 		}
+		const developerInstructions = buildDeveloperInstructions(mcpServers.length > 0, plan);
 		await client.request("thread/resume", {
 			threadId: binding.threadId,
 			excludeTurns: true,
 			...(Object.keys(mcpConfig).length > 0 ? { config: mcpConfig } : {}),
-			developerInstructions: buildDeveloperInstructions(mcpServers.length > 0, plan),
+			developerInstructions,
 		});
+		binding.developerInstructions = developerInstructions;
 		binding.live = true;
 		return binding;
 	};
@@ -505,33 +563,91 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			const plan = policy();
 			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
 			const mcpConfig = codexMcpConfig(mcpServers);
-			const response = await client.request<{ thread?: { id?: string } }>("thread/start", {
+			const multiAgentConfig = isolated
+				? { features: { multi_agent: false, multi_agent_v2: false } }
+				: codexMultiAgentConfig({
+						enabled: plan.enabled,
+						concurrency: plan.concurrency,
+						profiles: plan.enabled
+							? plan.profiles.map((profile) => ({
+									id: profile.id,
+									label: profile.label,
+									description: profile.description,
+								}))
+							: [],
+					});
+			const developerInstructions = readOnly
+				? READONLY_VERIFY_DEVELOPER_INSTRUCTIONS
+				: ephemeral
+					? EPHEMERAL_VERIFY_DEVELOPER_INSTRUCTIONS
+					: buildDeveloperInstructions(mcpServers.length > 0, plan);
+
+			// ── 原生分叉：走 app-server 的 `thread/fork`，支持 `lastTurnId` 精确保留 [开头 .. 点击轮次] ──
+			if (sessionOptions.fork) {
+				const sourceSessionId = sessionOptions.fork.sourceSessionId;
+				const sourceThreadId = threadOf(sourceSessionId)?.threadId ?? sourceSessionId;
+				let lastTurnId: string | null = parseCodexTurnId(sessionOptions.fork.leafId);
+				if (!lastTurnId && sessionOptions.fork.leafId) {
+					const turns = await loadTurns(sourceSessionId);
+					const now = Date.now();
+					for (const turn of turns) {
+						if (!turn.id) continue;
+						if (turn.id === sessionOptions.fork.leafId) {
+							lastTurnId = turn.id;
+							break;
+						}
+						const ui = itemsToUiMessages(turn.items ?? [], turnTs(turn, now), turn.id);
+						if (ui.some((msg) => msg.id === sessionOptions.fork?.leafId)) {
+							lastTurnId = turn.id;
+							break;
+						}
+					}
+					if (!lastTurnId) {
+						throw new Error("找不到要分叉的那条消息所属轮次（会话可能尚未落盘或仍在运行中）");
+					}
+				}
+				const forked = await client
+					.request<{ thread?: { id?: string } }>("thread/fork", {
+						threadId: sourceThreadId,
+						...(lastTurnId ? { lastTurnId } : {}),
+						cwd: sessionOptions.workspace,
+						excludeTurns: true,
+						config: {
+							...multiAgentConfig,
+							...mcpConfig,
+						},
+						developerInstructions,
+					})
+					.catch((error: unknown) => {
+						throw new Error(friendlyCodexError(error));
+					});
+				const forkedThreadId = forked?.thread?.id;
+				if (!forkedThreadId) throw new Error("codex thread/fork 没有返回新 thread id");
+				if (!isolated) options.aliasSession?.(sessionOptions.sessionId, forkedThreadId);
+				const forkedBinding: Binding = {
+					threadId: forkedThreadId,
+					workspace: sessionOptions.workspace,
+					live: true,
+					developerInstructions,
+				};
+				bindings.set(forkedThreadId, forkedBinding);
+				byThread.set(forkedThreadId, forkedThreadId);
+				return { sessionPath: null, engineSessionId: forkedThreadId, sessionId: forkedThreadId };
+			}
+
+			const response = await client.request<{
+				thread?: { id?: string; model?: string | null; path?: string | null };
+			}>("thread/start", {
 				cwd: sessionOptions.workspace,
 				...(projectId ? { projectId } : {}),
 				...(ephemeral ? { ephemeral: true } : {}),
 				// 只读显式要求时用 read-only 沙盒；跨引擎验证（ephemeral && !readOnly）按全部放行不进沙盒跑，允许自由执行验证脚本与联网
 				...(readOnly ? { sandbox: "read-only" } : ephemeral ? { sandbox: "danger-full-access" } : {}),
 				config: {
-					...(isolated
-						? { features: { multi_agent: false, multi_agent_v2: false } }
-						: codexMultiAgentConfig({
-								enabled: plan.enabled,
-								concurrency: plan.concurrency,
-								profiles: plan.enabled
-									? plan.profiles.map((profile) => ({
-											id: profile.id,
-											label: profile.label,
-											description: profile.description,
-										}))
-									: [],
-							})),
+					...multiAgentConfig,
 					...mcpConfig,
 				},
-				developerInstructions: readOnly
-					? READONLY_VERIFY_DEVELOPER_INSTRUCTIONS
-					: ephemeral
-						? EPHEMERAL_VERIFY_DEVELOPER_INSTRUCTIONS
-						: buildDeveloperInstructions(mcpServers.length > 0, plan),
+				developerInstructions,
 			});
 			const threadId = response?.thread?.id;
 			if (!threadId) throw new Error("codex 没有返回 thread id");
@@ -540,16 +656,25 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 				threadId,
 				workspace: sessionOptions.workspace,
 				live: true,
+				developerInstructions,
 				...(ephemeral ? { ephemeral: true } : {}),
+				...(typeof response?.thread?.model === "string" ? { model: response.thread.model } : {}),
+				...(typeof response?.thread?.path === "string" ? { rolloutPath: response.thread.path } : {}),
 			};
-			bindings.set(sessionOptions.sessionId, binding);
-			byThread.set(threadId, sessionOptions.sessionId);
-			return { sessionPath: null, engineSessionId: threadId };
+			bindings.set(threadId, binding);
+			if (sessionOptions.sessionId !== threadId) {
+				bindings.set(sessionOptions.sessionId, binding);
+			}
+			// 普通会话直接对齐 Codex 原生 threadId（与侧栏 thread/list 一致，避免新建会话第一轮出现两个不同 id）
+			byThread.set(threadId, isolated ? sessionOptions.sessionId : threadId);
+			return isolated
+				? { sessionPath: null, engineSessionId: threadId }
+				: { sessionPath: null, engineSessionId: threadId, sessionId: threadId };
 		},
 
 		async openSession(openOptions: EngineOpenOptions) {
 			const threadId = openOptions.engineSessionId ?? openOptions.sessionPath ?? openOptions.sessionId;
-			const binding: Binding = { threadId, workspace: "", live: false };
+			const binding: Binding = { threadId, workspace: openOptions.cwd ?? "", live: false };
 			bindings.set(openOptions.sessionId, binding);
 			byThread.set(threadId, openOptions.sessionId);
 			// 不在打开时 resume：历史会话常常只需要读；真要发消息时再 resume（少一次加载）
@@ -574,8 +699,20 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			const done = new Promise<void>((resolve) => {
 				finish = resolve;
 			});
-			const turn: ActiveTurn = { turnId: null, onEvent, finish, settled: done, ended: false };
+			const turn: ActiveTurn = {
+				turnId: null,
+				onEvent,
+				finish,
+				settled: done,
+				ended: false,
+				streamedThinkingIds: new Set(),
+			};
 			active.set(sessionId, turn);
+			const activeModel = binding.model ?? (await currentModelOf(sessionId).catch(() => null))?.model ?? null;
+			if (activeModel) {
+				binding.model = activeModel;
+				onEvent({ type: "model", model: activeModel });
+			}
 			try {
 				const response = await client.request<{ turn?: { id?: string } }>(
 					"turn/start",
@@ -646,20 +783,89 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		},
 
 		async readUiMessages(sessionId) {
-			const turns = await loadTurns(sessionId);
+			const [turns, threadMeta] = await Promise.all([loadTurns(sessionId), readThreadMeta(sessionId)]);
+			const rawRollout = threadMeta?.rolloutPath ? await readFile(threadMeta.rolloutPath, "utf8").catch(() => "") : "";
+			const rolloutByTurn = parseCodexRolloutMeta(rawRollout, threadMeta?.model);
 			const now = Date.now();
 			for (const turn of turns) {
 				for (const item of turn.items ?? []) {
 					ingestSubagent(sessionId, item);
 				}
 			}
-			return sanitizeHistoricalActions(turns.flatMap((turn) => itemsToUiMessages(turn.items ?? [], turnTs(turn, now))));
+			return sanitizeHistoricalActions(
+				turns.flatMap((turn) => {
+					const started = turnTs(turn, now);
+					const endedAt = typeof turn.completedAt === "number" ? turn.completedAt * 1000 : started;
+					const info = turn.id ? rolloutByTurn.get(turn.id) : undefined;
+					const model = info?.model ?? threadMeta?.model ?? undefined;
+					return itemsToUiMessages(turn.items ?? [], started, turn.id, {
+						endedAt,
+						...(model ? { model } : {}),
+						...(info?.usage ? { usage: info.usage } : {}),
+					});
+				}),
+			);
+		},
+
+		async sessionStats(sessionId) {
+			const [turns, threadMeta] = await Promise.all([loadTurns(sessionId), readThreadMeta(sessionId)]);
+			if (turns.length === 0) return null;
+			const rawRollout = threadMeta?.rolloutPath ? await readFile(threadMeta.rolloutPath, "utf8").catch(() => "") : "";
+			const rolloutByTurn = parseCodexRolloutMeta(rawRollout, threadMeta?.model);
+			return codexSessionStats(turns, rolloutByTurn);
 		},
 
 		async readTranscript(sessionId) {
 			const turns = await loadTurns(sessionId);
 			const now = Date.now();
 			return turns.flatMap((turn): EngineMessage[] => itemsToTranscript(turn.items ?? [], turnTs(turn, now)));
+		},
+
+		async readSystemPrompt(sessionId) {
+			const binding = threadOf(sessionId);
+			if (!binding) return null;
+			const threadMeta = await readThreadMeta(sessionId);
+			const rawRollout = threadMeta?.rolloutPath ? await readFile(threadMeta.rolloutPath, "utf8").catch(() => "") : "";
+			if (rawRollout.trim() !== "") {
+				const parsed = extractCodexRolloutSystemPrompt(rawRollout);
+				const sections: Array<{ title: string; body: string }> = [];
+				if (parsed.baseInstructions) {
+					sections.push({ title: "Codex 基础系统提示词 (base_instructions)", body: parsed.baseInstructions });
+				}
+				const devBlocks = [...parsed.developerMessages];
+				if (
+					binding.developerInstructions &&
+					!devBlocks.some((block) => block.includes(binding.developerInstructions!.trim()))
+				) {
+					devBlocks.push(binding.developerInstructions.trim());
+				}
+				if (devBlocks.length > 0) {
+					sections.push({ title: "Developer Instructions", body: devBlocks.join("\n\n") });
+				}
+				if (parsed.contextMessages.length > 0) {
+					sections.push({ title: "上下文与环境注入", body: parsed.contextMessages.join("\n\n") });
+				}
+				const combined = formatPromptSections(sections);
+				if (combined !== "") return combined;
+			}
+			const plan = policy();
+			const mcpServers = binding.ephemeral ? [] : (options.mcpServers?.(binding.threadId) ?? []);
+			const dev = binding.developerInstructions ?? buildDeveloperInstructions(mcpServers.length > 0, plan);
+			const codexHome = options.home?.trim() || process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+			const cwd = threadMeta?.cwd ?? binding.workspace;
+			const contextFiles = collectContextFiles(cwd, {
+				globalFiles: [join(codexHome, "AGENTS.override.md"), join(codexHome, "AGENTS.md")],
+				workspaceFiles: ["AGENTS.override.md", "AGENTS.md"],
+			});
+			const fallback = formatPromptSections([
+				{
+					title: "说明",
+					body: "本会话尚未产生首轮落盘（rollout JSONL），发出第一条消息后此处将同时展示 Codex 内置基础系统提示词（base_instructions）与实际下发的开发者指令。",
+				},
+				{ title: "Developer Instructions（工作台注入）", body: dev },
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+			]);
+			return fallback !== "" ? fallback : null;
 		},
 
 		renameSession: (handle, name) =>
@@ -703,8 +909,12 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			models = null;
 		},
 
-		async listModels(): Promise<EngineModelInfo[]> {
-			return mapModels(await loadModels());
+		async listModels(sessionId): Promise<EngineModelInfo[]> {
+			const [catalog, current] = await Promise.all([
+				loadModels(),
+				sessionId ? currentModelOf(sessionId).catch(() => null) : Promise.resolve(null),
+			]);
+			return mapModels(catalog, current?.model ?? null);
 		},
 
 		/**
@@ -781,6 +991,7 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 					return false;
 				}
 				await client.request("thread/settings/update", { threadId: binding.threadId, model: modelId });
+				binding.model = modelId;
 				return true;
 			} catch (error) {
 				lastError = friendlyCodexError(error);

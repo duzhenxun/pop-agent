@@ -57,20 +57,25 @@ import {
 	readTranscriptFile,
 	renameClaudeSession,
 	sessionModelOf,
+	sliceClaudeForkEntries,
 	transcriptStats,
 	transcriptToTranscript,
 	transcriptToUiMessages,
+	type ClaudeEntry,
 } from "./claude-sessions.js";
 import { createClaudeClient, defaultClaudeBin, type ClaudeClient } from "./claude-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
 import { isScratchCwd } from "./scratch.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
 import { claudeSubagentGuidance, claudeSubagentOptions, type SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 
 type Binding = {
 	engineSessionId: string;
@@ -79,6 +84,8 @@ type Binding = {
 	/** 会话文件（打开历史会话时宿主给的路径；新建会话要等 Claude 落盘后才找得到） */
 	sessionPath: string | null;
 	models: ClaudeModels;
+	/** 本次建会话 / resume 实际追加给 Claude Code 的 systemPrompt.append */
+	appendPrompt?: string;
 };
 
 type ActiveTurn = {
@@ -110,6 +117,7 @@ type ClaudeEngineOptions = {
 	thinkCount?: () => number;
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 };
 
 type ClaudeEngine = EnginePort & { client: ClaudeClient };
@@ -132,6 +140,8 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 
 	const bindings = new Map<string, Binding>();
 	const byEngineSession = new Map<string, string>();
+	/** 分叉新会话在发第一句话落盘前的内存预览条目（落盘后自动切回磁盘 JSONL） */
+	const forkSeedEntries = new Map<string, ClaudeEntry[]>();
 	const active = new Map<string, ActiveTurn>();
 	/** toolCallId → 工具事实（权限请求兜底用：请求体里只有 title，没有真工具名） */
 	const toolFacts = new Map<string, ToolFacts>();
@@ -216,8 +226,16 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	};
 
 	const entriesOf = (conversationId: string) => {
+		const binding = bindingOf(conversationId);
 		const file = fileOf(conversationId);
-		return file ? readTranscriptFile(file) : [];
+		if (file) {
+			if (binding) forkSeedEntries.delete(binding.engineSessionId);
+			return readTranscriptFile(file);
+		}
+		if (binding && forkSeedEntries.has(binding.engineSessionId)) {
+			return forkSeedEntries.get(binding.engineSessionId) ?? [];
+		}
+		return [];
 	};
 
 	/**
@@ -230,6 +248,18 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 	 * `session/load` 是备用路径：老版本适配器只注册了 load，它会**重放历史** ——
 	 * 重放发生在 request 返回之前，此时该会话还没有 active turn，事件会被丢掉（不会串到界面里）。
 	 */
+	const buildAppendPrompt = (hasMcp: boolean): string => {
+		const plan = currentPolicy();
+		return [
+			suggestionGuidance(options.thinkCount?.() ?? null),
+			NARRATE_GUIDANCE,
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(options.subagentPolicy ? [claudeSubagentGuidance(plan)] : []),
+		]
+			.filter((part) => part.trim() !== "")
+			.join("\n\n");
+	};
+
 	const buildSessionMeta = (
 		hasMcp: boolean,
 		flags: { ephemeral?: boolean; readOnly?: boolean } = {},
@@ -243,14 +273,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			return { claudeCode: { options: opts } };
 		}
 		const plan = currentPolicy();
-		const appendPrompt = [
-			suggestionGuidance(options.thinkCount?.() ?? null),
-			NARRATE_GUIDANCE,
-			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
-			...(options.subagentPolicy ? [claudeSubagentGuidance(plan)] : []),
-		]
-			.filter((part) => part.trim() !== "")
-			.join("\n\n");
+		const appendPrompt = buildAppendPrompt(hasMcp);
 		const claudeOptions = options.subagentPolicy ? claudeSubagentOptions(plan) : undefined;
 		if (!appendPrompt && !claudeOptions) return undefined;
 		return {
@@ -265,6 +288,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		if (binding.live) return binding;
 		const mcpServers = options.mcpServers?.(conversationId) ?? [];
 		const meta = buildSessionMeta(mcpServers.length > 0);
+		const appendPrompt = buildAppendPrompt(mcpServers.length > 0);
 		const params = {
 			sessionId: binding.engineSessionId,
 			cwd: binding.cwd,
@@ -283,6 +307,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			options.log?.(`claude：session/resume 不可用，退回 session/load（${message.slice(0, 120)}）`);
 			applyModels(binding, (await resume("session/load"))?.models);
 		}
+		binding.appendPrompt = appendPrompt;
 		binding.live = true;
 		return binding;
 	};
@@ -392,7 +417,65 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			const ephemeral = sessionOptions.ephemeral === true;
 			const readOnly = sessionOptions.readOnly === true;
 			const mcpServers = ephemeral || readOnly ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
-			const meta = buildSessionMeta(mcpServers.length > 0, { ephemeral, readOnly });
+			const baseMeta = buildSessionMeta(mcpServers.length > 0, { ephemeral, readOnly });
+
+			// ── 原生分叉：走 ACP `session/fork` + `_meta.claudeCode.options.resumeSessionAt` 截断到指定消息 ──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceBinding = bindingOf(sourceId);
+				const sourceEngineId = sourceBinding?.engineSessionId ?? sourceId;
+				const sourceEntries = entriesOf(sourceId);
+				if (sourceEntries.length === 0) {
+					throw new Error("这条会话还没有落盘的对话记录，不能从它派生分支");
+				}
+				const { sliced, resumeAtUuid } = sliceClaudeForkEntries(sourceEntries, sessionOptions.fork.leafId);
+				const baseClaudeCode = (baseMeta?.claudeCode as { options?: Record<string, unknown> } | undefined)?.options ?? {};
+				const forkMeta: Record<string, unknown> = {
+					...(baseMeta ?? {}),
+					...(resumeAtUuid
+						? {
+								claudeCode: {
+									options: {
+										...baseClaudeCode,
+										resumeSessionAt: resumeAtUuid,
+									},
+								},
+							}
+						: {}),
+				};
+				const forked = await client
+					.request<ClaudeSessionResult>(
+						"session/fork",
+						{
+							sessionId: sourceEngineId,
+							cwd: sessionOptions.workspace,
+							mcpServers,
+							...(Object.keys(forkMeta).length > 0 ? { _meta: forkMeta } : {}),
+						},
+						{ timeoutMs: 120_000 },
+					)
+					.catch((error: unknown) => {
+						throw new Error(friendlyClaudeError(error));
+					});
+				const forkedEngineId = forked?.sessionId;
+				if (!forkedEngineId) throw new Error("Claude Code session/fork 没有返回新 sessionId");
+				if (!ephemeral && !readOnly) options.aliasSession?.(sessionOptions.sessionId, forkedEngineId);
+				forkSeedEntries.set(forkedEngineId, sliced);
+				const forkedBinding: Binding = {
+					engineSessionId: forkedEngineId,
+					cwd: sessionOptions.workspace,
+					live: true,
+					sessionPath: null,
+					models: forked.models ?? {},
+					appendPrompt: ephemeral || readOnly ? "" : buildAppendPrompt(mcpServers.length > 0),
+				};
+				bindings.set(forkedEngineId, forkedBinding);
+				byEngineSession.set(forkedEngineId, forkedEngineId);
+				applyModels(forkedBinding, forked.models);
+				return { sessionPath: null, engineSessionId: forkedEngineId, sessionId: forkedEngineId };
+			}
+
+			const meta = baseMeta;
 			const created = await client
 				.request<ClaudeSessionResult>(
 					"session/new",
@@ -414,6 +497,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 				live: true,
 				sessionPath: null,
 				models: created.models ?? {},
+				appendPrompt: ephemeral || readOnly ? "" : buildAppendPrompt(mcpServers.length > 0),
 			};
 			bindings.set(sessionOptions.sessionId, binding);
 			byEngineSession.set(engineSessionId, sessionOptions.sessionId);
@@ -631,6 +715,44 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 
 		async readTranscript(sessionId): Promise<EngineMessage[]> {
 			return transcriptToTranscript(entriesOf(sessionId));
+		},
+
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			if (!binding) return null;
+			const mcpServers = options.mcpServers?.(sessionId) ?? [];
+			const appendPrompt = binding.appendPrompt ?? buildAppendPrompt(mcpServers.length > 0);
+			const claudeHome = options.home?.trim() || process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");
+			const contextFiles = collectContextFiles(binding.cwd, {
+				globalFiles: [join(claudeHome, "CLAUDE.md")],
+				workspaceFiles: ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"],
+			});
+			const plan = currentPolicy();
+			const subagentDetail =
+				options.subagentPolicy && plan.enabled && plan.profiles.length > 0
+					? plan.profiles
+							.map(
+								(profile) =>
+									`- ${profile.id} (${profile.label}): ${profile.description || profile.label}\n  SystemPrompt: ${profile.systemPrompt.trim()}`,
+							)
+							.join("\n")
+					: "";
+			const model = currentModelId(binding.models);
+			const metaLines = [
+				binding.cwd ? `Working directory: ${binding.cwd}` : "",
+				model ? `Model: ${CLAUDE_PROVIDER}/${model}` : "",
+			].filter(Boolean);
+			const prompt = formatPromptSections([
+				{
+					title: "说明",
+					body: "Claude Code 的官方内置基础系统提示词由 CLI 私有维护，ACP 协议未对外暴露；以下展示本会话实际注入的附加系统提示词、CLAUDE.md 上下文文件与自定义子代理配置。",
+				},
+				...(metaLines.length > 0 ? [{ title: "会话上下文", body: metaLines.join("\n") }] : []),
+				{ title: "附加系统提示词 (systemPrompt.append)", body: appendPrompt },
+				{ title: "上下文指令文件 (CLAUDE.md / AGENTS.md)", body: formatContextFiles(contextFiles) },
+				...(subagentDetail ? [{ title: "自定义子代理模板 (claudeCode.options.agents)", body: subagentDetail }] : []),
+			]);
+			return prompt !== "" ? prompt : null;
 		},
 
 		/** 用量统计：四桶来自每条 assistant 的 `message.usage`；花费来自 `cost-state` */

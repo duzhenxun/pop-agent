@@ -9,7 +9,11 @@
  */
 import express, { type Express } from "express";
 import { isImageMime, MAX_UPLOAD_BYTES, type UploadStore } from "./upload-store.js";
+import { resolveLocalFile } from "./resolve-local.js";
 import { applyFileResponseHeaders } from "../http/file-headers.js";
+import { isLoopback } from "../http/auth.js";
+import { isViaRelayRequest } from "../relay/tunnel-client.js";
+import { isLoopbackHostHeader } from "../util/origin.js";
 
 export type Logger = {
 	info: (message: string, ctx?: Record<string, unknown>) => void;
@@ -37,7 +41,37 @@ function decodeFileName(header: string): string {
 	return recovered.includes("\uFFFD") ? trimmed : recovered;
 }
 
-export function registerUploadRoutes(app: Express, options: { uploadStore: UploadStore; logger: Logger }): void {
+export function registerUploadRoutes(
+	app: Express,
+	options: { uploadStore: UploadStore; logger: Logger; dataDir?: string },
+): void {
+	app.post("/api/uploads/resolve-local", express.json({ limit: "16kb" }), async (request, response) => {
+		// 严格仅限本机直连回环（拒绝远程 IP、公网 Relay 转发及非回环 Host 头）
+		const localOnly =
+			isLoopback(request.socket.remoteAddress) &&
+			!isViaRelayRequest(request) &&
+			isLoopbackHostHeader(request.headers.host);
+		if (!localOnly) {
+			response.json({ path: null, reason: "remote" });
+			return;
+		}
+		const body = (request.body ?? {}) as Record<string, unknown>;
+		const result = await resolveLocalFile(
+			{
+				name: typeof body.name === "string" ? body.name : "",
+				size: typeof body.size === "number" ? body.size : 0,
+				headSha256: typeof body.headSha256 === "string" ? body.headSha256 : "",
+				lastModified: typeof body.lastModified === "number" ? body.lastModified : undefined,
+				workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+			},
+			{ dataDir: options.dataDir },
+		);
+		if (result.path !== null) {
+			options.logger.info("浏览器拖放命中本机原路径", { source: result.source, name: body.name });
+		}
+		response.json(result);
+	});
+
 	app.post("/api/uploads", express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }), async (request, response) => {
 		try {
 			const bytes = request.body instanceof Uint8Array ? request.body : new Uint8Array();

@@ -51,6 +51,8 @@ import {
 	persistConversation,
 	refreshResources,
 	renameSession,
+	setEngine,
+	setModel,
 	suggestSessionTitle,
 	switchConversation,
 } from "./ws.ts";
@@ -91,7 +93,13 @@ import { ApprovalDialog, NoticeBar } from "./components/ApprovalDialog.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { MessageList } from "./components/MessageList.tsx";
 import { NewChatMeta } from "./components/NewChatMeta.tsx";
+import { NewChatModeBar } from "./components/NewChatModeBar.tsx";
+import { NewChatQuickBar } from "./components/NewChatQuickBar.tsx";
 import { NewChatTemplates } from "./components/NewChatTemplates.tsx";
+import { type DroppedFileHint } from "./file-drop-actions.ts";
+import { forwardDropToComposer } from "./newchat-drop.ts";
+import { mergeFileActionWithDraft, pickDefaultPkEngines, type BackgroundTaskPreset } from "./newchat-modes.ts";
+import { recordSkillUsage } from "./skill-usage.ts";
 import { ConversationOutline } from "./components/ConversationOutline.tsx";
 import { SidebarMenu, type Panel as MenuPanel } from "./components/SidebarMenu.tsx";
 import type { FilesToolProps } from "./components/FilesTool.tsx";
@@ -103,12 +111,12 @@ import { SideToggle } from "./components/SideToggle.tsx";
 import { TempChatButton } from "./components/TempChatButton.tsx";
 import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
 import { ShortcutSheet } from "./components/ShortcutSheet.tsx";
-import { FirstRunWizard } from "./components/FirstRunWizard.tsx";
 import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from "./components/PreviewPanel.tsx";
 // 分栏里的临时聊天：它们不是「我的会话」，要从左侧清单里滤掉
 import { isSideConversation, sideChannelFor } from "./side-chat.ts";
 import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -210,6 +218,7 @@ export function App() {
 	const workspaceRef = useRef<HTMLDivElement | null>(null);
 	const rightColRef = useRef<HTMLDivElement | null>(null);
 	const [contentSearchOpen, setContentSearchOpen] = useState(false);
+	const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 	/**
 	 * 「新建项目」对话框在这一层画（以前挂在 Sidebar 里）。
 	 *
@@ -218,11 +227,6 @@ export function App() {
 	 * `onNewProject` 回调上来，两处共用同一份 state。
 	 */
 	const [newProjectOpen, setNewProjectOpen] = useState(false);
-	/**
-	 * 首启向导看过了没（纯本机偏好，只读一次）。
-	 * 向导只在**第一次打开且快照已有数据**时出现；用户点跳过 / 走完都算看过，之后不再打扰。
-	 */
-	const [onboarded, setOnboarded] = useState(() => localStorage.getItem("pop-agent.onboarded") === "1");
 	/** 待确认关闭的临时对话（非空 = 显示自绘确认弹窗） */
 	const [closingEphemeral, setClosingEphemeral] = useState<{ conversationId: string; title: string } | null>(null);
 	/**
@@ -870,26 +874,45 @@ export function App() {
 	const bgFailed = bgTasks.filter((task) => task.status === "failed").length;
 	const activeConvId = snapshot?.active.conversationId ?? null;
 	const prevBgRef = useRef<{ convId: string | null; running: number }>({ convId: null, running: 0 });
+	/** 用户刚通过「后台任务」模式发起新会话时保留右侧 tasks 页签，避免首包 bgTotal=0 时被立即回收 */
+	const pendingBgTaskTabRef = useRef(false);
 
 	const bgTasksOpen = previewVisible && !panelLanding && activeItem === "tasks";
 
-	const toggleBackgroundTasks = useCallback(() => {
-		if (bgTasksOpen) {
-			setPreviewVisible(false);
-			setPreviewWide(false);
-			return;
-		}
+	const openBackgroundTasksPanel = useCallback(() => {
+		pendingBgTaskTabRef.current = true;
 		setPreviewVisible(true);
 		setPanelLanding(false);
 		setPanelItems((current) =>
 			current.some((item) => item.id === "tasks") ? current : [...current, { id: "tasks", kind: "tasks" }],
 		);
 		setActiveItem("tasks");
-	}, [bgTasksOpen]);
+	}, []);
+
+	const toggleBackgroundTasks = useCallback(() => {
+		if (bgTasksOpen) {
+			pendingBgTaskTabRef.current = false;
+			setPreviewVisible(false);
+			setPreviewWide(false);
+			return;
+		}
+		openBackgroundTasksPanel();
+	}, [bgTasksOpen, openBackgroundTasksPanel]);
 
 	useEffect(() => {
 		const prev = prevBgRef.current;
 		prevBgRef.current = { convId: activeConvId, running: bgRunning };
+		if (bgTotal > 0) {
+			pendingBgTaskTabRef.current = false;
+		} else if (pendingBgTaskTabRef.current) {
+			// 新会话刚创建（prev.convId === null → activeConvId）或尚未建会话：保留「后台任务」页签等待任务启动；
+			// 若用户主动切去另一条已有会话则释放保护
+			if (prev.convId !== null && prev.convId !== activeConvId) {
+				pendingBgTaskTabRef.current = false;
+			} else {
+				return;
+			}
+		}
 		// 无任何任务，或切换到仅剩已完成任务的会话：收起按需页签，避免已完成记录占位
 		if (bgTotal === 0 || (bgRunning === 0 && prev.convId !== activeConvId)) {
 			setPanelItems((current) =>
@@ -958,6 +981,9 @@ export function App() {
 					return;
 				case "contentSearch":
 					setContentSearchOpen(true);
+					return;
+				case "commandPalette":
+					setCommandPaletteOpen((open) => !open);
 					return;
 				case "toggleMic":
 					// 这里只管「按一下开 / 再按一下关」（hold 手感由监听器里的按下 / 松开两步处理）
@@ -1243,6 +1269,116 @@ export function App() {
 			unnamed: !(own?.title ?? piSession?.title ?? ""),
 		};
 	})();
+	const isNewChatLanding = Boolean(snapshot && messages.length === 0);
+	/** 空会话统一采用居中落地页（桌面端与手机端一致）：Logo+招呼语 → 居中输入框 → 模式条、提示词与项目快捷入口 */
+	const isCenteredNewChat = isNewChatLanding;
+	const [planWithCanvas, setPlanWithCanvas] = useState(false);
+	const [bgTaskMode, setBgTaskMode] = useState(false);
+	const [bgTaskPreset, setBgTaskPreset] = useState<BackgroundTaskPreset>("auto");
+	const [pkMode, setPkMode] = useState(false);
+	const [pkEngines, setPkEngines] = useState<string[]>([]);
+	const [droppedFiles, setDroppedFiles] = useState<DroppedFileHint[]>([]);
+	const [newChatDropActive, setNewChatDropActive] = useState(false);
+
+	const visiblePkEngines = useMemo(() => {
+		const engines = snapshot?.engines ?? [];
+		const allow = snapshot?.settings.enabledEngines ?? [];
+		if (allow.length === 0) return engines;
+		const allowSet = new Set(allow);
+		return engines.filter((engine) => allowSet.has(engine.name) || engine.name === snapshot?.engine);
+	}, [snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine]);
+
+	useEffect(() => {
+		if (!isNewChatLanding) {
+			setPlanWithCanvas(false);
+			setBgTaskMode(false);
+			setPkMode(false);
+			setDroppedFiles([]);
+			setNewChatDropActive(false);
+		}
+	}, [isNewChatLanding]);
+
+	const openCanvasPanel = useCallback(() => {
+		setPreviewVisible(true);
+		setPanelLanding(false);
+		setPanelItems((current) =>
+			current.some((item) => item.id === "canvas") ? current : [...current, { id: "canvas", kind: "canvas" }],
+		);
+		setActiveItem("canvas");
+	}, []);
+
+	const togglePlanWithCanvas = useCallback(() => {
+		setPlanWithCanvas((prev) => {
+			const next = !prev;
+			if (next) {
+				setBgTaskMode(false);
+				setPkMode(false);
+			}
+			return next;
+		});
+	}, []);
+
+	const toggleBgTaskMode = useCallback(() => {
+		setBgTaskMode((prev) => {
+			const next = !prev;
+			if (next) {
+				setPlanWithCanvas(false);
+				setPkMode(false);
+			}
+			return next;
+		});
+	}, []);
+
+	const togglePkMode = useCallback(() => {
+		setPkMode((prev) => {
+			const next = !prev;
+			if (next) {
+				setPlanWithCanvas(false);
+				setBgTaskMode(false);
+				setPkEngines((existing) => {
+					const valid = existing.filter((name) => visiblePkEngines.some((item) => item.name === name));
+					return valid.length >= 2 ? valid : pickDefaultPkEngines(visiblePkEngines, snapshot?.engine);
+				});
+			}
+			return next;
+		});
+	}, [visiblePkEngines, snapshot?.engine]);
+
+	const togglePkEngine = useCallback((engineName: string) => {
+		setPkEngines((current) => {
+			if (current.includes(engineName)) {
+				if (current.length <= 2) {
+					showToast({ text: t("多引擎对比至少保留 2 个引擎", "Keep at least 2 engines for PK") });
+					return current;
+				}
+				return current.filter((item) => item !== engineName);
+			}
+			if (current.length >= 4) {
+				showToast({ text: t("一次最多同时对比 4 个引擎", "Compare up to 4 engines at once") });
+				return current;
+			}
+			return [...current, engineName];
+		});
+	}, [t]);
+
+	const fillNewChatDraft = useCallback((text: string) => {
+		setDraft(text);
+		requestAnimationFrame(() => {
+			const input = document.querySelector<HTMLTextAreaElement>(".composer-input");
+			if (!input) return;
+			input.focus();
+			const end = input.value.length;
+			input.setSelectionRange(end, end);
+		});
+	}, []);
+
+	const selectDroppedFileAction = useCallback(
+		(prompt: string) => {
+			const merged = mergeFileActionWithDraft(getAppState().draft, prompt);
+			fillNewChatDraft(merged);
+		},
+		[fillNewChatDraft],
+	);
 	/** 顶栏标题上右键：弹的是**跟侧栏那一行同一张菜单**（`SessionMenu`），动的是当前这条会话 */
 	/** 顶栏标题那张菜单开着没有（位置与尾巴都由锚点元素自己算，不需要鼠标点） */
 	const [headingMenu, setHeadingMenu] = useState(false);
@@ -1443,23 +1579,6 @@ export function App() {
 		},
 		[annotations, activeSessionId],
 	);
-
-	/**
-	 * 跳到正文里那一处：滚到那条消息、闪一下边框。
-	 * 消息 id → DOM id 的拼法跟 MessageList 一致（`msg-<id>`）；消息已经被分页 / 删掉就什么都不做。
-	 */
-	const jumpToAnnotation = useCallback((item: Annotation) => {
-		// 网页标注没有对应的正文位置（它指的是 iframe 里那个元素），跳不了就不跳
-		if (isWebAnnotation(item)) return;
-		const target = document.getElementById(`msg-${item.messageId}`);
-		if (target === null) return;
-		target.scrollIntoView({ block: "center", behavior: "smooth" });
-		// 先摘掉再强读一次布局，动画才会重新播（连点同一条也能再闪一次）
-		target.classList.remove("annot-flash");
-		void target.offsetWidth;
-		target.classList.add("annot-flash");
-		window.setTimeout(() => target.classList.remove("annot-flash"), 1300);
-	}, []);
 
 	/** 点正文里的编号：打开列表并定位到那一条（列表本身在输入区上方） */
 	const focusAnnotation = useCallback((id: string) => {
@@ -1685,6 +1804,38 @@ export function App() {
 		snapshot?.active.conversationId ?? null,
 		// 空会话（欢迎页 + 模板卡片）不能自动贴底，否则小屏手机上会把顶部 Logo 和标题裁掉
 		messages.length > 0,
+	);
+	const flashMessage = useCallback((target: HTMLElement) => {
+		// 先摘掉再强读一次布局，动画才会重新播（连点同一条也能再闪一次）
+		target.classList.remove("annot-flash");
+		void target.offsetWidth;
+		target.classList.add("annot-flash");
+		window.setTimeout(() => target.classList.remove("annot-flash"), 1300);
+	}, []);
+	/** 对话大纲点击定位：先解除粘底再平滑滚到那条消息，并闪一下边框提示落点 */
+	const jumpToMessage = useCallback(
+		(messageId: string) => {
+			const target = document.getElementById(`msg-${messageId}`);
+			if (target === null) return;
+			scroll.jumpTo(target, { block: "start" });
+			flashMessage(target);
+		},
+		[scroll.jumpTo, flashMessage],
+	);
+	/**
+	 * 跳到正文里那一处：滚到那条消息、闪一下边框。
+	 * 消息 id → DOM id 的拼法跟 MessageList 一致（`msg-<id>`）；消息已经被分页 / 删掉就什么都不做。
+	 */
+	const jumpToAnnotation = useCallback(
+		(item: Annotation) => {
+			// 网页标注没有对应的正文位置（它指的是 iframe 里那个元素），跳不了就不跳
+			if (isWebAnnotation(item)) return;
+			const target = document.getElementById(`msg-${item.messageId}`);
+			if (target === null) return;
+			scroll.jumpTo(target, { block: "center" });
+			flashMessage(target);
+		},
+		[scroll.jumpTo, flashMessage],
 	);
 	useLayoutEffect(() => {
 		if (messages.length !== 0) return;
@@ -1970,7 +2121,15 @@ export function App() {
 												event.stopPropagation();
 												if (!activeSessionId || titling) return;
 												setTitling(true);
-												void suggestSessionTitle(activeSessionId).finally(() => setTitling(false));
+												void suggestSessionTitle(activeSessionId)
+													.then((ok) => {
+														if (!ok) {
+															showToast({
+																text: getAppState().lastError?.text ?? t("AI 重命名失败，稍后再试", "AI rename failed"),
+															});
+														}
+													})
+													.finally(() => setTitling(false));
 											}}
 										>
 											<ConversationIcon className="appbar-title-badge-icon" />
@@ -2013,7 +2172,15 @@ export function App() {
 								onAiRename={() => {
 									if (!activeSessionId || titling) return;
 									setTitling(true);
-									void suggestSessionTitle(activeSessionId).finally(() => setTitling(false));
+									void suggestSessionTitle(activeSessionId)
+										.then((ok) => {
+											if (!ok) {
+												showToast({
+													text: getAppState().lastError?.text ?? t("AI 重命名失败，稍后再试", "AI rename failed"),
+												});
+											}
+										})
+										.finally(() => setTitling(false));
 								}}
 								onOpenInNewTab={() =>
 									window.open(sessionUrlFor(window.location.href, activeSessionId), "_blank", "noopener")
@@ -2296,11 +2463,46 @@ export function App() {
 						className={`right-upper${previewWide ? " right-upper-wide" : ""}${chatSide === "right" ? " right-upper-flip" : ""}`}
 					>
 						{previewWide && panelOpen ? null : (
-							<div className="workspace" ref={workspaceRef}>
+							<div
+								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}${isNewChatLanding && newChatDropActive ? " workspace-drop-active" : ""}`}
+								ref={workspaceRef}
+								onDragOver={(event) => {
+									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									event.preventDefault();
+									event.dataTransfer.dropEffect = "copy";
+									if (!newChatDropActive) setNewChatDropActive(true);
+								}}
+								onDragLeave={(event) => {
+									if (!newChatDropActive) return;
+									if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+									setNewChatDropActive(false);
+								}}
+								onDrop={(event) => {
+									if (!isNewChatLanding || !event.dataTransfer.types.includes("Files")) return;
+									event.preventDefault();
+									setNewChatDropActive(false);
+									forwardDropToComposer(event.dataTransfer);
+								}}
+							>
+								{isNewChatLanding && newChatDropActive ? (
+									<div className="newchat-drop-overlay" aria-hidden="true">
+										<div className="newchat-drop-box">
+											<span className="newchat-drop-box-title">
+												{t("松手放入文件或截图", "Drop files or screenshots here")}
+											</span>
+											<span className="newchat-drop-box-sub">
+												{t(
+													"自动挂载并推荐贴合文件类型的快捷分析动作",
+													"Automatically attaches and suggests tailored quick actions",
+												)}
+											</span>
+										</div>
+									</div>
+								) : null}
 								<main className="main" ref={scroll.ref}>
-									{snapshot && messages.length === 0 ? (
-										// 空会话：图标/名字/版本 + 一句招呼，整块居中（不占消息流、不需要滚动）
-										<div className="newchat-hero">
+									{isNewChatLanding && snapshot ? (
+										// 桌面端与手机端统一：Logo + 招呼语在输入框正上方，模式条/提示词/快捷入口跟在输入框下方
+										<div className="newchat-hero newchat-hero-top">
 											<NewChatMeta
 												webVersion={snapshot.versions.web}
 												latestVersion={snapshot.versions.latest}
@@ -2309,10 +2511,7 @@ export function App() {
 												// （用户 2026-11-26：网页里点时直接用 npm 升）
 												onUpgrade={() => upgradeInTerminal(UPGRADE_COMMAND)}
 											/>
-											<NewChatTemplates
-												templates={snapshot.settings.templates ?? []}
-												conversationId={snapshot.active.conversationId}
-											/>
+											<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
 										</div>
 									) : snapshot ? (
 										<MessageList
@@ -2324,8 +2523,9 @@ export function App() {
 											activeTool={liveRunning?.activeTool ?? null}
 											// 「模型调用被打断，正在自动重试（1/2）」：挂在同一条实时动作行上
 											retrying={liveRunning?.retrying ?? null}
-											// 每条消息按自己生成时的模型显示（id → 显示名）
+											// 每条消息按自己生成时的模型显示（id → 显示名）；正在跑的那条支持以当前会话选中模型兜底
 											modelLabels={Object.fromEntries(snapshot.models.map((item) => [item.id, item.label]))}
+											activeModel={snapshot.model}
 											// 「改动过的文件」：把工具参数里的绝对路径折成相对工作区，点 chip 就能预览
 											workspaceRoot={snapshot.files?.root ?? null}
 											onOpenFile={openFileFromMessage}
@@ -2366,7 +2566,7 @@ export function App() {
 										<div className="scroll-anchor-tail" style={{ height: scroll.pad }} aria-hidden="true" />
 									) : null}
 								</main>
-								<ConversationOutline messages={messages} />
+								<ConversationOutline messages={messages} onJump={jumpToMessage} />
 
 								{/* 错误条按会话归位：换了会话就不该再挂着别人那一轮的错
 								    （`conversationId === null` 是连不上服务端这类与会话无关的错，照样显示） */}
@@ -2502,7 +2702,65 @@ export function App() {
 												}
 											: null
 									}
+									onFilesDropped={
+										isNewChatLanding
+											? (files) => setDroppedFiles((prev) => [...prev, ...files].slice(-5))
+											: undefined
+									}
+									planWithCanvas={isNewChatLanding && planWithCanvas}
+									onPlanConsumed={() => {
+										setPlanWithCanvas(false);
+										setDroppedFiles([]);
+										openCanvasPanel();
+									}}
+									backgroundTaskMode={isNewChatLanding && bgTaskMode ? bgTaskPreset : null}
+									onBackgroundTaskConsumed={() => {
+										setBgTaskMode(false);
+										setDroppedFiles([]);
+										openBackgroundTasksPanel();
+									}}
+									pkEngines={isNewChatLanding && pkMode ? pkEngines : undefined}
+									onPkDispatched={() => {
+										setPkMode(false);
+										setDroppedFiles([]);
+									}}
 								/>
+								{isCenteredNewChat && snapshot ? (
+									<div className="newchat-below">
+										<NewChatModeBar
+											engines={visiblePkEngines}
+											planWithCanvas={planWithCanvas}
+											onTogglePlanWithCanvas={togglePlanWithCanvas}
+											bgTaskMode={bgTaskMode}
+											bgTaskPreset={bgTaskPreset}
+											onToggleBgTaskMode={toggleBgTaskMode}
+											onChangeBgTaskPreset={setBgTaskPreset}
+											pkMode={pkMode}
+											pkEngines={pkEngines}
+											onTogglePkMode={togglePkMode}
+											onTogglePkEngine={togglePkEngine}
+											droppedFiles={droppedFiles}
+											onSelectFileAction={selectDroppedFileAction}
+											onDismissDroppedFiles={() => setDroppedFiles([])}
+										/>
+										<NewChatTemplates
+											hideGreeting
+											templates={snapshot.settings.templates ?? []}
+											onFillDraft={fillNewChatDraft}
+										/>
+										<NewChatQuickBar
+											workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
+											projects={snapshot.piProjects ?? []}
+											archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
+											activeConversationId={newSession ? null : snapshot.active.conversationId}
+											ephemeral={newSession?.ephemeral === true || ephemeralActive}
+											backgroundTasks={bgTasks}
+											onOpenBackgroundTasks={toggleBackgroundTasks}
+											onFillDraft={fillNewChatDraft}
+											onOpenSession={(sessionId) => switchConversation(sessionId)}
+										/>
+									</div>
+								) : null}
 								<BottomTerminal
 									open={bottomTermOpen}
 									cwd={workspaceRoot}
@@ -2599,20 +2857,40 @@ export function App() {
 				presetGlob={contentSearchPreset}
 			/>
 
+			<CommandPalette
+				open={commandPaletteOpen}
+				snapshot={snapshot}
+				shortcuts={shortcuts}
+				activeConversationId={newSession ? null : (snapshot?.active.conversationId ?? null)}
+				onClose={() => setCommandPaletteOpen(false)}
+				onSwitchSession={(sessionId) => switchConversation(sessionId)}
+				onStartSessionInProject={(cwd) => startNewSession(cwd)}
+				onSwitchEngine={(engineName) => setEngine(engineName)}
+				onSwitchModel={(modelId) => {
+					void setModel(modelId, newSession ? null : (snapshot?.active.conversationId ?? null));
+				}}
+				onInsertSkill={(skillName) => {
+					recordSkillUsage(skillName);
+					fillNewChatDraft(`/skill:${skillName} `);
+				}}
+				onNewChat={() => startNewSession()}
+				onNewProject={() => setNewProjectOpen(true)}
+				onOpenTempChat={() => openTool("side")}
+				onToggleCanvas={toggleCanvas}
+				onToggleTerminal={() => setBottomTermOpen((current) => !current)}
+				onToggleFiles={() => {
+					if (previewVisible && isFilesTabActive()) setPreviewVisible(false);
+					else openFilesTool();
+				}}
+				onOpenContentSearch={openContentSearch}
+				onToggleLeft={() => setCollapsed((value) => !value)}
+				onToggleRight={toggleSplit}
+				onOpenMenuPanel={(panel) => setMenuPanel(panel)}
+				onToggleCheatSheet={toggleShortcutSheet}
+			/>
+
 			{snapshot?.pendingApproval ? <ApprovalDialog approval={snapshot.pendingApproval} /> : null}
-			{/*
-			 * 首启向导：只在本机第一次打开、且快照已经有数据时出现（引擎清单 / 工作区都从快照来）。
-			 * 挂在根节点这一层，跟别的全局浮层同一组；z-index 比 .modal 低一档，
-			 * 引擎没装时 App 自己的安装确认框能盖在它上面。
-			 */}
-			{!onboarded && snapshot ? (
-				<FirstRunWizard
-					onDone={() => {
-						localStorage.setItem("pop-agent.onboarded", "1");
-						setOnboarded(true);
-					}}
-				/>
-			) : null}
+			{/* 首启向导暂不展示（手机与桌面端均直接进入主界面） */}
 			{/* 可撤销的轻提示（归档后「撤销 / 查看」等）：全局挂一次，见 toast.ts */}
 			<ToastHost />
 			{/* 对话里点图片原地弹大图：全局挂一次，见 image-viewer.ts */}

@@ -319,12 +319,42 @@ body {
 		0 6px 16px -4px rgb(15 23 42 / 8%);
 }
 
-/* 麦克风 + 输入框的一行：让按钮按**垂直居中**对齐（多行时仍然在中间） */
+/* 输入行与操作按钮合并为横向一行：左侧文字自然伸展，右侧操作按钮同行垂直居中且天然不压字 */
+.composer-body {
+	position: relative;
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	min-width: 0;
+	min-height: 54px;
+}
+
+.composer-body.is-compact {
+	min-height: 44px;
+}
+
+.is-mobile-shell .composer-body {
+	flex-direction: column;
+	align-items: stretch;
+	min-height: 0;
+}
+
+/* 麦克风（移动端/临时聊天）+ 输入框的一行 */
 .composer-row {
 	display: flex;
 	align-items: center;
 	min-width: 0;
+	min-height: 0;
+	cursor: text;
 	flex: 1 1 auto;
+}
+
+.composer-row.is-compact {
+	min-height: 40px;
+}
+
+.is-mobile-shell .composer-row {
+	min-height: 0;
 }
 
 .composer-row > .composer-input {
@@ -350,29 +380,46 @@ body {
 	color: var(--text);
 	border: none;
 	border-radius: 0;
-	/* 右侧给右下角那组按钮让位：按钮是绝对定位的，文字不会自己绕开它。
-	   宽度由 Composer 里的 ResizeObserver 实测写进 --composer-actions-w：
-	   1 个按钮（发送 / 停止）与 3 个按钮（排队 + 插队 + 停止）宽度差一倍多，写死一个数必被压字。 */
-	/* 左边那颗麦克风由 `.composer-row` 占位（见上），这里不再补 padding-left */
-	padding: 10px calc(var(--composer-actions-w, 104px) + 14px) 10px 12px;
-	/* 单行起步，随内容向上长（JS 控制 height，这里给上下限与滚动） */
-	min-height: 44px;
-	max-height: 240px;
+	/* 与右侧操作按钮处于同一 flex 行，留出均衡上下内边距让单行输入更舒展 */
+	padding: 15px 8px 15px 12px;
+	min-height: 54px;
+	max-height: 280px;
 	overflow-y: auto;
-	line-height: 1.5;
+	line-height: 1.45;
 	font: inherit;
 }
 
-/* 「发送」按钮贴在输入框内部右下角。
-   不能用垂直居中（top: 50%）：框里上面多了一行注释胶囊 / 展开的列表之后，
-   居中的按钮会飘到列表中间去。 */
+.composer-input.is-compact {
+	padding: 10px 8px 10px 12px;
+	min-height: 44px;
+	max-height: 200px;
+}
+
+/* 桌面主输入框 & 临时聊天：与输入文字同行右侧居中对齐 */
 .composer-actions {
-	position: absolute;
-	right: 8px;
-	bottom: 7px;
+	position: static;
+	flex: none;
 	display: flex;
 	align-items: center;
+	justify-content: flex-end;
 	gap: 6px;
+	padding: 0 10px 0 4px;
+}
+
+/* 移动端单按钮态：保持绝对定位贴右侧；多按钮态自动收到底部一行 */
+.is-mobile-shell .composer-actions {
+	position: absolute;
+	right: 8px;
+	top: 50%;
+	transform: translateY(-50%);
+	padding: 0;
+}
+
+.is-mobile-shell .composer.composer-has-multi-actions .composer-actions {
+	position: static;
+	top: auto;
+	transform: none;
+	padding: 0 8px 7px;
 }
 
 .btn.btn-send {

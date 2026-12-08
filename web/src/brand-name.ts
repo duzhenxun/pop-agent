@@ -57,9 +57,9 @@ export function currentBrandName(): string {
 	return storedBrandName() || BRAND_NAME;
 }
 
-/** 顶栏显示什么：`brand` = 产品名（及老用户的自定义名），`engine` = 当前引擎名 */
+/** 顶栏显示什么：`engine`（默认）= 当前引擎名，`brand` = 产品名（及老用户的自定义名） */
 export function currentBrandMode(): BrandMode {
-	return readStored(BRAND_MODE_KEY) === "engine" ? "engine" : "brand";
+	return readStored(BRAND_MODE_KEY) === "brand" ? "brand" : "engine";
 }
 
 /** 切换显示模式；变了才写 + 叫醒订阅者（顶栏 / 标签页标题 / 设置面板一起重画） */

@@ -179,19 +179,29 @@
 	overscroll-behavior-x: contain;
 }
 
-/* 行内代码胶囊：柔和浅灰底 + 沉稳字色，0.88em 对齐汉字与正文字高 */
+/* 行内代码：轻量化等宽标注，仅短代码片段带极浅底色，避免满屏灰块像「划重点」 */
 .md code {
 	font-family: var(--mono);
-	font-size: 0.88em;
+	font-size: 0.9em;
 	font-weight: 400;
 	color: var(--inline-code-fg);
-	background: var(--inline-code-bg);
-	border: 1px solid var(--inline-code-border);
-	border-radius: 5px;
-	padding: 0.12em 0.42em;
-	margin: 0 0.06em;
+	background: color-mix(in srgb, var(--inline-code-bg) 62%, transparent);
+	border: none;
+	border-radius: 4px;
+	padding: 0.04em 0.28em;
+	margin: 0;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;
+}
+
+/* 普通词 / 含中文 / 长串反引号内容：仅用等宽字体区分，不铺灰底 */
+.md code.md-code-plain {
+	background: none;
+	border: none;
+	padding: 0;
+	margin: 0;
+	border-radius: 0;
+	color: inherit;
 }
 
 .md pre code {
@@ -216,11 +226,13 @@
 	text-decoration-thickness: 1.5px;
 }
 
-/* 可点击链接里包裹的行内代码：文字略深，底色微提一层以区分普通静态代码 */
+/* 可点击链接里包裹的行内代码：链接本身已有色值与下划线，不再叠加灰底 */
 .md-link code,
 .md-path code {
 	color: var(--md-link-fg, var(--accent));
-	background: color-mix(in srgb, var(--md-link-fg, var(--accent)) 8%, var(--inline-code-bg));
+	background: none;
+	border: none;
+	padding: 0;
 }
 
 /* ---- 工具卡（流内元素：**不要**加 overscroll-behavior: contain，否则滚轮会被黑洞锁死）---- */
@@ -499,6 +511,29 @@
 		color 0.14s ease;
 }
 
+/* 输入框上方那排快捷短语：也**不画描边**（跟同一排的项目 / 分支 / 模型胶囊一致，
+   2026-12-08「输入框上面这些功能，可以不用描边了」）。
+   只限输入区里的 `.quick-row` —— 提示词弹窗里的「快捷指令」列表还沿用带框的原始外形。 */
+.quick-row .quick-chip {
+	border-color: transparent;
+}
+
+.quick-row .quick-chip:hover:not(:disabled) {
+	background: var(--bg-elev-2);
+	border-color: transparent;
+	color: var(--text);
+}
+
+/* 例外：「编辑」那颗保留虚线框 —— 它不是一条短语（点它不发送，只开编辑小窗），
+   去掉框就只剩一行淡字，看不出「这颗干的事不一样」 */
+.quick-row .quick-chip.quick-edit {
+	border-color: color-mix(in srgb, var(--border-strong) 55%, var(--border));
+}
+
+.quick-row .quick-chip.quick-edit:hover {
+	border-color: var(--accent-dim);
+}
+
 /* 快捷指令末尾那颗「编辑」：虚线框，明确不是一条短语（点它不发送，只开小窗编辑） */
 .quick-chip.quick-edit {
 	border-style: dashed;
@@ -583,7 +618,7 @@
 	flex-direction: column;
 	gap: 10px;
 	border: 1px solid var(--border);
-	border-radius: 12px;
+	border-radius: 10px;
 	background: var(--bg-elev);
 	padding: 14px 16px;
 	min-width: 0;
@@ -973,10 +1008,22 @@
 
 /* ---- 建议操作（ADR-0022）：模型给出的下一步，一点即发 ---- */
 .action-row {
+	/* 永远**只有一行**：不换行，装不下就横向滑动（手机/桌面一致）。
+	   早先桌面是 wrap、手机竖排一列，5 条建议在手机上就吃掉 5 行高度，
+	   把输入区顶得很远 —— 现在固定一条，高度可预期，滑动就是。 */
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	align-items: center;
 	gap: 6px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	/* 滑到头不要带动外层纵向滚动/侧滑返回 */
+	overscroll-behavior-x: contain;
+	touch-action: pan-x pan-y;
+	/* overflow 一旦不是 visible 就会裁掉按钮的 1px 阴影，上下只留最小防裁余量 */
+	padding: 1px 0 2px;
+	/* 滚动条槽位不占高度：横向滚动的提示交给内容本身露出半截 */
+	scrollbar-width: none;
 	/* 它在对话流末尾（最后一条消息的用量尾注下面），间距交给 .messages 的 gap，
 	   这里只补一点底部留白（见 action-suggestions.css） */
 	margin-top: 0;
@@ -984,7 +1031,12 @@
 	min-width: 0;
 }
 
+.action-row::-webkit-scrollbar {
+	display: none;
+}
+
 .action-btn {
+	/* 在横滑行里不许被压缩：按钮保持自身宽度，多出来的由 .action-row 滚 */
 	flex: none;
 	max-width: 100%;
 	background: color-mix(in srgb, var(--bg-elev) 48%, var(--bg));

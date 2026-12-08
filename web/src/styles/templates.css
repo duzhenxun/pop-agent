@@ -326,7 +326,10 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	border: 1px solid color-mix(in srgb, var(--border-strong) 55%, var(--border));
+	/* 不画描边（用户 2026-12-08：「输入框上面这些功能，可以不用描边了」）。
+	   写 `transparent` 而不是删 `border` —— 删掉会少 2px，一排胶囊的高度/基线会跟旁边那颗
+	   对不上（`.new-scope-chip` 的高度就是照这里对齐的）；可点性交给浅底色 + hover 变深。 */
+	border: 1px solid transparent;
 	border-radius: 7px;
 	background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
 	color: var(--text-dim);
@@ -340,9 +343,9 @@
 		color 0.14s ease;
 }
 
+/* 悬停只加深底色，**不再补一圈描边** —— 否则等于把刚去掉的框又画回来了 */
 .tool-chip:hover {
 	background: var(--bg-elev-2);
-	border-color: var(--accent-dim);
 	color: var(--text);
 }
 
@@ -493,21 +496,114 @@
 	color: var(--yellow, #d9a441);
 }
 
-/* 输入框上方一行：项目 / 分支 / 模型 / 强度 / 想想 / 提示词 + 快捷短语保持单行，
- * 宽度与下方 `.composer` 输入框一致，超出时不换行，桌面与手机均支持横向滑动。 */
+/* ---- 「上下文带」：输入框**上面**那一条（2026-12-08 从框内搬到框外） ----
+ *
+ * 原来它在 `.composer` 里面占顶部一行，三颗胶囊（项目 / 分支 / 模型）带底色躺在框里，
+ * 用户 2026-12-08：「输入框上面的按钮背景看着还是有些大，再个这样放真不太好看」。
+ * 现在的做法不是把底色调小一导，而是把它的「身份」换掉：
+ *   ・搬到框**外面** —— 输入框里只剩「麦克风 + 文字 + 发送」，框变轻、聚焦圈也更干净；
+ *   ・带上的每一项都**不要底色/边框**，只有字和图标（淡一档），悬停才浮出一层淡色；
+ *   ・组分隔从 1px 竖线换成 3px 圆点 —— 竖线在这么轻的字旁边反而是最重的一笔。
+ * 读起来是「这条会话落在哪」的一条状态带，不再是一排挤在输入框里的按钮。
+ */
 .composer-topbar {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	justify-content: flex-start;
+	gap: 1px;
 	width: 100%;
 	max-width: 100%;
 	min-width: 0;
+	/* 贴着输入框上沿并左对齐框边：不再多留左内边距，让首颗图标与输入框和建议胶囊左缘齐平 */
+	padding: 1px 4px 0 0;
 	flex-wrap: nowrap;
 	overflow-x: auto;
 	overflow-y: hidden;
 	overscroll-behavior-x: contain;
 	touch-action: pan-x;
 	scrollbar-width: none;
+}
+
+.composer-topbar .new-session-scope {
+	gap: 1px;
+}
+
+/* 带上每一颗：没有底色、没有边框，是「一条文字」而不是「一个按钮」。
+   统一较轻的小号字与紧凑内边距，让整排（含中文标签与快捷短语）在视觉上与最前面的项目名一致。 */
+.composer-topbar .tool-chip,
+.composer-topbar .new-scope-chip,
+.composer-topbar .quick-chip {
+	background: transparent;
+	border-color: transparent;
+	border-radius: 6px;
+	gap: 3px;
+	height: auto;
+	padding: 1px 4px;
+	line-height: 1.35;
+	color: var(--text-faint);
+	font-size: clamp(11px, calc(var(--chat-ui-font-size, 12px) * 0.785), 13.5px);
+}
+
+.composer-topbar .model-trigger {
+	gap: 3px;
+	/* 模型名字比同排小一档：它是这一整行里最长的单个词（「DeepSeek Flash」桌面 111px、手机 111px），
+	 * 跟「想想 / 提示词」同高时整条带的重心就被它拽住了。
+	 * 不写死 px：跟着 `--chat-ui-font-size` 缩放（设置里改字号它仍跟着走）。
+	 * 同排是 0.785 × 14px ≈ 11px，这里 0.72 × 14px ≈ 10px。 */
+	font-size: clamp(9.5px, calc(var(--chat-ui-font-size, 12px) * 0.72), 12px);
+}
+
+.composer-topbar .new-scope-icon,
+.composer-topbar .composer-template-icon {
+	width: 12px;
+	height: 12px;
+}
+
+.composer-topbar .tool-icon {
+	font-size: 12px;
+}
+
+.composer-topbar .model-caret {
+	font-size: 10.5px;
+}
+
+/* 悬停：才浮出一层淡底，让人知道它能点 */
+.composer-topbar .tool-chip:hover,
+.composer-topbar .new-scope-chip:hover,
+.composer-topbar .quick-chip:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 9%, transparent);
+	color: var(--text);
+}
+
+/* 快捷指令里那颗「编辑」：原先用虚框表示「它不是一条短语」，
+   在这条无底色的带上虚框会变成唯一的框 —— 改成只靠更淡的字色区分。 */
+.composer-topbar .quick-row .quick-chip.quick-edit {
+	border-color: transparent;
+	color: color-mix(in srgb, var(--text-faint) 82%, transparent);
+}
+
+/* 项目那颗是**只读标签**（会话归属已定，改不了）：连悬停底色也不给，顺手收掉左内边距让图标贴齐框左缘 */
+.composer-topbar .new-scope-chip-static {
+	padding-left: 1px;
+}
+
+.composer-topbar .new-scope-chip-static:hover {
+	background: transparent;
+	color: var(--text-dim);
+}
+
+/* 组分隔：一颗 2.5px 圆点，收紧左右间距 */
+.composer-topbar .tool-sep {
+	width: 2.5px;
+	height: 2.5px;
+	margin: 0 3px;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--text-faint) 55%, transparent);
+	flex: none;
+}
+
+.composer-topbar:not(:has(button, [role="button"], .tool-chip)) {
+	display: none;
 }
 
 .composer-topbar::-webkit-scrollbar {

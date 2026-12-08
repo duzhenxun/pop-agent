@@ -7,6 +7,7 @@
  * 两边共用同一份参数语义与 `executeCanvasAction`，改一处全引擎同步生效。
  */
 import {
+	CANVAS_LAYOUT_STYLES,
 	CANVAS_MAX_NODES,
 	addNodes,
 	describe,
@@ -26,7 +27,7 @@ export const CANVAS_TOOL_DESCRIPTION = [
 	"节点 = 一次能做完的具体动作；edges 连出先后顺序（from 先于 to）。坐标由宿主自动排，**不要传 x/y**。",
 	"Actions:",
 	"- `read`：读当前画布（传 `parent` 则读对应节点的子计划；改之前先读）。",
-	"- `plan`：**整体画一张新图**（替换旧的）。给 `goal`（用户那句话的浓缩）+ `nodes` + `edges`。用户说「我要做一个 X / 帮我拆一下 / 规划一下 / 在画布画出来」时用这个。",
+	"- `plan`：**整体画一张新图**（替换旧的）。给 `goal`（用户那句话的浓缩）+ `nodes` + `edges`，可选传 `layout`（或别名 `style`）建议默认展示视图。用户说「我要做一个 X / 帮我拆一下 / 规划一下 / 在画布画出来」时用这个。",
 	"- `sub_plan`：给 `id` 指定的那一步挂一层**子计划**（`nodes` + `edges`）。主图只留这一步的汇总，用户双击节点钻进去看细节。一步的活超过 3 条子动作时用它。",
 	"- `add`：往现有图（或 `parent` 子计划）追加节点 / 连线，不动已有节点坐标。",
 	"- `update`：改某个节点的标题、说明或类型（`kind`）。",
@@ -40,7 +41,7 @@ export const CANVAS_TOOL_GUIDELINES = [
 	"节点粒度是**一次能做完的具体动作**（「在活动后台建档期配置」），不是空泛阶段（「开发」）。一张图 5–10 个节点最好，最多 40 个。",
 	"节点类型别全用默认的 task：交付点用 milestone（「上线」「灰度完成」）、容易翻车的点用 risk（「连签跨零点」「时区切天」）、要人拍板的用 decision、参考资料用 doc。图上会按类型显示不同图标和颜色，全是 task 会很难读。",
 	"只在真有先后依赖时才连 edges；能并行的不要硬连成一条线。",
-	"不要传坐标：x/y 由宿主按依赖分层算好。",
+	"不要传坐标：x/y 由宿主按依赖分层算好；`plan` 可按内容传 `layout` 建议最合适的默认视图（`card / flowchart / arch / radial / mindmap / swimlane / gantt / timeline / kanban / matrix / grouped / checklist`，未传时前端会自动按内容推断，用户手动切换后始终以用户为准）。",
 	"改图之前先 `read`；改完用一句话报「画了 N 个节点、几条依赖」，不要把整张图在正文里再念一遍。",
 	"开始干某一步时用 `status` 把它标成 doing，干完标 done —— 用户在画布上看得到进度。",
 	"一步的活儿要是自己也得好几步（「上线」里面还有 CR / 灰度 / 全量），用 `sub_plan` 把它拆到子计划里，别主图越铺越长。",
@@ -68,6 +69,17 @@ export const CANVAS_TOOL_JSON_SCHEMA = {
 		goal: {
 			type: "string",
 			description: "这张图要达成什么（用户那句话的浓缩）",
+		},
+		layout: {
+			type: "string",
+			enum: [...CANVAS_LAYOUT_STYLES],
+			description:
+				"plan 可选：建议的默认展示视图（card/flowchart/arch/radial/mindmap/swimlane/gantt/timeline/kanban/matrix/grouped/checklist）；不传则由前端按内容自动推断，且永远低于用户手动选择",
+		},
+		style: {
+			type: "string",
+			enum: [...CANVAS_LAYOUT_STYLES],
+			description: "layout 的兼容别名，plan 时建议默认展示视图",
 		},
 		nodes: {
 			type: "array",
@@ -142,6 +154,8 @@ export const CANVAS_TOOL_JSON_SCHEMA = {
 export type CanvasActionParams = {
 	action?: unknown;
 	goal?: unknown;
+	layout?: unknown;
+	style?: unknown;
 	nodes?: unknown;
 	edges?: unknown;
 	id?: unknown;
@@ -200,11 +214,18 @@ export async function executeCanvasAction(
 
 		if (action === "plan") {
 			if (nodes.length === 0) return { ok: false, text: "plan 至少要给一个 nodes" };
-			const doc = planDoc(current, typeof params.goal === "string" ? params.goal : "", nodes, edges);
+			const doc = planDoc(
+				current,
+				typeof params.goal === "string" ? params.goal : "",
+				nodes,
+				edges,
+				params.layout ?? params.style,
+			);
 			await port.write(conversationId, doc);
+			const layoutHint = doc.layout ? `，默认视图建议：${doc.layout}` : "";
 			return {
 				ok: true,
-				text: `画布已重画：${doc.nodes.length} 个节点、${doc.edges.length} 条依赖。用户右侧的画布标签已经实时更新。`,
+				text: `画布已重画：${doc.nodes.length} 个节点、${doc.edges.length} 条依赖${layoutHint}。用户右侧的画布标签已经实时更新。`,
 			};
 		}
 

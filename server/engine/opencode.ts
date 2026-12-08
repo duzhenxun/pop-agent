@@ -23,7 +23,7 @@
  * 已知边界（如实声明，界面据此隐藏控件）：
  *   - **没有子代理面板**：opencode 内部的 task 子代理不通过 ACP 暴露运行视图 → `subagents` 不实现；
  *   - **没有 steer**（回合中插队）：ACP 没有这个语义 → `streamingBehavior` 被忽略（宿主按普通一轮处理）；
- *   - **不能改会话名**：ACP 没有 rename 方法（renameSession 不实现，宿主会提示"当前引擎不支持"）；
+ *   - **改会话名**：走原生 CLI `opencode api session.update`（ACP 无 rename 方法，由 CLI 写入 OpenCode 数据库）；
  *   - **审批取决于 opencode 自己的权限配置**：若用户的 opencode.json 顶层写了 `permission:"allow"`，
  *     opencode 根本不会发 `session/request_permission`（实测：注入 ask 也压不过它）→ 界面上就是自动放行。
  */
@@ -36,8 +36,12 @@ import type {
 	EnginePort,
 	EngineSessionOptions,
 } from "./port.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { isScratchCwd } from "./scratch.js";
 import { withProbeCwd } from "./catalog-probe.js";
+import { readOpencodeSessionInstructions } from "./opencode-projects.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 import {
 	currentModelId,
 	currentThinkingLevel,
@@ -53,6 +57,7 @@ import {
 	parseModelValue,
 	permissionApprovalRequest,
 	permissionOptionId,
+	resolveOpencodeForkTarget,
 	stopReasonToTurnEnd,
 	textEventOf,
 	thinkingConfigId,
@@ -70,7 +75,12 @@ import {
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
-import { deleteOpencodeSession, readOpencodeExport } from "./opencode-sessions.js";
+import {
+	deleteOpencodeSession,
+	forkOpencodeSession,
+	readOpencodeExport,
+	renameOpencodeSession,
+} from "./opencode-sessions.js";
 import { createOpencodeClient, type OpencodeClient } from "./opencode-transport.js";
 
 type Binding = { engineSessionId: string; cwd: string; live: boolean; config: OpencodeConfigOption[] };
@@ -107,6 +117,7 @@ type OpencodeEngineOptions = {
 	deleteSession?: (engineSessionId: string) => Promise<void>;
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 	log?: (text: string) => void;
 };
 
@@ -397,6 +408,55 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 		async createSession(sessionOptions: EngineSessionOptions) {
 			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
 			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+
+			// ── 原生分叉：走 `opencode api session.fork`（支持 `before` 排他边界截断；末尾分叉亦可兜底 ACP `session/fork`）──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceEngineId = bindingOf(sourceId)?.engineSessionId ?? sourceId;
+				const exported = await exportOf(sourceId, { fresh: true });
+				const { beforeId, slicedExport } = resolveOpencodeForkTarget(exported, sessionOptions.fork.leafId);
+
+				let forkedEngineId: string;
+				if (beforeId === null) {
+					try {
+						forkedEngineId = await forkOpencodeSession(bin, sourceEngineId, null, {
+							cwd: sessionOptions.workspace,
+						});
+					} catch {
+						const acpForked = await client
+							.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/fork", {
+								sessionId: sourceEngineId,
+								cwd: sessionOptions.workspace,
+								mcpServers,
+							})
+							.catch((error: unknown) => {
+								throw new Error(friendlyOpencodeError(error));
+							});
+						if (!acpForked?.sessionId) throw new Error("opencode session/fork 没有返回新 sessionId");
+						forkedEngineId = acpForked.sessionId;
+					}
+				} else {
+					forkedEngineId = await forkOpencodeSession(bin, sourceEngineId, beforeId, {
+						cwd: sessionOptions.workspace,
+					}).catch((error: unknown) => {
+						throw new Error(friendlyOpencodeError(error));
+					});
+				}
+
+				if (!isolated) options.aliasSession?.(sessionOptions.sessionId, forkedEngineId);
+				// 预填裁剪后的导出缓存：分叉后切过去的第一帧快照无需再额外起一次 CLI export 子进程
+				exportCache.set(forkedEngineId, { at: Date.now(), value: slicedExport });
+				const forkedBinding: Binding = {
+					engineSessionId: forkedEngineId,
+					cwd: sessionOptions.workspace,
+					live: false,
+					config: [],
+				};
+				bindings.set(forkedEngineId, forkedBinding);
+				byEngineSession.set(forkedEngineId, forkedEngineId);
+				return { sessionPath: null, engineSessionId: forkedEngineId, sessionId: forkedEngineId };
+			}
+
 			const created = await client
 				.request<{ sessionId?: string; configOptions?: OpencodeConfigOption[] }>("session/new", {
 					cwd: sessionOptions.workspace,
@@ -407,14 +467,16 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 				});
 			const engineSessionId = created?.sessionId;
 			if (!engineSessionId) throw new Error("opencode 没有返回 sessionId");
+			const canonicalId = isolated ? sessionOptions.sessionId : engineSessionId;
+			if (!isolated) options.aliasSession?.(sessionOptions.sessionId, engineSessionId);
 			const binding: Binding = {
 				engineSessionId,
 				cwd: sessionOptions.workspace,
 				live: true,
 				config: created.configOptions ?? [],
 			};
-			bindings.set(sessionOptions.sessionId, binding);
-			byEngineSession.set(engineSessionId, sessionOptions.sessionId);
+			bindings.set(canonicalId, binding);
+			byEngineSession.set(engineSessionId, canonicalId);
 			applyConfig(binding, created.configOptions);
 			exportCache.delete(engineSessionId);
 
@@ -423,12 +485,16 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 			if (wanted) {
 				const value = modelValueFor(binding.config, wanted);
 				if (value && value !== currentModelId(binding.config)) {
-					await setOption(sessionOptions.sessionId, "model", value);
+					await setOption(canonicalId, "model", value);
 				} else if (!value) {
 					options.log?.(`opencode：默认模型不在可选列表里，已忽略：${wanted}`);
 				}
 			}
-			return { sessionPath: null, engineSessionId };
+			return {
+				sessionPath: null,
+				engineSessionId,
+				...(isolated ? {} : { sessionId: engineSessionId }),
+			};
 		},
 
 		async openSession(openOptions: EngineOpenOptions) {
@@ -622,6 +688,48 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 			return exportToTranscript(await exportOf(sessionId));
 		},
 
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			if (!binding) return null;
+			const dbInfo = await readOpencodeSessionInstructions(binding.engineSessionId, { log: options.log });
+			const cwd = binding.cwd || dbInfo.cwd || "";
+			const xdgConfig = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
+			const contextFiles = collectContextFiles(cwd, {
+				globalFiles: [join(xdgConfig, "opencode", "AGENTS.md")],
+				workspaceFiles: ["AGENTS.md", "CLAUDE.md"],
+			});
+			const plan = options.subagentPolicy?.();
+			const subagentSummary =
+				plan && plan.enabled && plan.profiles.length > 0
+					? plan.profiles
+							.map(
+								(profile) =>
+									`- ${profile.id} (${profile.label}): ${profile.description || profile.label}\n  SystemPrompt: ${profile.systemPrompt.trim()}`,
+							)
+							.join("\n")
+					: "";
+			const metaLines = [
+				cwd ? `Working directory: ${cwd}` : "",
+				currentModelId(anyConfig(sessionId)) ? `Model: ${currentModelId(anyConfig(sessionId))}` : "",
+				currentThinkingLevel(anyConfig(sessionId)) ? `Thinking level: ${currentThinkingLevel(anyConfig(sessionId))}` : "",
+			].filter(Boolean);
+			const sections: Array<{ title: string; body: string }> = [
+				{
+					title: "说明",
+					body: "OpenCode 的内置核心系统提示词模板封装在二进制内部，ACP 协议不直接返回全文；以下展示本会话在 OpenCode 数据库中的实际指令快照、工作区上下文文件与子代理配置。",
+				},
+				...(metaLines.length > 0 ? [{ title: "会话上下文", body: metaLines.join("\n") }] : []),
+				...dbInfo.entries.map((entry) => ({
+					title: `OpenCode 指令快照 · ${entry.key}`,
+					body: entry.content,
+				})),
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+				...(subagentSummary ? [{ title: "子代理模板配置 (OPENCODE_CONFIG_CONTENT)", body: subagentSummary }] : []),
+			];
+			const prompt = formatPromptSections(sections);
+			return prompt !== "" ? prompt : null;
+		},
+
 		/** 用量统计：四桶来自每条 assistant 的 `info.tokens`（opencode 自己按次记账） */
 		async sessionStats(sessionId) {
 			// 回合刚结束的一小段时间：opencode 可能「消息已存、tokens 未存」→ 验证 + 重试，
@@ -643,7 +751,15 @@ export function createOpencodeEngine(options: OpencodeEngineOptions = {}): Openc
 			return last ? exportStats(last) : null;
 		},
 
-		/** opencode 原生删除（`opencode session delete <sid>`）；改名没接（ACP 无此方法） */
+		/** opencode 原生改名（`opencode api session.update`） */
+		async renameSession(handle, name) {
+			const ownerId = byEngineSession.get(handle) ?? handle;
+			const binding = bindingOf(ownerId) ?? bindingOf(handle);
+			await renameOpencodeSession(bin, handle, name, binding?.cwd ? { cwd: binding.cwd } : undefined);
+			exportCache.delete(handle);
+		},
+
+		/** opencode 原生删除（`opencode session delete <sid>`） */
 		async deleteSession(handle) {
 			await removeSession(handle);
 			exportCache.delete(handle);

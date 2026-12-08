@@ -14,6 +14,8 @@ import type {
 	CanvasArtifact,
 	CanvasDoc,
 	CanvasEdge,
+	CanvasEdgeSide,
+	CanvasLayoutStyle,
 	CanvasNode,
 	CanvasNodeKind,
 	CanvasNodeStatus,
@@ -117,13 +119,22 @@ export type EdgeInput = {
 	curve?: unknown;
 	fromSide?: unknown;
 	toSide?: unknown;
+	fromOffset?: unknown;
+	toOffset?: unknown;
 };
 
-/** 连线端点只能落在卡片的左右两条边上 */
-export type EdgeSide = "left" | "right";
+/** 连线端点可落在卡片的四条边上 */
+export type EdgeSide = CanvasEdgeSide;
 
 function sideOf(value: unknown): EdgeSide | null {
-	return value === "left" || value === "right" ? value : null;
+	return value === "top" || value === "right" || value === "bottom" || value === "left" ? value : null;
+}
+
+/** 沿边相对位置 [0.05, 0.95]；贴近中点 0.5 时归为 null（不落多余字段） */
+function edgeOffsetOf(value: unknown): number | null {
+	if (typeof value !== "number" || !Number.isFinite(value)) return null;
+	const clamped = Math.round(Math.max(0.05, Math.min(0.95, value)) * 1000) / 1000;
+	return Math.abs(clamped - 0.5) < 0.005 ? null : clamped;
 }
 
 /** 线的弧度偏移上限（世界坐标）：超出这个量级的"弧度"只会把线甩出屏幕 */
@@ -183,16 +194,20 @@ export function normalizeEdges(input: readonly EdgeInput[], nodes: readonly Canv
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const label = text(raw.label, 24);
-		// 用户拖过的弧度要保住：agent 往同一层加节点时会带上网旧边一起过一遍 normalizeEdges
+		// 用户拖过的弧度与锚点要保住：agent 往同一层加节点时会带上旧边一起过一遍 normalizeEdges
 		const curve = curveOf(raw.curve);
 		const fromSide = sideOf(raw.fromSide);
 		const toSide = sideOf(raw.toSide);
+		const fromOffset = edgeOffsetOf(raw.fromOffset);
+		const toOffset = edgeOffsetOf(raw.toOffset);
 		edges.push({
 			from,
 			to,
 			...(label === "" ? {} : { label }),
 			...(fromSide === null ? {} : { fromSide }),
 			...(toSide === null ? {} : { toSide }),
+			...(fromOffset === null ? {} : { fromOffset }),
+			...(toOffset === null ? {} : { toOffset }),
 			...(curve === null ? {} : { curve }),
 		});
 		if (edges.length >= CANVAS_MAX_EDGES) break;
@@ -436,23 +451,49 @@ export function layout(nodes: readonly CanvasNode[], edges: readonly CanvasEdge[
 		});
 }
 
+export const CANVAS_LAYOUT_STYLES: readonly CanvasLayoutStyle[] = [
+	"card",
+	"flowchart",
+	"arch",
+	"radial",
+	"mindmap",
+	"swimlane",
+	"gantt",
+	"timeline",
+	"kanban",
+	"matrix",
+	"grouped",
+	"checklist",
+];
+
+const VALID_LAYOUTS: ReadonlySet<string> = new Set(CANVAS_LAYOUT_STYLES);
+
+export function normalizeCanvasLayout(raw: unknown): CanvasLayoutStyle | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	return VALID_LAYOUTS.has(trimmed) ? (trimmed as CanvasLayoutStyle) : undefined;
+}
+
 function nextRev(previous: CanvasDoc | null): number {
 	return (previous?.rev ?? 0) + 1;
 }
 
-/** 一份新画布（整体替换）：给目标 + 节点 + 连线，坐标由 `layout` 算 */
+/** 一份新画布（整体替换）：给目标 + 节点 + 连线，可选建议默认视图 `preferredLayout`，坐标由 `layout()` 算 */
 export function planDoc(
 	previous: CanvasDoc | null,
 	goal: unknown,
 	nodes: readonly NodeInput[],
 	edges: readonly EdgeInput[],
+	preferredLayout?: unknown,
 ): CanvasDoc {
 	const normalized = normalizeNodes(nodes);
 	const normalizedEdges = normalizeEdges(edges, normalized);
+	const resolvedLayout = normalizeCanvasLayout(preferredLayout);
 	return {
 		goal: text(goal, GOAL_MAX),
 		nodes: layout(normalized, normalizedEdges),
 		edges: normalizedEdges,
+		...(resolvedLayout !== undefined ? { layout: resolvedLayout } : {}),
 		rev: nextRev(previous),
 		updatedAt: Date.now(),
 	};
@@ -734,34 +775,111 @@ export function removeNodes(doc: CanvasDoc, ids: readonly string[], parent: stri
 	return withLevel(doc, parent, nodes, edges) ?? doc;
 }
 
+export type LinkEdgeOptions = {
+	fromSide?: unknown;
+	toSide?: unknown;
+	fromOffset?: unknown;
+	toOffset?: unknown;
+	resetCurve?: boolean;
+	replaceFrom?: unknown;
+	replaceTo?: unknown;
+};
+
 /**
- * 用户自己画一条依赖线。
+ * 用户手画或调整一条依赖线（支持四边锚点、沿边偏移、一键复位、以及拖端点换绑到另一张卡片）。
  *
- * 为什么不顺手重排坐标：手画线是为了「就按我画的流程来」，一重排就把刚摆好的位置也抺了。
+ * 为什么不顺手重排坐标：手画/调整连线是为了「就按我调好的来」，一重排就把刚摆好的位置也抹了。
  * 坐标只在 agent 重画整张图（`planDoc`）时才由 `layout` 重算。
- * 不合法（节点不在这一层 / 自己连自己 / 已经有这条 / 超过上限）就原样返回，不升 rev。
  */
 export function linkNodes(
 	doc: CanvasDoc,
 	from: string,
 	to: string,
-	sides: { fromSide?: unknown; toSide?: unknown } = {},
+	sides: LinkEdgeOptions = {},
 	parent: string | null = null,
 ): CanvasDoc {
 	const level = levelOf(doc, parent);
 	if (level === null) return doc;
 	const known = new Set(level.nodes.map((node) => node.id));
 	if (!known.has(from) || !known.has(to) || from === to) return doc;
-	if (level.edges.some((edge) => edge.from === from && edge.to === to)) return doc;
+
+	const replaceFrom = idOf(sides.replaceFrom);
+	const replaceTo = idOf(sides.replaceTo);
+	const isRebind =
+		replaceFrom !== null && replaceTo !== null && (replaceFrom !== from || replaceTo !== to);
+
+	const applyAnchorPatch = (base: CanvasEdge): CanvasEdge => {
+		const copy: CanvasEdge = { ...base };
+		if (sides.fromSide === null) delete copy.fromSide;
+		else if (sides.fromSide !== undefined) {
+			const next = sideOf(sides.fromSide);
+			if (next !== null) copy.fromSide = next;
+		}
+		if (sides.toSide === null) delete copy.toSide;
+		else if (sides.toSide !== undefined) {
+			const next = sideOf(sides.toSide);
+			if (next !== null) copy.toSide = next;
+		}
+		if (sides.fromOffset === null) delete copy.fromOffset;
+		else if (sides.fromOffset !== undefined) {
+			const next = edgeOffsetOf(sides.fromOffset);
+			if (next === null) delete copy.fromOffset;
+			else copy.fromOffset = next;
+		}
+		if (sides.toOffset === null) delete copy.toOffset;
+		else if (sides.toOffset !== undefined) {
+			const next = edgeOffsetOf(sides.toOffset);
+			if (next === null) delete copy.toOffset;
+			else copy.toOffset = next;
+		}
+		if (sides.resetCurve === true) delete copy.curve;
+		return copy;
+	};
+
+	if (isRebind) {
+		const oldEdge = level.edges.find((edge) => edge.from === replaceFrom && edge.to === replaceTo);
+		if (!oldEdge) return doc;
+		// 目标边已经存在另一条时拒绝覆盖，避免无声吞掉旧依赖
+		if (level.edges.some((edge) => edge.from === from && edge.to === to)) return doc;
+		const nextEdge = applyAnchorPatch({
+			from,
+			to,
+			...(oldEdge.label ? { label: oldEdge.label } : {}),
+			...(oldEdge.fromSide ? { fromSide: oldEdge.fromSide } : {}),
+			...(oldEdge.toSide ? { toSide: oldEdge.toSide } : {}),
+			...(oldEdge.fromOffset !== undefined ? { fromOffset: oldEdge.fromOffset } : {}),
+			...(oldEdge.toOffset !== undefined ? { toOffset: oldEdge.toOffset } : {}),
+		});
+		const edges = level.edges.map((edge) =>
+			edge.from === replaceFrom && edge.to === replaceTo ? nextEdge : edge,
+		);
+		return withLevel(doc, parent, level.nodes, edges) ?? doc;
+	}
+
+	const existing = level.edges.find((edge) => edge.from === from && edge.to === to);
+	if (existing) {
+		const hasPatch =
+			sides.fromSide !== undefined ||
+			sides.toSide !== undefined ||
+			sides.fromOffset !== undefined ||
+			sides.toOffset !== undefined ||
+			sides.resetCurve === true;
+		if (!hasPatch) return doc;
+		const updated = applyAnchorPatch(existing);
+		const same =
+			updated.fromSide === existing.fromSide &&
+			updated.toSide === existing.toSide &&
+			updated.fromOffset === existing.fromOffset &&
+			updated.toOffset === existing.toOffset &&
+			updated.curve === existing.curve;
+		if (same) return doc;
+		const edges = level.edges.map((edge) => (edge.from === from && edge.to === to ? updated : edge));
+		return withLevel(doc, parent, level.nodes, edges) ?? doc;
+	}
+
 	if (level.edges.length >= CANVAS_MAX_EDGES) return doc;
-	const fromSide = sideOf(sides.fromSide);
-	const toSide = sideOf(sides.toSide);
-	return (
-		withLevel(doc, parent, level.nodes, [
-			...level.edges,
-			{ from, to, ...(fromSide === null ? {} : { fromSide }), ...(toSide === null ? {} : { toSide }) },
-		]) ?? doc
-	);
+	const created = applyAnchorPatch({ from, to });
+	return withLevel(doc, parent, level.nodes, [...level.edges, created]) ?? doc;
 }
 
 /**
@@ -853,6 +971,7 @@ export function describe(doc: CanvasDoc | null, parent: string | null = null): s
 	}
 	const lines = [
 		`画布目标：${canvas.goal || "（没写）"}`,
+		...(canvas.layout ? [`建议视图：${canvas.layout}`] : []),
 		`节点 ${canvas.nodes.length} 个，依赖 ${canvas.edges.length} 条：`,
 	];
 	for (const node of canvas.nodes) {

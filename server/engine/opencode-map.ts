@@ -29,6 +29,7 @@
 import { TOOL_EXCERPT_CHARS, type SessionStats, type UiMessage } from "../protocol.js";
 import type { ApprovalRequest, EngineEvent, EngineMessage, EngineModelInfo } from "./port.js";
 import { missingEngineMessage } from "./engine-specs.js";
+import { fallbackCost } from "../util/pricing-index.js";
 
 type OpencodeChoice = { value: string; name?: string; description?: string; group?: string };
 
@@ -562,27 +563,92 @@ export function exportToUiMessages(exported: OpencodeExport | null | undefined):
 		if (blocks.length === 0) continue;
 		const tokens = info.tokens;
 		const endedAt = info.time?.completed;
+		const finishedTs = typeof endedAt === "number" ? endedAt : ts;
+		const modelRef = info.providerID && info.modelID ? `${info.providerID}/${info.modelID}` : undefined;
+		const usageTokens = tokens
+			? {
+					input: tokens.input ?? 0,
+					output: tokens.output ?? 0,
+					cacheRead: tokens.cache?.read ?? 0,
+					cacheWrite: tokens.cache?.write ?? 0,
+				}
+			: null;
+		const resolvedCost = usageTokens
+			? typeof info.cost === "number" && info.cost > 0
+				? info.cost
+				: fallbackCost(modelRef, usageTokens, finishedTs || Date.now())
+			: undefined;
 		messages.push({
 			id: `a-${id}`,
 			role: "assistant",
 			ts,
-			endedAt: typeof endedAt === "number" ? endedAt : ts,
+			endedAt: finishedTs,
 			blocks,
-			...(info.providerID && info.modelID ? { model: `${info.providerID}/${info.modelID}` } : {}),
-			...(tokens
+			...(modelRef ? { model: modelRef } : {}),
+			...(usageTokens
 				? {
 						usage: {
-							input: tokens.input ?? 0,
-							output: tokens.output ?? 0,
-							cacheRead: tokens.cache?.read ?? 0,
-							cacheWrite: tokens.cache?.write ?? 0,
-							...(typeof info.cost === "number" ? { cost: info.cost } : {}),
+							...usageTokens,
+							...(resolvedCost !== undefined ? { cost: resolvedCost } : {}),
 						},
 					}
 				: {}),
 		});
 	}
 	return messages;
+}
+
+/**
+ * 计算 OpenCode 原生分叉 `session.fork({ sessionID, before })` 所需的排他截断边界 `before`：
+ *   - OpenCode 1.19 的 `before` 参数语义是**排他（exclusive）**：保留 `before` 之前的全部消息，缺省 = 整条会话；
+ *   - `exportToUiMessages` 生成的界面消息 id 形如 `a-<info.id>` 或 `u-<info.id>`；
+ *   - 若点击的是最后一条消息（其后不再有消息），返回 `beforeId: null`（走整会话 fork），并附带裁剪后的导出副本供秒级渲染。
+ */
+export function resolveOpencodeForkTarget(
+	exported: OpencodeExport | null | undefined,
+	leafUiMessageId?: string,
+): { beforeId: string | null; slicedExport: OpencodeExport } {
+	const normalized = normalizeExport(exported);
+	const messages = normalized?.messages ?? [];
+	if (!normalized || messages.length === 0) {
+		throw new Error("这条会话还没有已落库的对话记录，不能从它派生分支");
+	}
+	if (!leafUiMessageId) {
+		return { beforeId: null, slicedExport: normalized };
+	}
+
+	const rawId = leafUiMessageId.replace(/^[au]-/, "").trim();
+	let targetIndex = messages.findIndex((msg) => msg.info?.id === rawId);
+	if (targetIndex < 0) {
+		const ui = exportToUiMessages(normalized);
+		const uiIdx = ui.findIndex((msg) => msg.id === leafUiMessageId);
+		if (uiIdx >= 0) {
+			const mappedRawId = ui[uiIdx]!.id.replace(/^[au]-/, "").trim();
+			targetIndex = messages.findIndex((msg) => msg.info?.id === mappedRawId);
+		}
+	}
+	if (targetIndex < 0) {
+		throw new Error("找不到要分叉的那条消息（会话可能尚未落库）");
+	}
+
+	let beforeId: string | null = null;
+	let cutExclusive = messages.length;
+	for (let i = targetIndex + 1; i < messages.length; i += 1) {
+		const nextId = messages[i]?.info?.id;
+		if (typeof nextId === "string" && nextId.trim() !== "") {
+			beforeId = nextId.trim();
+			cutExclusive = i;
+			break;
+		}
+	}
+
+	return {
+		beforeId,
+		slicedExport: {
+			...normalized,
+			messages: messages.slice(0, cutExclusive),
+		},
+	};
 }
 
 /** export JSON → 引擎转录（只留正文） */
@@ -641,6 +707,8 @@ export function exportStats(exported: OpencodeExport | null | undefined): Sessio
 		totalTokens: 0,
 		contextTokens: 0,
 	};
+	let totalCost = 0;
+	let hasCost = false;
 	for (const message of normalizeExport(exported)?.messages ?? []) {
 		const role = message.info?.role;
 		if (role === "user") {
@@ -670,7 +738,19 @@ export function exportStats(exported: OpencodeExport | null | undefined): Sessio
 		stats.totalTokens += tokens.total ?? input + output + cacheRead + cacheWrite;
 		// 最后一条 assistant 的输入侧 = 当前上下文占用
 		stats.contextTokens = input + cacheRead;
+		const info = message.info ?? {};
+		const modelRef = info.providerID && info.modelID ? `${info.providerID}/${info.modelID}` : undefined;
+		const ts = typeof info.time?.completed === "number" ? info.time.completed : (info.time?.created ?? Date.now());
+		const stepCost =
+			typeof info.cost === "number" && info.cost > 0
+				? info.cost
+				: fallbackCost(modelRef, { input, output, cacheRead, cacheWrite }, ts || Date.now());
+		if (stepCost !== undefined) {
+			totalCost += stepCost;
+			hasCost = true;
+		}
 	}
+	if (hasCost && totalCost > 0) stats.cost = totalCost;
 	return stats;
 }
 

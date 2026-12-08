@@ -30,8 +30,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createDshClient, type DshClient } from "./dsh-transport.js";
 import { withProbeCwd } from "./catalog-probe.js";
-import { deleteDshSession, locateSessionFile, readSessionHeader, readSessionLog } from "./dsh-log.js";
-import { logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
+import {
+	deleteDshSession,
+	extractDshSystemPrompt,
+	forkDshSessionLog,
+	locateSessionFile,
+	readSessionHeader,
+	readSessionLog,
+	renameDshSession,
+} from "./dsh-log.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
+import { lastTurnUsageFromLog, logToTranscript, logToUiMessages, statsFromLog } from "./dsh-history.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
@@ -75,7 +84,10 @@ type DshEngineOptions = {
 	/** 新会话优先用的模型路由（`provider/model`），默认挑账号路由 */
 	model?: string | null;
 	subagentPolicy?: () => SubagentPolicy;
+	/** 首轮尚未落盘时返回工作台注入到 dsh `--patch` 里的附加系统提示词 */
+	systemPromptFallback?: () => string;
 	mcpServers?: (conversationId: string) => unknown[];
+	aliasSession?: (fromId: string, toId: string) => void;
 	log?: (text: string) => void;
 };
 
@@ -311,12 +323,44 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 		async createSession(sessionOptions: EngineSessionOptions) {
 			const isolated = sessionOptions.ephemeral === true || sessionOptions.readOnly === true;
 			const mcpServers = isolated ? [] : (options.mcpServers?.(sessionOptions.sessionId) ?? []);
+
+			// ── 原生日志分叉：截取 v4.jsonl.zstd 至点击轮次 turn/end 写出新会话目录，续聊时由 ACP `session/resume` 接管 ──
+			if (sessionOptions.fork) {
+				const sourceId = sessionOptions.fork.sourceSessionId;
+				const sourceBinding = bindingOf(sourceId);
+				const sourceEngineId = sourceBinding?.sessionId ?? sourceId;
+				const sourceFile = logFileOf(sourceBinding, sourceId);
+				if (!sourceFile) {
+					throw new Error("找不到 DSH 源会话的日志文件（会话可能尚未落盘）");
+				}
+				const { sessionId: forkedId, sessionFile } = forkDshSessionLog({
+					sessionRoot: sessionsRoot,
+					dshHome: home,
+					sourceFile,
+					sourceSessionId: sourceEngineId,
+					cwd: sessionOptions.workspace,
+					leafUiMessageId: sessionOptions.fork.leafId,
+				});
+				if (!isolated) options.aliasSession?.(sessionOptions.sessionId, forkedId);
+				const forkedBinding: Binding = {
+					sessionId: forkedId,
+					cwd: sessionOptions.workspace,
+					live: false,
+					config: [],
+				};
+				bindings.set(forkedId, forkedBinding);
+				bySession.set(forkedId, forkedId);
+				return { sessionPath: sessionFile, engineSessionId: forkedId, sessionId: forkedId };
+			}
+
 			const created = await client.request<{ sessionId?: string; configOptions?: DshConfigOption[] }>("session/new", {
 				cwd: sessionOptions.workspace,
 				mcpServers,
 			});
 			const sessionId = created?.sessionId;
 			if (!sessionId) throw new Error("dsh 没有返回 sessionId");
+			const canonicalId = isolated ? sessionOptions.sessionId : sessionId;
+			if (!isolated) options.aliasSession?.(sessionOptions.sessionId, sessionId);
 			const binding: Binding = {
 				sessionId,
 				cwd: sessionOptions.workspace,
@@ -324,8 +368,8 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 				...(sessionOptions.ephemeral ? { ephemeral: true } : {}),
 				config: created.configOptions ?? [],
 			};
-			bindings.set(sessionOptions.sessionId, binding);
-			bySession.set(sessionId, sessionOptions.sessionId);
+			bindings.set(canonicalId, binding);
+			bySession.set(sessionId, canonicalId);
 
 			// 默认模型：优先「账号路由」，否则第一次 prompt 会报 no API key（见 pickDefaultModelValue）
 			const wanted = pickDefaultModelValue(binding.config, options.model);
@@ -335,10 +379,14 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 					(model) => modelValueFor(binding.config, model.id) === wanted,
 				);
 				if (!current || (wantedId && wantedId.id !== current)) {
-					await setOption(sessionOptions.sessionId, "model", wanted);
+					await setOption(canonicalId, "model", wanted);
 				}
 			}
-			return { sessionPath: null, engineSessionId: sessionId };
+			return {
+				sessionPath: null,
+				engineSessionId: sessionId,
+				...(isolated ? {} : { sessionId }),
+			};
 		},
 
 		async openSession(openOptions: EngineOpenOptions) {
@@ -388,6 +436,26 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 					// 一轮跑很久是正常的（有工具调用）：给 30 分钟，别用默认 30 秒掐掉
 					{ timeoutMs: 30 * 60 * 1000 },
 				);
+				if (!binding.ephemeral && !turn.ended) {
+					const file = logFileOf(binding, sessionId);
+					if (file) {
+						try {
+							const turnInfo = lastTurnUsageFromLog(readSessionLog(file));
+							if (turnInfo?.model) onEvent({ type: "model", model: turnInfo.model });
+							if (
+								turnInfo &&
+								(turnInfo.usage.input > 0 ||
+									turnInfo.usage.output > 0 ||
+									turnInfo.usage.cacheRead > 0 ||
+									turnInfo.usage.cacheWrite > 0)
+							) {
+								onEvent({ type: "usage", ...turnInfo.usage, final: true });
+							}
+						} catch {
+							// 日志尚未刷完或不可读时不阻塞回合正常收尾
+						}
+					}
+				}
 				const reason = stopReasonToTurnEnd(result?.stopReason);
 				if (!binding.ephemeral) subagents.onTurnEnd(sessionId, reason);
 				if (!turn.ended) onEvent({ type: "turn_end", reason });
@@ -514,11 +582,60 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			return logToTranscript(readSessionLog(file));
 		},
 
+		async readSystemPrompt(sessionId) {
+			const binding = bindingOf(sessionId);
+			const file = logFileOf(binding, sessionId);
+			if (file) {
+				try {
+					const prompt = extractDshSystemPrompt(readSessionLog(file));
+					if (prompt) return prompt;
+				} catch {
+					// 日志尚在写入或不可读时走下方兜底展示
+				}
+			}
+			if (!binding && !file) return null;
+			const injected = options.systemPromptFallback?.().trim() ?? "";
+			const contextFiles = collectContextFiles(binding?.cwd, {
+				workspaceFiles: ["AGENTS.md", "CLAUDE.md"],
+			});
+			const fallback = formatPromptSections([
+				{
+					title: "说明",
+					body: "本会话尚未产生首轮系统消息落盘（session.v4.jsonl.zstd），发出第一条消息后此处将直接展示 DeepSeek Harness 实际发给模型的完整系统提示词。",
+				},
+				{ title: "工作台注入的附加系统提示词 (dsh --patch)", body: injected },
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+			]);
+			return fallback !== "" ? fallback : null;
+		},
+
 		/** 用量统计：四桶来自 `assistant/message.data.usage`，不依赖 ACP 的 usage_update */
 		async sessionStats(sessionId) {
 			const file = logFileOf(bindingOf(sessionId), sessionId);
 			if (!file) return null;
 			return statsFromLog(readSessionLog(file));
+		},
+
+		/** 原生改名：若会话处于活跃写锁先 park 释放，再向 v4 日志追加 `session/title` 帧并同步投影缓存 */
+		async renameSession(handle, name) {
+			if (!/^[A-Za-z0-9_-]{8,120}$/.test(handle)) {
+				throw new Error(`非法的 DSH 会话 id：${handle}`);
+			}
+			const ownerId = bySession.get(handle) ?? handle;
+			if (active.has(ownerId) || active.has(handle)) {
+				throw new Error("本轮回复正在进行中，请等回复结束后再改名");
+			}
+			const binding = bindings.get(ownerId) ?? bindings.get(handle) ?? null;
+			if (binding?.live) {
+				await this.parkSession?.(ownerId);
+			}
+			renameDshSession({
+				sessionRoot: sessionsRoot,
+				dshHome: home,
+				sessionId: handle,
+				cwd: binding?.cwd || undefined,
+				title: name,
+			});
 		},
 
 		/** 删除 DSH 会话目录及投影缓存（先释放当前进程的活跃句柄，避免写回） */

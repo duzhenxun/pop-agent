@@ -20,8 +20,15 @@ type ForkResult =
  * 把界面里的 `UiMessage.id` 换算成引擎持久化转录里的真实 entry id。
  *
  * 刚聊完的新回合还没切走重载时，前端手里拿着的是宿主临时生成的 `msg-*` id，
- * 而不是引擎会话树里的 entry id；直接拿它去 `getEntry` 会查不到。
- * 若在 `persisted` 里直接命中就原样返回；否则按「当前界面里同角色第 N 条非空消息」对齐到真实 entry id。
+ * 而不是引擎会话树里的 entry id；直接拿它去引擎查会查不到。
+ *
+ * 为什么不能只按「第 N 个 assistant 气泡」硬数：
+ *   - 一旦发生过原生插队（`steer`），内存里是 `[U1, A1, U_steer]`（1 个 assistant），
+ *     而持久化转录里会被拆成 `[U1, A1_part1, U_steer, A1_part2]`（2 个 assistant）；
+ *     硬数 assistant 序号会让点 `A1` 只截到插队前，点 `A2` 截到 `A1_part2`（整整少一轮）！
+ *   - 正确锚点是**用户消息边界**（包含紧跟在 `A` 后面且标了 `steer: true` 的插队用户消息）：
+ *     统计截至本轮结束共有 `userCount` 条非空用户消息，在 `persisted` 中找到第 `userCount + 1` 条
+ *     用户消息之前的**最后一条** assistant 消息，即本轮真正回答完毕的位置。
  */
 export function resolvePersistedMessageId(
 	messageId: string | undefined,
@@ -33,6 +40,70 @@ export function resolvePersistedMessageId(
 	const index = uiMessages.findIndex((message) => message.id === messageId);
 	if (index < 0) return messageId;
 	const target = uiMessages[index]!;
+
+	if (target.role === "user") {
+		let userOrdinal = 0;
+		for (let i = 0; i < index; i += 1) {
+			const candidate = uiMessages[i];
+			if (candidate && candidate.role === "user" && candidate.blocks.length > 0) userOrdinal += 1;
+		}
+		let seen = 0;
+		for (const candidate of persisted) {
+			if (candidate.role === "user") {
+				if (seen === userOrdinal) return candidate.id;
+				seen += 1;
+			}
+		}
+		return messageId;
+	}
+
+	// assistant：先看是不是整段会话里最后一条非空回复（最常见：直接在最新回复下点分叉）
+	let hasLaterAssistant = false;
+	let hasLaterNonSteerUser = false;
+	let scanAfterSteer = index + 1;
+	while (scanAfterSteer < uiMessages.length && uiMessages[scanAfterSteer]?.role === "user" && uiMessages[scanAfterSteer]?.steer) {
+		scanAfterSteer += 1;
+	}
+	for (let i = scanAfterSteer; i < uiMessages.length; i += 1) {
+		const item = uiMessages[i];
+		if (!item || item.blocks.length === 0) continue;
+		if (item.role === "assistant") hasLaterAssistant = true;
+		if (item.role === "user") hasLaterNonSteerUser = true;
+	}
+	if (!hasLaterAssistant && !hasLaterNonSteerUser) {
+		for (let i = persisted.length - 1; i >= 0; i -= 1) {
+			if (persisted[i]?.role === "assistant") return persisted[i]!.id;
+		}
+	}
+
+	// 按用户消息边界（含紧跟在本条 assistant 后的 steer 用户消息）切出本轮在 persisted 中的终点
+	let userCountThroughTurn = 0;
+	for (let i = 0; i < scanAfterSteer; i += 1) {
+		const candidate = uiMessages[i];
+		if (candidate && candidate.role === "user" && candidate.blocks.length > 0) {
+			userCountThroughTurn += 1;
+		}
+	}
+	if (userCountThroughTurn > 0) {
+		let seenUsers = 0;
+		let endExclusive = persisted.length;
+		for (let i = 0; i < persisted.length; i += 1) {
+			if (persisted[i]?.role === "user") {
+				seenUsers += 1;
+				if (seenUsers > userCountThroughTurn) {
+					endExclusive = i;
+					break;
+				}
+			}
+		}
+		for (let i = endExclusive - 1; i >= 0; i -= 1) {
+			const item = persisted[i];
+			if (!item) continue;
+			if (item.role === "assistant") return item.id;
+		}
+	}
+
+	// 兜底：无前置用户消息时退回同角色序号对齐
 	let roleOrdinal = 0;
 	for (let i = 0; i < index; i += 1) {
 		const candidate = uiMessages[i];
@@ -111,7 +182,11 @@ export function createForkSession(deps: {
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			deps.notice(`派生分支会话失败：${message}`, "error");
+			if (message.includes("仅支持整会话分叉")) {
+				deps.notice(message, "warn");
+			} else {
+				deps.notice(`派生分支会话失败：${message}`, "error");
+			}
 			return { ok: false, error: { code: "session.fork_failed", message } };
 		}
 

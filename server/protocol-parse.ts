@@ -91,9 +91,17 @@ function nonEmptyString(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0;
 }
 
-/** 连线的端点只能落在卡片的左右两条边上 */
-function sideOf(value: unknown): "left" | "right" | null {
-	return value === "left" || value === "right" ? value : null;
+/** 连线的端点可落在卡片的四条边上 */
+function sideOf(value: unknown): "top" | "right" | "bottom" | "left" | null {
+	return value === "top" || value === "right" || value === "bottom" || value === "left" ? value : null;
+}
+
+/** 锚点沿边偏移：合法值夹在 [0.05, 0.95]；null 表示显式复位到中点 */
+function edgeOffsetOf(value: unknown): number | null | undefined {
+	if (value === undefined) return undefined;
+	if (value === null) return null;
+	if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+	return Math.round(Math.max(0.05, Math.min(0.95, value)) * 1000) / 1000;
 }
 
 /** 画布写操作的公共校验：会话 id 必须是字符串，节点 id 只收安全字符（与 canvas.ts 一致） */
@@ -162,14 +170,19 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 
 	if (type === "fork_session") {
 		if (!isRecord(raw.payload)) return null;
-		const { conversationId, messageId } = raw.payload;
+		const { conversationId, messageId, startMessageId } = raw.payload;
 		if (!nonEmptyString(conversationId)) return null;
-		// messageId 可缺省（= 源会话当前叶子）；给了就必须是非空串
+		// messageId / startMessageId 均可缺省；给了就必须是非空串
 		if (messageId !== undefined && !nonEmptyString(messageId)) return null;
+		if (startMessageId !== undefined && !nonEmptyString(startMessageId)) return null;
 		return {
 			id,
 			type: "fork_session",
-			payload: messageId === undefined ? { conversationId } : { conversationId, messageId },
+			payload: {
+				conversationId,
+				...(messageId === undefined ? {} : { messageId }),
+				...(startMessageId === undefined ? {} : { startMessageId }),
+			},
 		};
 	}
 
@@ -469,7 +482,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		};
 	}
 
-	// 用户手画的依赖线：两端都是节点 id（和 canvas_move 里的 id 同一条规矩），自己连自己一律不收
+	// 用户手画/调整依赖线：两端都是节点 id（和 canvas_move 里的 id 同一条规矩），自己连自己一律不收
 	if (type === "canvas_link" || type === "canvas_unlink") {
 		const conversationId = payload.conversationId;
 		if (!nonEmptyString(conversationId)) return null;
@@ -481,19 +494,49 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		if (!CANVAS_NODE_ID.test(fromId) || !CANVAS_NODE_ID.test(toId) || fromId === toId) return null;
 		const parent = optionalParent(payload.parent);
 		if (!parent.ok) return null;
-		const fromSide = sideOf(payload.fromSide);
-		const toSide = sideOf(payload.toSide);
-		const body = {
-			conversationId: conversationId.trim(),
-			from: fromId,
-			to: toId,
-			...(fromSide === null ? {} : { fromSide }),
-			...(toSide === null ? {} : { toSide }),
-			...(parent.parent === undefined ? {} : { parent: parent.parent }),
+		if (type === "canvas_unlink") {
+			return {
+				id,
+				type: "canvas_unlink",
+				payload: {
+					conversationId: conversationId.trim(),
+					from: fromId,
+					to: toId,
+					...(parent.parent === undefined ? {} : { parent: parent.parent }),
+				},
+			};
+		}
+		const fromSide = payload.fromSide === null ? null : sideOf(payload.fromSide);
+		const toSide = payload.toSide === null ? null : sideOf(payload.toSide);
+		const fromOffset = edgeOffsetOf(payload.fromOffset);
+		const toOffset = edgeOffsetOf(payload.toOffset);
+		const resetCurve = payload.resetCurve === true ? true : undefined;
+		let replaceFrom: string | undefined;
+		let replaceTo: string | undefined;
+		if (payload.replaceFrom !== undefined || payload.replaceTo !== undefined) {
+			if (!nonEmptyString(payload.replaceFrom) || !nonEmptyString(payload.replaceTo)) return null;
+			const rf = payload.replaceFrom.trim();
+			const rt = payload.replaceTo.trim();
+			if (!CANVAS_NODE_ID.test(rf) || !CANVAS_NODE_ID.test(rt) || rf === rt) return null;
+			replaceFrom = rf;
+			replaceTo = rt;
+		}
+		return {
+			id,
+			type: "canvas_link",
+			payload: {
+				conversationId: conversationId.trim(),
+				from: fromId,
+				to: toId,
+				...(payload.fromSide === null ? { fromSide: null } : fromSide === null ? {} : { fromSide }),
+				...(payload.toSide === null ? { toSide: null } : toSide === null ? {} : { toSide }),
+				...(fromOffset === undefined ? {} : { fromOffset }),
+				...(toOffset === undefined ? {} : { toOffset }),
+				...(resetCurve === undefined ? {} : { resetCurve }),
+				...(replaceFrom === undefined ? {} : { replaceFrom, replaceTo }),
+				...(parent.parent === undefined ? {} : { parent: parent.parent }),
+			},
 		};
-		return type === "canvas_link"
-			? { id, type: "canvas_link", payload: body }
-			: { id, type: "canvas_unlink", payload: body };
 	}
 
 	// 拖线的弧度：`curve: null` = 复位成默认形状

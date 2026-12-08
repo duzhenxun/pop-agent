@@ -17,6 +17,13 @@ export type CronDraft = {
 	sessionId: string;
 	/** 仅 agent 任务：指定模型；空 = 跟随默认（续跑时沿用该会话原来的模型） */
 	model: string;
+	/**
+	 * 所属 Agent（新建时默认当前激活的那个，可以改）。
+	 *
+	 * 任务绑的是那个 Agent 的会话与模型：换 Agent 就得换会话，所以编辑器里改它会清空已选会话。
+	 * 运行也只在这个 Agent 激活时才发生。
+	 */
+	agent: string;
 };
 
 /** 表单里的候选：已有会话 / 可选模型（`GET /api/cron/options`） */
@@ -24,7 +31,11 @@ export type CronOptions = {
 	sessions: Array<{ id: string; title: string; workspace: string; model: string | null }>;
 	models: Array<{ id: string; label: string }>;
 };
-export type CronJob = CronDraft & { id: string; nextRunAt: string | null };
+export type CronJob = CronDraft & {
+	id: string;
+	nextRunAt: string | null;
+	/** 所属 agent：这条任务只在它激活时运行 */ agent: string;
+};
 export type CronRun = {
 	id: string;
 	jobId: string;
@@ -36,8 +47,20 @@ export type CronRun = {
 	result?: string;
 	error?: string;
 };
-/** 任务与运行历史是**按引擎分开存**的：这份快照只包含当前引擎那一份 */
-export type CronState = { engine: string; jobs: CronJob[]; runs: CronRun[]; workspaces: string[] };
+/** 运行历史带归属（同一个任务 id 只会在一个 agent 下，跑起来才知道属于谁） */
+export type CronSnapshotRun = CronRun & { agent: string };
+/**
+ * 任务与运行历史按 Agent 分文件存（`cron/<agent>.json`），但这份快照**汇总了所有 Agent**：
+ * 面板上一眼看全，每条都带 `agent`；`agent` 这个字段是「当前激活的 Agent」。
+ */
+export type CronState = {
+	agent: string;
+	/** 磁盘上出现过的所有 Agent（当前这个排第一） */
+	agents: string[];
+	jobs: CronJob[];
+	runs: CronSnapshotRun[];
+	workspaces: string[];
+};
 /**
  * 编辑器里的「计划」选项：既包括「具体钟点」（每天 / 工作日 / 每周 / 每月），
  * 也包括「隔多久跑一次」（每隔几分钟 / 几小时）。它们最终都落成**一个五字段表达式**，
@@ -66,11 +89,11 @@ export const CRON_EVERY_MAX_HOURS = 23;
 
 /** Explicitly pick draft fields: PUT also needs the entire draft when toggling enabled. */
 export function cronDraft(job: CronDraft): CronDraft {
-	const { name, workspace, prompt, expression, timezone, enabled, mode, allowWrites, sessionId, model } = job;
-	return { name, workspace, prompt, expression, timezone, enabled, mode, allowWrites, sessionId, model };
+	const { name, workspace, prompt, expression, timezone, enabled, mode, allowWrites, sessionId, model, agent } = job;
+	return { name, workspace, prompt, expression, timezone, enabled, mode, allowWrites, sessionId, model, agent };
 }
 
-export function newCronDraft(workspace = ""): CronDraft {
+export function newCronDraft(workspace = "", agent = ""): CronDraft {
 	return {
 		name: "",
 		workspace,
@@ -82,6 +105,7 @@ export function newCronDraft(workspace = ""): CronDraft {
 		allowWrites: false,
 		sessionId: "",
 		model: "",
+		agent,
 	};
 }
 
@@ -96,7 +120,14 @@ const pad2 = (value: number): string => String(value).padStart(2, "0");
 export function cronPreset(expression: string): CronSchedule {
 	const empty: CronSchedule = { preset: "advanced", time: "09:00", weekday: "1", every: "5", dayOfMonth: "1" };
 	const [minute, hour, day, month, weekday, extra] = expression.trim().split(/\s+/);
-	if (extra || minute === undefined || hour === undefined || day === undefined || month === undefined || weekday === undefined)
+	if (
+		extra ||
+		minute === undefined ||
+		hour === undefined ||
+		day === undefined ||
+		month === undefined ||
+		weekday === undefined
+	)
 		return empty;
 	if (month !== "*") return empty;
 	const isNum = (value: string) => /^\d{1,2}$/.test(value);
@@ -104,13 +135,15 @@ export function cronPreset(expression: string): CronSchedule {
 	// 每隔 N 分钟：`*/N * * * *`
 	if (/^\*\/\d{1,2}$/.test(minute) && hour === "*" && day === "*" && weekday === "*") {
 		const every = Number(minute.slice(2));
-		if (every >= CRON_EVERY_MIN && every <= CRON_EVERY_MAX_MINUTES) return { ...empty, preset: "minutes", every: String(every) };
+		if (every >= CRON_EVERY_MIN && every <= CRON_EVERY_MAX_MINUTES)
+			return { ...empty, preset: "minutes", every: String(every) };
 		return empty;
 	}
 	// 每隔 N 小时：`0 */N * * *`
 	if (minute === "0" && /^\*\/\d{1,2}$/.test(hour) && day === "*" && weekday === "*") {
 		const every = Number(hour.slice(2));
-		if (every >= CRON_EVERY_MIN && every <= CRON_EVERY_MAX_HOURS) return { ...empty, preset: "hours", every: String(every) };
+		if (every >= CRON_EVERY_MIN && every <= CRON_EVERY_MAX_HOURS)
+			return { ...empty, preset: "hours", every: String(every) };
 		return empty;
 	}
 	if (!isNum(minute) || !isNum(hour) || Number(minute) > 59 || Number(hour) > 23) return empty;
@@ -189,8 +222,9 @@ export async function fetchCron(signal?: AbortSignal): Promise<CronState> {
 	return (await request("", "GET", undefined, signal)).json();
 }
 
-export async function fetchCronOptions(signal?: AbortSignal): Promise<CronOptions> {
-	return (await request("/options", "GET", undefined, signal)).json();
+export async function fetchCronOptions(agent?: string, signal?: AbortSignal): Promise<CronOptions> {
+	const query = agent ? `?agent=${encodeURIComponent(agent)}` : "";
+	return (await request(`/options${query}`, "GET", undefined, signal)).json();
 }
 
 export async function previewCron(expression: string, timezone: string, signal?: AbortSignal): Promise<string[]> {
@@ -212,8 +246,8 @@ export async function deleteCron(id: string, signal?: AbortSignal): Promise<void
 	await request(`/jobs/${encodeURIComponent(id)}`, "DELETE", undefined, signal);
 }
 
-export async function runCron(id: string, signal?: AbortSignal): Promise<void> {
-	await request(`/jobs/${encodeURIComponent(id)}/run`, "POST", undefined, signal);
+export async function runCron(id: string, signal?: AbortSignal): Promise<CronRun> {
+	return (await request(`/jobs/${encodeURIComponent(id)}/run`, "POST", undefined, signal)).json();
 }
 
 /** 运行记录里的时间：`11-02 19:42`（本地时区，纯数字好扫，中英宽度一致） */
@@ -222,9 +256,7 @@ export function cronTime(iso: string | undefined, withWeekday = false): string {
 	const date = new Date(iso);
 	if (Number.isNaN(date.getTime())) return iso;
 	const pad = (value: number) => String(value).padStart(2, "0");
-	const weekday = withWeekday
-		? ` ${new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(date)}`
-		: "";
+	const weekday = withWeekday ? ` ${new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(date)}` : "";
 	return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}${weekday} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 

@@ -13,6 +13,7 @@
  * 按可配置的延迟把事件吐出来（`chunkDelayMs: 0` 时同步返回）。
  */
 import type { ApprovalHandler, EngineEvent, EngineMessage, EnginePort, EngineSessionOptions } from "./port.js";
+import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 
 type FakePlanStep =
 	| { kind: "text"; text: string }
@@ -316,6 +317,21 @@ export function createFakeEngine(options: FakeEngineOptions = {}): FakeEngine {
 
 		async readTranscript(sessionId: string) {
 			return [...(sessions.get(sessionId)?.transcript ?? [])];
+		},
+
+		async readSystemPrompt(sessionId: string) {
+			const record = sessions.get(sessionId);
+			if (!record) return null;
+			const contextFiles = collectContextFiles(record.workspace, {
+				workspaceFiles: ["AGENTS.md"],
+			});
+			return formatPromptSections([
+				{
+					title: "Fake Engine System Prompt",
+					body: `Fake scripted test engine (zero-token).\nWorking directory: ${record.workspace || "(unknown)"}`,
+				},
+				{ title: "上下文指令文件", body: formatContextFiles(contextFiles) },
+			]);
 		},
 
 		setApprovalHandler(handler: ApprovalHandler) {

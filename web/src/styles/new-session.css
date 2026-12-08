@@ -25,7 +25,9 @@
 	min-width: 0;
 	max-width: 200px;
 	padding: 1px 7px;
-	border: 1px solid color-mix(in srgb, var(--border-strong) 55%, var(--border));
+	/* 跟 `.tool-chip` 一样**不画描边**（用户 2026-12-08：「输入框上面这些功能，可以不用描边了」）：
+	   留 1px `transparent` 占位而不是删 `border` —— 删了会少 2px，跟旁边那颗模型胶囊的高度/基线就对不上 */
+	border: 1px solid transparent;
 	border-radius: 7px;
 	background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
 	color: var(--text-dim);
@@ -41,7 +43,6 @@
 
 .new-scope-chip:hover {
 	background: var(--bg-elev-2);
-	border-color: var(--accent-dim);
 	color: var(--text);
 }
 
@@ -64,14 +65,16 @@
 		background: color-mix(in srgb, var(--accent) 18%, transparent);
 	}
 	100% {
-		border-color: var(--border-strong);
+		/* 闪完回到「没有描边」的家底（不能再写回 border-strong —— 那会让这颗胶囊闪完
+		   比旁边那颗多出一圈框） */
+		border-color: transparent;
 	}
 }
 
 @media (prefers-reduced-motion: reduce) {
 	.new-scope-chip-flash {
 		animation: none;
-		border-color: var(--accent);
+		border-color: transparent;
 		background: color-mix(in srgb, var(--accent) 14%, transparent);
 	}
 }
@@ -102,7 +105,6 @@
 }
 
 .new-scope-chip-static:hover {
-	border-color: var(--border-strong);
 	color: var(--text);
 }
 

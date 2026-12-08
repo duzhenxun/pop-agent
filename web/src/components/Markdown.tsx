@@ -228,6 +228,20 @@ function UrlLink({ href, children }: { href: string; children: ReactNode }) {
 	);
 }
 
+/**
+ * 判断行内反引号内容是否应退化为「无底色等宽文字」，避免满屏灰块像「划重点」：
+ *   - 含中文（如 commit 标题、中文标签）→ 不铺底；
+ *   - 超过 36 字符的长串（如长服务名、长说明）→ 不铺底；
+ *   - 纯字母/数字短词（如 `gray`、`dzx`、`5baeb530`、`true`）→ 不铺底，仅保留命令/表达式/带符号的短代码轻底色。
+ */
+function isPlainInlineCode(raw: string): boolean {
+	const s = raw.trim();
+	if (s === "" || s.length > 36) return true;
+	if (/[\u4e00-\u9fff]/.test(s)) return true;
+	if (/^[A-Za-z0-9]+$/.test(s)) return true;
+	return false;
+}
+
 /** 行内代码组件：放在独立函数组件里才能读 InsideLinkContext */
 function MarkdownCode({
 	className,
@@ -270,8 +284,10 @@ function MarkdownCode({
 				</button>
 			);
 		}
+		const plain = isPlainInlineCode(text);
+		const codeClass = plain ? (className ? `${className} md-code-plain` : "md-code-plain") : className;
 		return (
-			<code className={className} {...rest}>
+			<code className={codeClass} {...rest}>
 				{children}
 			</code>
 		);

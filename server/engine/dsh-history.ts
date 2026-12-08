@@ -13,6 +13,7 @@
 import { TOOL_EXCERPT_CHARS, type SessionStats, type UiMessage } from "../protocol.js";
 import type { EngineMessage } from "./port.js";
 import { isInternalUserMessage, type DshSessionLog } from "./dsh-log.js";
+import { fallbackCost } from "../util/pricing-index.js";
 
 /** 取 content[] 里的文本（user 消息与工具结果共用） */
 function textOf(blocks: unknown): string {
@@ -27,6 +28,35 @@ function textOf(blocks: unknown): string {
 
 /** 一个 assistant/message 的 message 里可能出现的块 */
 type AssistantBlock = { type?: string; text?: string; id?: string; name?: string; arguments?: string };
+
+type AssistantMessageRecord = {
+	id?: string;
+	content?: AssistantBlock[];
+	model?: string;
+	source?: {
+		provider?: unknown;
+		model?: unknown;
+		replayState?: { response?: { model?: unknown } };
+	};
+};
+
+/** 从 DSH v4 `assistant/message.data.message` 还原 `provider/model`（原生放在 `source.{provider,model}`） */
+function assistantModelOf(message: AssistantMessageRecord | undefined): string | undefined {
+	if (!message) return undefined;
+	if (typeof message.model === "string" && message.model.trim() !== "") return message.model.trim();
+	const rawModel =
+		typeof message.source?.model === "string" && message.source.model.trim() !== ""
+			? message.source.model.trim()
+			: typeof message.source?.replayState?.response?.model === "string"
+				? message.source.replayState.response.model.trim()
+				: "";
+	if (!rawModel) return undefined;
+	const provider =
+		typeof message.source?.provider === "string" && message.source.provider.trim() !== ""
+			? message.source.provider.trim()
+			: "";
+	return provider ? `${provider}/${rawModel}` : rawModel;
+}
 
 /** 日志 → 对话区消息（历史回放）。工具块先立成 running，由 tool/result 收口 */
 export function logToUiMessages(log: DshSessionLog): UiMessage[] {
@@ -47,7 +77,7 @@ export function logToUiMessages(log: DshSessionLog): UiMessage[] {
 			continue;
 		}
 		if (event.type === "assistant/message") {
-			const message = event.data?.message as { id?: string; content?: AssistantBlock[]; model?: string } | undefined;
+			const message = event.data?.message as AssistantMessageRecord | undefined;
 			if (!message) continue;
 			const id = message.id ?? `a-${event.seq ?? messages.length}`;
 			const blocks: UiMessage["blocks"] = [];
@@ -79,13 +109,34 @@ export function logToUiMessages(log: DshSessionLog): UiMessage[] {
 				}
 			}
 			if (blocks.length === 0) continue;
+			const model = assistantModelOf(message);
+			const rawUsage = event.data?.usage as Usage | undefined;
+			const input = number(rawUsage?.inputTokens);
+			const output = number(rawUsage?.outputTokens);
+			const cacheRead = number(rawUsage?.cacheReadTokens);
+			const cacheWrite = number(rawUsage?.cacheWriteTokens);
+			const hasUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
+			const cost = hasUsage
+				? fallbackCost(model, { input, output, cacheRead, cacheWrite }, ts || Date.now())
+				: undefined;
 			const ui: UiMessage = {
 				id: `a-${id}`,
 				role: "assistant",
 				ts,
 				endedAt: ts,
 				blocks,
-				...(typeof message.model === "string" ? { model: message.model } : {}),
+				...(model ? { model } : {}),
+				...(hasUsage
+					? {
+							usage: {
+								input,
+								output,
+								cacheRead,
+								cacheWrite,
+								...(cost === undefined ? {} : { cost }),
+							},
+						}
+					: {}),
 			};
 			messages.push(ui);
 			for (const block of blocks) if (block.kind === "tool") toolBlocks.set(block.toolCallId, { message: ui, block });
@@ -139,7 +190,7 @@ export function logToTranscript(log: DshSessionLog): EngineMessage[] {
 
 type Usage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 
-/** 日志 → 会话统计（用量来自 assistant/message.data.usage，四桶互斥） */
+/** 日志 → 会话统计（用量来自 assistant/message.data.usage，四桶互斥，并按模型目录估算花费） */
 export function statsFromLog(log: DshSessionLog): SessionStats | null {
 	const stats: SessionStats = {
 		userMessages: 0,
@@ -155,6 +206,8 @@ export function statsFromLog(log: DshSessionLog): SessionStats | null {
 		contextTokens: 0,
 	};
 	let seen = false;
+	let totalCost = 0;
+	let hasCost = false;
 	for (const event of log.events) {
 		if (event.type === "user/message") {
 			if (isInternalUserMessage(event.data)) continue;
@@ -165,7 +218,8 @@ export function statsFromLog(log: DshSessionLog): SessionStats | null {
 		if (event.type === "assistant/message") {
 			stats.assistantMessages += 1;
 			seen = true;
-			const content = (event.data?.message as { content?: AssistantBlock[] } | undefined)?.content ?? [];
+			const msgRecord = event.data?.message as AssistantMessageRecord | undefined;
+			const content = msgRecord?.content ?? [];
 			stats.toolCalls += content.filter((block) => block.type === "tool-call").length;
 			const usage = event.data?.usage as Usage | undefined;
 			if (usage) {
@@ -178,6 +232,13 @@ export function statsFromLog(log: DshSessionLog): SessionStats | null {
 				stats.cacheRead += cacheRead;
 				stats.cacheWrite += cacheWrite;
 				stats.contextTokens = input + cacheRead + cacheWrite;
+				const model = assistantModelOf(msgRecord);
+				const ts = typeof event.time === "number" ? event.time : Date.now();
+				const stepCost = fallbackCost(model, { input, output, cacheRead, cacheWrite }, ts);
+				if (stepCost !== undefined) {
+					totalCost += stepCost;
+					hasCost = true;
+				}
 			}
 			continue;
 		}
@@ -189,7 +250,44 @@ export function statsFromLog(log: DshSessionLog): SessionStats | null {
 	if (!seen) return null;
 	stats.totalMessages = stats.userMessages + stats.assistantMessages;
 	stats.totalTokens = stats.inputTokens + stats.outputTokens + stats.cacheRead + stats.cacheWrite;
+	if (hasCost && totalCost > 0) stats.cost = totalCost;
 	return stats;
+}
+
+/**
+ * 提取最后一轮（最后一条真实 `user/message` 之后的所有 `assistant/message`）的四桶用量与实际模型，
+ * 供 `dsh.ts` 在 `session/prompt` 返回后向宿主补报 `usage` 与 `model` 事件（ACP 本身不返回分桶 usage）。
+ */
+export function lastTurnUsageFromLog(log: DshSessionLog): {
+	model?: string;
+	usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+} | null {
+	let start = -1;
+	for (let index = log.events.length - 1; index >= 0; index -= 1) {
+		const event = log.events[index];
+		if (event?.type !== "user/message" || isInternalUserMessage(event.data)) continue;
+		if (textOf(event.data?.content).trim() === "") continue;
+		start = index;
+		break;
+	}
+	if (start < 0) return null;
+	const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	let model: string | undefined;
+	for (const event of log.events.slice(start + 1)) {
+		if (event.type !== "assistant/message") continue;
+		const msgModel = assistantModelOf(event.data?.message as AssistantMessageRecord | undefined);
+		if (msgModel) model = msgModel;
+		const usage = event.data?.usage as Usage | undefined;
+		if (!usage) continue;
+		total.input += number(usage.inputTokens);
+		total.output += number(usage.outputTokens);
+		total.cacheRead += number(usage.cacheReadTokens);
+		total.cacheWrite += number(usage.cacheWriteTokens);
+	}
+	if (total.input === 0 && total.output === 0 && total.cacheRead === 0 && total.cacheWrite === 0) {
+		return model ? { model, usage: total } : null;
+	}
+	return { ...(model ? { model } : {}), usage: total };
 }
 
 function number(value: unknown): number {

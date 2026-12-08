@@ -16,6 +16,10 @@
  * 见 project-icon.css 的手机那两条）—— 分两处写就会出现「手柄和边缘差几像素」的缝。 */
 .is-mobile-shell {
 	--drawer-w: clamp(260px, 76vw, 340px);
+	/* 新会话落地页的左右留白：Logo 抬头 / 输入框 / 下方模板与胶囊**共用这一个数**。
+	 * 以前是三处各写一个 12px，改一处另外两处就跟它错开一条边（用户 2026-…：「左右两边空间小点」）。
+	 * 手机一列只有 430px，12px 两边就是 24px（≈6% 屏宽）纯留白，收到 8px 才跟手机顶栏的 8px 对齐。 */
+	--mobile-gutter: 8px;
 }
 
 /* 手机壳根视口钉死：把 .app 锚定在可视化视口（--vvh / --vvtop），
@@ -160,6 +164,11 @@ html.is-mobile-shell body {
 .is-mobile-shell .composer-topbar {
 	flex-wrap: wrap;
 	gap: 4px 6px;
+	padding-top: 0;
+	/* 桌面在 820px 的列里靠这 4px 做呼吸；手机一列只有 430px，
+	 * 它 + 胶囊自己的 5px 让首颗图标离屏幕边 17px，比输入框边框（12px）还往里缩 ——
+	 * 看着就是「上面那行没跟框对齐」。手机上清掉，贴到与框同一条边线。 */
+	padding-right: 0;
 }
 
 .is-mobile-shell .composer-topbar > .composer-tools,
@@ -195,6 +204,21 @@ html.is-mobile-shell body {
 	flex-wrap: wrap;
 	gap: 4px;
 }
+
+/* 这一排的每一颗都只有字和图标，5px 的横向内边距在 430px 上放大成「一小段空白」。
+ * 收到 2px（仍留一点 hover 底色不与字相切），整行往两侧再贴 3px。
+ * 只锁在 `.is-mobile-shell` 里 —— 桌面端同一套 `.composer-topbar` 规则不动。 */
+.is-mobile-shell .composer-topbar .tool-chip,
+.is-mobile-shell .composer-topbar .new-scope-chip,
+.is-mobile-shell .composer-topbar .quick-chip {
+	padding-left: 2px;
+	padding-right: 2px;
+}
+
+/* 模型名字：手机上这条带里它最长（「DeepSeek Flash」要 111px），把项目/分支挤得只能横滑。
+ * 字号本身由 templates.css 的 `.composer-topbar .model-trigger` 统一管（桌面手机同一档，
+ * 跟着 `--chat-ui-font-size` 缩放）；下面那条 `@media (max-width: 480px)` 把它排除在外，
+ * 否则手机端会被那里的 12px 顶回去 —— 所以这里不再覆写 font-size。 */
 
 /* 状态栏的尺寸统一在 statusbar.css 里定（手机那一版是**一行 + 横滑**，高度由 `--statusbar-h` 给出），这里不再覆盖 */
 
@@ -260,17 +284,19 @@ html.is-mobile-shell body {
 
 @media (max-width: 480px) {
 	/* 「项目 · 分支」也归这一排（手机上同样显示，见 ProjectBranchChips）：
-	   字号/内边距跟隔壁的模型、模板一模一样，否则两种芯片高低不一。 */
-	.composer-tools .tool-chip,
+	   字号/内边距跟隔壁的模型、模板一模一样，否则两种芯片高低不一。
+	   模型那颗单独排除：它自己有一档更小的字号（见 templates.css），
+	   被这里的 12px 盖掉就会退回跟邻居一样大。 */
+	.composer-tools .tool-chip:not(.model-trigger),
 	.composer-tools .new-scope-chip,
 	.quick-chip {
-		font-size: 14px;
-		padding: 3px 8px;
+		font-size: 12px;
+		padding: 2px 5px;
 	}
 
 	/* 胶囊高度是锁死的（跟 .tool-chip 对齐），上下 3px padding 会把文字挤扁，这里只留横向 */
 	.quick-chip {
-		padding: 0 8px;
+		padding: 1px 5px;
 	}
 
 	/* 项目名再长也别把一屏占满：这条是横向可滑的，留半屏给后面的模型/模板 */
@@ -398,12 +424,11 @@ html.is-mobile-shell body {
 	display: none;
 }
 
-/* 弹窗（模型 / 技能 / 推送 / 子代理 / 设置 / 提示词模板）在手机上**居中**、左右各留一条 12px 灰条：
+/* 弹窗（提示词模板等）在手机上**居中**、左右各留一条 12px 灰条：
    点灰条就是落在遮罩上（关掉）。
-   早先是贴左边的抽屉式（只右边留 36px），但设置面板里两列勾选框会整体看起来偏左，
+   早先是贴左边的抽屉式（只右边留 36px），但两列勾选框会整体看起来偏左，
    所以改成两边对称 —— 灰条两侧都能点，手感也更像手机原生的居中小 sheet。
    留白写死 12px（不用 --gap）：`--gap` 现在是 0（整体栏间距归零的试验），拿来当留白会直接贴满屏。 */
-.is-mobile-shell .modal.big-modal,
 .is-mobile-shell .modal.tpl-modal,
 .is-mobile-shell .modal.tpl-editor {
 	width: calc(100vw - 24px);
@@ -423,6 +448,131 @@ html.is-mobile-shell body {
 	box-shadow: 0 12px 40px rgb(0 0 0 / 34%);
 }
 
+/* 工作台设置整页视图（语音 / 技能 / 提示词 / 推送 / 插件 / MCP / 模型 / 子代理 / 定时任务 / 电脑控制 / 远程 / 提 Bug / 设置）：
+ * 桌面端是左栏 212px + 右正文（side-panels.css）；手机端改为「整屏上下结构」：
+ * 顶栏（← 返回 + 当前页标题）→ 顶部多行紧凑导航条 → 满宽正文滚动区。 */
+.is-mobile-shell .modal-backdrop.big-modal-backdrop {
+	z-index: 60;
+	inset: var(--vvtop, 0px) 0 auto 0;
+	height: var(--vvh, 100dvh);
+	padding: 0;
+	align-items: stretch;
+	justify-content: stretch;
+	background: var(--bg);
+}
+
+.is-mobile-shell .modal.big-modal {
+	width: 100%;
+	max-width: none;
+	height: 100%;
+	max-height: none;
+	padding: 0;
+	margin: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.is-mobile-shell .big-page-header {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: calc(44px + env(safe-area-inset-top, 0px));
+	padding: env(safe-area-inset-top, 0px) 10px 0;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg);
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.is-mobile-shell .big-page-back {
+	flex: 0 0 auto;
+	min-width: 64px;
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	height: 36px;
+	padding: 0 8px 0 2px;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 14px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.is-mobile-shell .big-page-back:active {
+	background: var(--bg-elev-2);
+	color: var(--text);
+}
+
+.is-mobile-shell .big-page-back svg {
+	width: 16px;
+	height: 16px;
+	display: block;
+	flex: none;
+}
+
+.is-mobile-shell .big-page-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	font-size: 15.5px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.is-mobile-shell .big-page-title-icon {
+	width: 16px;
+	height: 16px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--accent);
+	flex: none;
+}
+
+.is-mobile-shell .big-page-title-icon svg {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+.is-mobile-shell .big-page-title-text {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.is-mobile-shell .big-page-spacer {
+	flex: 0 0 64px;
+}
+
+/* 桌面端左侧栏内的「← 返回对话」与右侧顶栏标题在手机端已由 .big-page-header 接管 */
+.is-mobile-shell .big-page-aside-back,
+.is-mobile-shell .big-modal-topbar {
+	display: none;
+}
+
+/* 左侧整页导航栏在手机端折叠为顶部区域 */
+.is-mobile-shell .big-page-aside {
+	width: 100%;
+	flex: none;
+	border-right: none;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-elev);
+	padding: 0;
+}
+
 /* 模板编辑弹窗底栏三个按钮在 390px 窄屏上并排会裁掉最右侧「填入输入框」，允许自然换行 */
 .is-mobile-shell .tpl-foot-editor {
 	flex-wrap: wrap;
@@ -434,27 +584,62 @@ html.is-mobile-shell body {
 }
 
 /*
- * 大弹窗顶部那排入口（语音 / 技能 / 推送 / 插件 / MCP / 模型 / 子代理 / 设置）：
+ * 工作台顶部那排入口（语音 / 技能 / 推送 / 插件 / MCP / 模型 / 子代理 / 设置）：
  * 手机上**换行摆成紧凑几排**，不再横向滚动（用户 2026-10-30：「手上看不全需要左右滑动」）。
  * 顺序不变（手机上不开放拖动排序，见 SortablePanelTabs.tsx）。
  */
 .is-mobile-shell .big-modal-head {
+	flex-direction: row;
 	flex-wrap: wrap;
+	align-items: center;
+	flex: none;
+	width: 100%;
+	padding: 8px 10px;
 	overflow: visible;
-	gap: 4px;
-	row-gap: 5px;
+	gap: 5px 6px;
 	cursor: default;
 }
 
-.is-mobile-shell .big-tab {
-	gap: 3px;
-	padding: 3px 7px;
+.is-mobile-shell .big-modal-head .big-tab {
+	width: auto;
+	flex: 0 0 auto;
+	gap: 4px;
+	padding: 4px 8px;
 	font-size: 13px;
+	line-height: 1.3;
+	border-radius: 7px;
+	border-color: var(--border);
+	background: var(--bg);
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.is-mobile-shell .big-modal-head .big-tab.big-tab-on {
+	color: var(--accent);
+	border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	font-weight: 600;
 }
 
 .is-mobile-shell .big-tab-icon {
 	width: 13px;
 	height: 13px;
+}
+
+.is-mobile-shell .big-tab-label {
+	flex: none;
+}
+
+/* 手机端不开放拖拽排序，隐藏每项右侧的六点拖拽手柄 */
+.is-mobile-shell .big-tab-grip {
+	display: none;
+}
+
+.is-mobile-shell .big-modal-main {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	width: 100%;
 }
 
 /*
@@ -468,7 +653,7 @@ html.is-mobile-shell body {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
 	align-self: stretch;
-	border-radius: 14px;
+	border-radius: 8px;
 	padding: 4px;
 	gap: 4px;
 }
@@ -479,7 +664,7 @@ html.is-mobile-shell body {
 }
 
 .is-mobile-shell .big-modal-body {
-	padding: 4px 2px;
+	padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0px));
 	scrollbar-gutter: auto;
 	-webkit-overflow-scrolling: touch;
 }
@@ -532,13 +717,59 @@ html.is-mobile-shell body {
 
 /* 输入框与消息的左右内边距再收一档（单栏时才收，跳过零高度的回到底部锚行） */
 .is-mobile-shell .composer-wrap:not(.jump-bottom-host) {
-	padding: 2px 10px 4px;
+	padding: 0 10px 4px;
 	gap: 4px;
 }
 
 /* 输入框离底部再收一点：桌面端 4px（app-bar.css），手机端同样 4px；加上下内边距 4px 合计约 8px */
 .is-mobile-shell .workspace > .composer-wrap {
 	margin-bottom: 4px;
+}
+
+/* 新建空白会话：手机端与桌面端保持一致的垂直居中落地页
+ * （Logo + 招呼语 → 居中输入框 → 模式条 / 提示词卡片 / 快捷入口）。
+ * 软键盘弹起视口变矮时，.main 与 .newchat-below 的 auto 外边距自然退回 0，
+ * 由 .workspace.workspace-newchat 自身顺滑竖向滚动，不裁切顶部 Logo 也不遮挡输入。 */
+.is-mobile-shell .workspace.workspace-newchat {
+	overflow-y: auto;
+	overflow-x: hidden;
+	overscroll-behavior-y: contain;
+	touch-action: pan-y;
+	-webkit-overflow-scrolling: touch;
+	gap: 8px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .main {
+	flex: 0 0 auto;
+	margin-top: auto;
+	overflow: visible;
+	padding: 14px var(--mobile-gutter, 8px) 4px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat .newchat-hero-top {
+	min-height: 0;
+	padding: 0;
+	gap: 8px;
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .composer-wrap:not(.jump-bottom-host),
+.is-mobile-shell .workspace.workspace-newchat > .notices,
+.is-mobile-shell .workspace.workspace-newchat > .error-bar,
+.is-mobile-shell .workspace.workspace-newchat > .ephemeral-banner {
+	width: min(820px, 100%);
+	margin-left: auto;
+	margin-right: auto;
+	padding: 0 var(--mobile-gutter, 8px);
+}
+
+.is-mobile-shell .workspace.workspace-newchat > .composer-wrap:not(.jump-bottom-host) {
+	margin-bottom: 0;
+}
+
+.is-mobile-shell .workspace.workspace-newchat .newchat-below {
+	margin: 2px auto auto;
+	padding: 2px var(--mobile-gutter, 8px) clamp(16px, 4vh, 36px);
+	gap: 10px;
 }
 
 /* 文件管理区在手机上默认折叠（它太占地，需要时再点开）；展开后一撑到底，见下面那段 */
@@ -552,11 +783,11 @@ html.is-mobile-shell body {
 .is-mobile-shell .composer-input {
 	/* 右侧按按钮组实测宽度让位（变量由 Composer 实测写进 .composer）；
 	 * 左边那颗麦克风由 `.composer-row` 占位（见 base.css），这里只留常规内边距。 */
-	padding: 10px calc(var(--composer-actions-w, 72px) + 12px) 10px 12px;
-	/* 16px 是 iOS 不触发「聚焦自动放大」的精确底线；行高 1.45 下单行约 44px */
+	padding: 14px calc(var(--composer-actions-w, 72px) + 12px) 14px 12px;
+	/* 16px 是 iOS 不触发「聚焦自动放大」的精确底线；行高 1.45 下单行约 52px */
 	font-size: 16px;
 	line-height: 1.45;
-	min-height: max(46px, calc(var(--composer-actions-h, 34px) + 12px));
+	min-height: max(54px, calc(var(--composer-actions-h, 34px) + 20px));
 }
 
 /* 单按钮态（发送 / 停止）：保持绝对定位贴在输入框内部右下角（省出整行高度）。
@@ -566,12 +797,12 @@ html.is-mobile-shell body {
 	position: static;
 	flex-direction: row;
 	justify-content: flex-end;
-	padding: 0 8px 7px;
+	padding: 0 8px 8px;
 }
 
 .is-mobile-shell .composer.composer-has-multi-actions .composer-input {
 	padding-right: 12px;
-	min-height: 44px;
+	min-height: 50px;
 }
 
 /* 手机按钮收小一档：三个按钮并排时，否则光按钮就是近 230px，
@@ -585,8 +816,8 @@ html.is-mobile-shell body {
 	min-height: 34px;
 }
 
-/* 建议按钮：手机上竖着一列（一行一个，手指粗挤两列容易点错），
-   排列方向的覆盖在 action-suggestions.css，这里只管间距 */
+/* 建议按钮：手机与桌面统一为**一条横滑行**（不换行、装不下就左右滑），
+   排列与滚动都在 chat.css 的 .action-row 里统一处理，这里只管间距 */
 .is-mobile-shell .action-row {
 	gap: 6px;
 }
@@ -664,7 +895,7 @@ html.is-mobile-shell body {
 
 /* 会话行：左右各留一点内边距，行内按钮不再贴边被裁 */
 .is-mobile-shell .side-host .pi-row,
-.is-mobile-shell .side-host .session-row {
+.is-mobile-shell .side-host .sidebar-search-item {
 	padding-right: 10px;
 	padding-left: 10px;
 }
