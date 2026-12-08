@@ -186,7 +186,6 @@ jobs:
           gh release upload "$TAG" latest.json --clobber
 
       - name: 同步更新包与加速清单到 Cloudflare R2（可选，配好 Secret 即自动启用）
-        if: ${{ secrets.CF_R2_ACCESS_KEY_ID != '' && secrets.CF_R2_SECRET_ACCESS_KEY != '' && secrets.CF_R2_ENDPOINT != '' }}
         env:
           TAG: ${{ needs.prepare.outputs.release_tag }}
           R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
@@ -195,6 +194,10 @@ jobs:
           R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'pop-agent-releases' }}
           R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://dl.xs25.cn' }}
         run: |
+          if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ] || [ -z "$R2_ENDPOINT" ]; then
+            echo "未配置 Cloudflare R2 Secrets，跳过 R2 同步"
+            exit 0
+          fi
           ver="${TAG#v}"
           base_url="${R2_PUBLIC_URL%/}/releases/${TAG}"
           pub_date="$(gh release view "$TAG" --json publishedAt --jq '.publishedAt' 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
