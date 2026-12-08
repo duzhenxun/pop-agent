@@ -116,6 +116,8 @@ import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from ".
 import { isSideConversation, sideChannelFor } from "./side-chat.ts";
 import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
+import { currentChatFont, setChatFont } from "./chat-display.ts";
+import { DEFAULT_FONT_PX } from "./font-scale.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DesktopUpdatePill } from "./components/DesktopUpdatePill.tsx";
 import { ContentSearch } from "./components/ContentSearch.tsx";
@@ -646,8 +648,16 @@ export function App() {
 	const openPathFromMessage = useCallback(
 		(rawPath: string, rawLine?: number) => {
 			const parsed = parseLocalFileHref(rawPath);
-			const path = parsed?.path ?? rawPath;
-			const line = rawLine ?? parsed?.line;
+			let path = parsed?.path ?? rawPath;
+			let line = rawLine ?? parsed?.line;
+			// 支持 `foo.ts:123` / `foo.ts:123:4` 写法：剥离末尾行列号并自动定位到对应行
+			if (line === undefined) {
+				const lineMatch = /^(.+?):(\d+)(?::\d+)?$/.exec(path);
+				if (lineMatch?.[1] && !/^[A-Za-z]:$/.test(lineMatch[1])) {
+					path = lineMatch[1];
+					line = Number(lineMatch[2]);
+				}
+			}
 			const real = realPathForToken(path, toolPathUses(messagesRef.current)) ?? path;
 			openFileInPanel(real, snapshot?.files?.root ?? "", undefined, line);
 		},
@@ -1116,6 +1126,25 @@ export function App() {
 			// 又按了别的键 → 这不是「单按修饰键」：把待定的那条撤掉，免得松手时补执行一次
 			lonePressRef.current = null;
 			cancelMicPressRef.current();
+			// App 内全局支持 Cmd/Ctrl + "+"/"=" 放大、Cmd/Ctrl + "-" 缩小、Cmd/Ctrl + "0" 恢复聊天文案字号
+			// （终端面板焦点内保留终端自带的 Cmd/Ctrl + =/-/0 调终端字号逻辑，不抢占）
+			if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+				const inTerminal = event.target instanceof Element && event.target.closest(".term-xterm") !== null;
+				if (!inTerminal) {
+					const zoomIn = event.key === "+" || event.key === "=" || event.code === "Equal" || event.code === "NumpadAdd";
+					const zoomOut = event.key === "-" || event.key === "_" || event.code === "Minus" || event.code === "NumpadSubtract";
+					const zoomReset = event.key === "0" || event.code === "Digit0" || event.code === "Numpad0";
+					if (zoomIn || zoomOut || zoomReset) {
+						event.preventDefault();
+						const current = currentChatFont();
+						const next = zoomReset ? DEFAULT_FONT_PX.chat : zoomIn ? current + 2 : current - 2;
+						setChatFont(next);
+						const applied = currentChatFont();
+						showToast({ text: t(`聊天字号：${applied}px`, `Chat font size: ${applied}px`) });
+						return;
+					}
+				}
+			}
 			const id = shortcutFor(shortcutsRef.current, event);
 			if (!id) return;
 			event.preventDefault();

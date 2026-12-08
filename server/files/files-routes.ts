@@ -16,7 +16,10 @@ import { searchFiles } from "./file-search.js";
 import { searchFileContents } from "./content-search.js";
 import { checkoutBranch, readBranchOnly, readFileDiff, readFileStatuses, readGitBranches } from "./git-info.js";
 
-export function registerFileRoutes(app: Express, options: { workspaceOf: () => string | null }): void {
+export function registerFileRoutes(
+	app: Express,
+	options: { workspaceOf: () => string | null; extraRoots?: () => string[] },
+): void {
 	app.get("/api/files/list", async (request, response) => {
 		const root = rootOf(request.query.root, options.workspaceOf());
 		if (!root) {
@@ -204,15 +207,16 @@ export function registerFileRoutes(app: Express, options: { workspaceOf: () => s
 
 	app.get("/api/files/read", async (request, response) => {
 		const root = rootOf(request.query.root, options.workspaceOf());
-		if (!root) {
-			response
-				.status(409)
-				.json({ error: { code: "files.no_workspace", message: "还没有打开会话（不知道是哪个项目）" } });
-			return;
-		}
 		const relPath = typeof request.query.path === "string" ? request.query.path : "";
-		const target = await resolveTarget(root, relPath);
+		const extraRoots = options.extraRoots?.() ?? [];
+		const target = await resolveTarget(root, relPath, extraRoots);
 		if (!target.ok) {
+			if (!root && extraRoots.length === 0) {
+				response
+					.status(409)
+					.json({ error: { code: "files.no_workspace", message: "还没有打开会话（不知道是哪个项目）" } });
+				return;
+			}
 			response.status(400).json({
 				error: {
 					code: "files.resolve_failed",
@@ -222,7 +226,7 @@ export function registerFileRoutes(app: Express, options: { workspaceOf: () => s
 			});
 			return;
 		}
-		const result = await readPreview(root, target.relPath);
+		const result = await readPreview(root ?? "", target.relPath);
 		if (!result.ok) {
 			response.status(400).json({ error: { code: "files.read_failed", message: result.error } });
 			return;

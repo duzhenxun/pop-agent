@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { REPO_URL } from "../brand.ts";
 import { lastCrash } from "./ErrorBoundary.tsx";
@@ -37,6 +37,17 @@ export function BugPanel() {
 	const snapshot = useAppSelector((state) => state.snapshot);
 	const [summary, setSummary] = useState("");
 	const [detail, setDetail] = useState(crashPrefill);
+	const detailRef = useRef<HTMLTextAreaElement | null>(null);
+
+	useLayoutEffect(() => {
+		const el = detailRef.current;
+		if (!el) return;
+		// 随内容自动增高，最多 5 行（对应 CSS max-height）；超出后内部滚动
+		el.style.height = "auto";
+		const maxPx = Number.parseFloat(getComputedStyle(el).maxHeight);
+		const next = Number.isFinite(maxPx) ? Math.min(el.scrollHeight, maxPx) : el.scrollHeight;
+		el.style.height = `${next}px`;
+	}, [detail]);
 
 	const report: BugReport = {
 		summary,
@@ -101,10 +112,11 @@ export function BugPanel() {
 				<label className="bug-field">
 					<span className="settings-field">{t("多写两句（可空）", "More detail (optional)")}</span>
 					<textarea
+						ref={detailRef}
 						className="settings-input bug-textarea"
 						value={detail}
 						onChange={(event) => setDetail(event.target.value)}
-						rows={5}
+						rows={2}
 						placeholder={t(
 							"期望看到什么、实际看到什么、怎么复现（先点了哪里、再点了哪里）",
 							"What you expected, what actually happened, and the steps to reproduce",

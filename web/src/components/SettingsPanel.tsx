@@ -5,7 +5,7 @@ import { THEMES, modeOf, type ThemeDef } from "../theme.ts";
 import { useTheme } from "../use-theme.ts";
 import { useChatDisplay } from "../use-chat-display.ts";
 import { CHAT_WIDTHS, CHAT_WIDTH_MIN_PX, CHAT_WIDTH_STEP_PX, chatWidthCap } from "../chat-display.ts";
-import { FONT_LADDERS, FONT_MAX_PX, FONT_MIN_PX, FONT_STEP_PX, presetOfPx, type FontLayer } from "../font-scale.ts";
+import { FONT_LADDERS, FONT_STEP_PX, fontMaxPx, fontMinPx, presetOfPx, type FontLayer } from "../font-scale.ts";
 import { useSidebarFonts } from "../use-sidebar-font.ts";
 import {
 	PROCESS_AUTO_COLLAPSE_KEY,
@@ -996,6 +996,8 @@ function FontSizeControl({
 	const t = useT();
 	const preset = presetOfPx(value, layer);
 	const presets = FONT_LADDERS[layer];
+	const minPx = fontMinPx(layer);
+	const maxPx = fontMaxPx(layer);
 	return (
 		<>
 			<div className="settings-font-slider">
@@ -1005,18 +1007,18 @@ function FontSizeControl({
 					<input
 						id={name}
 						type="range"
-						min={FONT_MIN_PX}
-						max={FONT_MAX_PX}
+						min={minPx}
+						max={maxPx}
 						step={FONT_STEP_PX}
 						value={value}
-						aria-label={t(`字号（${FONT_MIN_PX}–${FONT_MAX_PX} 像素）`, `Font size (${FONT_MIN_PX}–${FONT_MAX_PX} px)`)}
+						aria-label={t(`字号（${minPx}–${maxPx} 像素）`, `Font size (${minPx}–${maxPx} px)`)}
 						aria-valuetext={`${value}px`}
 						// 拖的时候立刻生效：侧栏 / 正文就在旁边，能直接看到大小对不对
 						onChange={(event) => onChange(Number(event.target.value))}
 					/>
 					<div className="settings-font-bounds" aria-hidden="true">
-						<span>{FONT_MIN_PX}px</span>
-						<span>{FONT_MAX_PX}px</span>
+						<span>{minPx}px</span>
+						<span>{maxPx}px</span>
 					</div>
 				</div>
 				<span className="settings-font-value mono">{value}px</span>
@@ -1036,7 +1038,7 @@ function FontSizeControl({
 							checked={preset === item.id}
 							onChange={() => onChange(item.px)}
 						/>
-						<span className="settings-lang-name" style={{ fontSize: `${item.px}px` }}>
+						<span className="settings-lang-name" style={{ fontSize: `${Math.min(item.px, 22)}px` }}>
 							{t(item.label, item.labelEn)}
 						</span>
 						<span className="settings-lang-hint">{item.px}px</span>

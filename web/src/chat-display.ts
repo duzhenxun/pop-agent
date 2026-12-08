@@ -144,7 +144,7 @@ export function chatWidthCap(): number {
 
 /** 纯函数：字号（像素）+ 宽度（像素，0 = 满宽）对应的 CSS 变量取值（不碰 DOM） */
 export function cssVarsOf(fontPx: number, widthPx: number): { size: string; maxWidth: string } {
-	const size = fontPxCss(fontPx);
+	const size = fontPxCss(fontPx, "chat");
 	// 满宽用 `100%` 而不是 `none`：布局那边要拿它做 `calc((100% - var(--chat-max-width)) / 2)`，
 	// `none` 会让整条 calc 失效（虽然也能退化成原来的样子，但那是靠"声明被丢掉"实现的，太隐晦）
 	return { size, maxWidth: widthPx > 0 ? `${widthPx}px` : "100%" };

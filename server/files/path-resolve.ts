@@ -18,7 +18,7 @@
 import { realpathSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { normalize as posixNormalize } from "node:path/posix";
 import { isEscapePath, resolveInsideRoot, toPosixPath } from "../util/paths.js";
 import { isIgnoredEntry } from "./file-service.js";
@@ -149,6 +149,11 @@ function cleanWantedInput(raw: string): string {
 	if (value === "") return "";
 	const hashIndex = value.indexOf("#");
 	if (hashIndex > 0) value = value.slice(0, hashIndex);
+	// 剥离末尾的 `:行号` / `:行号:列号`（保留 Windows 盘符 `C:`）
+	const lineSuffix = /^(.+?):(\d+)(?::\d+)?$/.exec(value);
+	if (lineSuffix?.[1] && !/^[A-Za-z]:$/.test(lineSuffix[1])) {
+		value = lineSuffix[1];
+	}
 	if (/^file:\/\//i.test(value)) {
 		value = value.slice("file://".length);
 		if (/^localhost\//i.test(value)) value = value.slice("localhost".length);
@@ -164,15 +169,19 @@ function cleanWantedInput(raw: string): string {
 	return value.trim();
 }
 
-export async function resolveTarget(root: string, rawWanted: string): Promise<TargetResolution> {
+export async function resolveTarget(
+	root: string | null,
+	rawWanted: string,
+	extraRoots: readonly string[] = [],
+): Promise<TargetResolution> {
 	const wanted = cleanWantedInput(rawWanted);
 	if (wanted === "") return { ok: false, error: "没有指定文件" };
 
 	// `~/…`：模型偶尔按家目录写；先展开成绝对路径，后面就跟绝对路径一视同仁
 	const expanded = wanted === "~" || wanted.startsWith("~/") ? join(homedir(), wanted.slice(1)) : wanted;
 
-	// 1) 绝对路径：能映射进工作区就映射成相对路径（标签 id / diff 都按相对路径记）；
-	//    在外面就按绝对路径直开 —— 那是工具参数里的真实地址，用户点的就是它
+	// 1) 绝对路径：能映射进当前工作区就映射成相对路径（标签 id / diff 都按相对路径记）；
+	//    在外面（其它项目、技能文档、/tmp）就按绝对路径直开
 	if (isAbsolute(expanded)) {
 		let real: string;
 		try {
@@ -180,29 +189,74 @@ export async function resolveTarget(root: string, rawWanted: string): Promise<Ta
 		} catch {
 			return { ok: false, error: `路径不存在或无法解析：${wanted}` };
 		}
+		if (!root) return { ok: true, path: real, relPath: real, outsideRoot: true };
 		const rel = relative(realRootOf(root), real);
 		if (rel === "" || isEscapePath(rel)) return { ok: true, path: real, relPath: real, outsideRoot: true };
 		return { ok: true, path: real, relPath: toPosixPath(rel) };
 	}
 
-	// 2) 相对路径：先按原样试（正常情况走这条，零额外开销）
-	const direct = resolveInsideRoot(root, join(root, wanted), realpathSync);
-	if (direct.ok) {
-		// 相对路径由真实路径反算：`a/b/../c.go` 与符号链接下的写法都归一化成同一个标签身份
-		const directRel = toPosixPath(relative(realRootOf(root), direct.path));
-		const relPath = directRel !== "" && !isEscapePath(directRel) ? directRel : normalizeWanted(wanted);
-		return { ok: true, path: direct.path, relPath };
+	// 2) 相对路径：先在当前工作区直接找
+	let primaryError = "还没有打开工作区，无法解析相对路径";
+	if (root) {
+		const direct = resolveInsideRoot(root, join(root, wanted), realpathSync);
+		if (direct.ok) {
+			const directRel = toPosixPath(relative(realRootOf(root), direct.path));
+			const relPath = directRel !== "" && !isEscapePath(directRel) ? directRel : normalizeWanted(wanted);
+			return { ok: true, path: direct.path, relPath };
+		}
+		primaryError = direct.reason;
+
+		// 3) 当前工作区按文件名/路径后缀唯一匹配
+		const candidates = rankSuffixMatches(await listWorkspaceFiles(root), wanted);
+		if (candidates.length === 1) {
+			const only = candidates[0] ?? "";
+			const resolved = resolveInsideRoot(root, join(root, only), realpathSync);
+			if (resolved.ok) return { ok: true, path: resolved.path, relPath: only, matchedBy: "suffix" };
+		}
+		if (candidates.length > 1) {
+			return { ok: false, error: `「${wanted}」对不上唯一文件，这些都能匹配：`, candidates };
+		}
 	}
 
-	// 3) 不存在：按文件名 / 路径后缀在工作区里再找一遍
-	const candidates = rankSuffixMatches(await listWorkspaceFiles(root), wanted);
-	if (candidates.length === 1) {
-		const only = candidates[0] ?? "";
-		const resolved = resolveInsideRoot(root, join(root, only), realpathSync);
-		if (resolved.ok) return { ok: true, path: resolved.path, relPath: only, matchedBy: "suffix" };
+	// 4) 跨项目兜底：检查工作区父目录（如 `other-project/src/a.ts`）与已知的其它项目工作区
+	const searchRoots: string[] = [];
+	const seenRoots = new Set<string>(root ? [realRootOf(root)] : []);
+	const pushRoot = (candidate: string | undefined) => {
+		if (!candidate) return;
+		const real = realRootOf(candidate);
+		if (!seenRoots.has(real)) {
+			seenRoots.add(real);
+			searchRoots.push(real);
+		}
+	};
+	if (root) pushRoot(dirname(realRootOf(root)));
+	for (const extra of extraRoots) pushRoot(extra);
+
+	for (const otherRoot of searchRoots) {
+		const crossDirect = resolveInsideRoot(otherRoot, join(otherRoot, wanted), realpathSync);
+		if (crossDirect.ok) {
+			return { ok: true, path: crossDirect.path, relPath: crossDirect.path, outsideRoot: true };
+		}
 	}
-	if (candidates.length > 1) {
-		return { ok: false, error: `「${wanted}」对不上唯一文件，这些都能匹配：`, candidates };
+
+	const crossHits: string[] = [];
+	for (const extra of extraRoots) {
+		const extraReal = realRootOf(extra);
+		if (root && extraReal === realRootOf(root)) continue;
+		const hits = rankSuffixMatches(await listWorkspaceFiles(extraReal), wanted);
+		for (const hit of hits) {
+			const resolved = resolveInsideRoot(extraReal, join(extraReal, hit), realpathSync);
+			if (resolved.ok) crossHits.push(resolved.path);
+		}
 	}
-	return { ok: false, error: direct.reason };
+	const uniqueCross = [...new Set(crossHits)];
+	if (uniqueCross.length === 1) {
+		const only = uniqueCross[0]!;
+		return { ok: true, path: only, relPath: only, matchedBy: "suffix", outsideRoot: true };
+	}
+	if (uniqueCross.length > 1) {
+		return { ok: false, error: `「${wanted}」在其他项目中匹配到多个文件：`, candidates: uniqueCross.slice(0, MAX_CANDIDATES) };
+	}
+
+	return { ok: false, error: primaryError };
 }

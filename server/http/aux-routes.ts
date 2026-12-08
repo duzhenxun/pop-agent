@@ -135,7 +135,10 @@ export function registerAuxRoutes(
 	if (options.generateNewChatSuggestions) {
 		registerNewChatSuggestRoutes(app, { suggest: options.generateNewChatSuggestions, log: options.log });
 	}
-	registerFileRoutes(app, { workspaceOf: options.workspaceOf });
+	registerFileRoutes(app, {
+		workspaceOf: options.workspaceOf,
+		extraRoots: () => (options.projects?.() ?? []).map((item) => item.cwd),
+	});
 	const terminal = registerTerminalRoutes(app, { workspaceOf: options.workspaceOf });
 	registerProjectActions(app, { workspaceOf: options.workspaceOf });
 	registerDirRoutes(app, { workspaceOf: options.workspaceOf });

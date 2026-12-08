@@ -43,29 +43,39 @@ function ladder(standard: number): readonly FontScaleDef[] {
  * 不靠大 1px —— 现在三处同刻度，看着更像同一套系统。
  */
 export const FONT_LADDERS: Record<FontLayer, readonly FontScaleDef[]> = {
-	chat: ladder(14),
+	chat: [
+		{ id: "s", label: "特小", labelEn: "Extra small", px: 12 },
+		{ id: "m", label: "标准", labelEn: "Default", px: 18 },
+		{ id: "l", label: "大", labelEn: "Large", px: 24 },
+		{ id: "xl", label: "特大", labelEn: "Extra large", px: 36 },
+	],
 	project: ladder(14),
 	session: ladder(14),
 };
 
-/** 各处的默认字号（像素）= 那一处的「标准」档 = 14 */
+/** 各处的默认字号（像素）= 那一处的「标准」档 */
 export const DEFAULT_FONT_PX: Record<FontLayer, number> = {
-	chat: 14,
+	chat: 18,
 	project: 14,
 	session: 14,
 };
 
 /**
- * 滑杆区间：**2–30px**（两端都是双数；下限 2 是用户要的「能拖到很低」，
- * 上限 30 = 用户 2026-10-29 要的「最大号能拖到 30px」，三处（聊天正文 / 侧栏项目名 /
- * 侧栏会话名）共用同一个区间）。两端刻度就画在滑杆下面。
- * 默认值是「标准」那一档（现在是 14px）—— 区间宽，不代表默认跟着变。
+ * 滑杆区间：聊天正文支持 **2–50px**，侧栏项目名/会话名维持 **2–30px**（避免侧栏行高被撑破）。
  */
 export const FONT_MIN_PX = 2;
 export const FONT_MAX_PX = 30;
-/** 步长 2px：**只要双数**（用户 2026-10-29：「字体大小都改成双数」）——
- * 以前是 0.5px，能拖出 13.5 这种奇数值。 */
+export const CHAT_FONT_MAX_PX = 50;
+/** 步长 2px：**只要双数** */
 export const FONT_STEP_PX = 2;
+
+export function fontMinPx(_layer: FontLayer = "chat"): number {
+	return FONT_MIN_PX;
+}
+
+export function fontMaxPx(layer: FontLayer = "chat"): number {
+	return layer === "chat" ? CHAT_FONT_MAX_PX : FONT_MAX_PX;
+}
 
 /** 某一层的档位表里按 id 找（老存储值 `s/m/l/xl` 靠它映射到该层对应的像素） */
 export function findFontScale(id: string | null | undefined, layer: FontLayer = "chat"): FontScaleDef | null {
@@ -81,10 +91,11 @@ export function findFontScale(id: string | null | undefined, layer: FontLayer = 
  */
 export function clampFontPx(px: number, layer: FontLayer = "chat"): number {
 	if (!Number.isFinite(px)) return DEFAULT_FONT_PX[layer];
-	const clamped = Math.min(Math.max(px, FONT_MIN_PX), FONT_MAX_PX);
-	// 先对步长取整，再夹一次：取整有可能把下限 2 抬上去，也可能把上限 30 顶出去
+	const min = fontMinPx(layer);
+	const max = fontMaxPx(layer);
+	const clamped = Math.min(Math.max(px, min), max);
 	const snapped = Math.round(clamped / FONT_STEP_PX) * FONT_STEP_PX;
-	return Math.min(Math.max(snapped, FONT_MIN_PX), FONT_MAX_PX);
+	return Math.min(Math.max(snapped, min), max);
 }
 
 /**
@@ -103,8 +114,8 @@ export function readStoredFontPx(raw: string | null | undefined, layer: FontLaye
 }
 
 /** 纯函数：像素 → CSS 变量取值（不碰 DOM） */
-export function fontPxCss(px: number): string {
-	return `${clampFontPx(px)}px`;
+export function fontPxCss(px: number, layer: FontLayer = "chat"): string {
+	return `${clampFontPx(px, layer)}px`;
 }
 
 /** 这个像素值正好等于某一档吗（是 → 那张快捷卡片高亮；档位之间返回 null） */
@@ -139,7 +150,7 @@ function legacyLadderPx(layer: FontLayer): readonly number[] {
 /** 把老刻度的像素值换算到新刻度（结果仍是双数，且夹在区间内） */
 export function upgradeLegacyFontPx(px: number, layer: FontLayer = "chat"): number {
 	if (!Number.isFinite(px)) return DEFAULT_FONT_PX[layer];
-	const old = Math.min(Math.max(px, FONT_MIN_PX), FONT_MAX_PX);
+	const old = Math.min(Math.max(px, fontMinPx(layer)), fontMaxPx(layer));
 	// ① 正好在老档位上：按序号搬到新档位
 	const index = legacyLadderPx(layer).indexOf(old);
 	if (index >= 0) return FONT_LADDERS[layer][index]?.px ?? DEFAULT_FONT_PX[layer];

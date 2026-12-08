@@ -96,7 +96,7 @@ const FILE_EXTENSIONS = new Set([
 
 /** 这段文字是不是一个文件路径（用于行内代码：`docs/report.html`） */
 export function looksLikePath(text: string): boolean {
-	const value = text.trim();
+	const value = text.trim().replace(/:\d+(?::\d+)?$/, "");
 	if (value === "" || value.length > 300) return false;
 	// 网址在这层就否掉：交给 url-tokens 当链接渲染（新标签页打开），别去右侧面板找文件
 	if (/^https?:\/\//i.test(value)) return false;
@@ -112,7 +112,7 @@ export function looksLikePath(text: string): boolean {
  * 一行里的「网址 / 路径」token。网址那个分支必须排在前：
  * `https://host/a/index.html` 从 `https` 开始就被网址认走，不会被后面的路径规则切成一段“文件名”。
  */
-const SCAN = /(https?:\/\/[^\s<>"'`|\\]+)|((?:~\/|\.{0,2}\/)?[\w@.\-/（）()\u4e00-\u9fff]+\.([A-Za-z0-9]{1,8})\b)/g;
+const SCAN = /(https?:\/\/[^\s<>"'`|\\]+)|((?:~\/|\.{0,2}\/)?[\w@.\-/（）()\u4e00-\u9fff]+\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?=$|[\s,;)）\]"'`]))/g;
 
 export type LineToken = { text: string; path?: string; url?: string };
 
