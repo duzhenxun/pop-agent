@@ -67,9 +67,11 @@ export function saveLastSession(dataDir: string, engine: string, conversationId:
 	const id = conversationId.trim();
 	const current = readLastView(dataDir);
 	if (!name || !id) return current;
-	if (current.engine === name && current.sessionByEngine[name] === id) return current;
+	// 只更新该引擎对应的会话；全局默认引擎由 saveLastEngine 维护，避免多标签/后台会话误覆盖默认引擎
+	const nextEngine = current.engine ?? name;
+	if (current.engine === nextEngine && current.sessionByEngine[name] === id) return current;
 	return writeLastView(dataDir, {
-		engine: name,
+		engine: nextEngine,
 		sessionByEngine: { ...current.sessionByEngine, [name]: id },
 	});
 }
@@ -82,4 +84,25 @@ export function clearLastSession(dataDir: string, engine: string, conversationId
 	const nextMap = { ...current.sessionByEngine };
 	delete nextMap[name];
 	return writeLastView(dataDir, { ...current, sessionByEngine: nextMap });
+}
+
+/**
+ * 决定服务端启动时的默认引擎：
+ *   1. 显式传了 `POP_AGENT_ENGINE` 环境变量时，以环境变量为准；
+ *   2. 否则优先用 `last-view.json` 里记住的上次引擎，其次回落 `configEngine`；
+ *   3. 若用户在设置里配置了 `enabledEngines` 白名单且候选引擎已被关闭，则回落到白名单里第一个启用的引擎。
+ */
+export function resolveBootEngine(input: {
+	explicitEnv?: string;
+	configEngine: string;
+	lastEngine: string | null;
+	enabledEngines?: readonly string[];
+}): string {
+	if ((input.explicitEnv ?? "").trim() !== "") return input.configEngine;
+	const candidate = input.lastEngine?.trim() || input.configEngine;
+	const enabled = (input.enabledEngines ?? []).map((item) => item.trim()).filter((item) => item !== "");
+	if (enabled.length > 0 && !enabled.includes(candidate)) {
+		return enabled[0]!;
+	}
+	return candidate;
 }

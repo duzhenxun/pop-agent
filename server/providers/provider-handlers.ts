@@ -333,7 +333,12 @@ export function createProviderWiring(options: {
 		pushSnapshot: () => void;
 		reloadModels: () => Promise<void>;
 		probeModel?: (modelId: string) => Promise<ModelProbeResult>;
-		state: () => { providers: ProviderView[]; models: { id: string; label: string }[]; enabledModels: string[] };
+		state: () => {
+			engine?: string;
+			providers: ProviderView[];
+			models: { id: string; label: string }[];
+			enabledModels: string[];
+		};
 	};
 }): (request: { type: string } & Record<string, unknown>, reply: (result: ProviderReply) => void) => Promise<void> {
 	const runtime = () => options.getRuntime();
@@ -354,8 +359,10 @@ export function createProviderWiring(options: {
 			live.providers = await options.store.list(
 				await providerPool({ models: live.models, ...(options.catalog ? { catalog: options.catalog } : {}) }),
 			);
-			// 启用白名单也一起刷：否则界面的开关会停在旧状态（点了像没生效）
-			if (options.enabled) live.enabledModels = await options.enabled.read();
+			// 启用白名单也一起刷：仅 pi 引擎使用 ~/.pi/agent/settings.json 的 enabledModels，其它引擎不应用 pi 白名单
+			if (options.enabled) {
+				live.enabledModels = (live.engine ?? "pi") === "pi" ? await options.enabled.read() : [];
+			}
 			await runtime().reloadModels();
 			runtime().pushSnapshot();
 		},

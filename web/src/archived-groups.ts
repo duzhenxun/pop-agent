@@ -8,11 +8,12 @@
 import type { PiProject, SessionPrefs } from "./types.ts";
 import { tNow } from "./use-language.ts";
 
-type ArchivedGroup = { name: string; items: { id: string; title: string }[] };
+export type ArchivedGroup = { cwd: string; name: string; items: { id: string; title: string }[] };
 
 export function groupArchived(projects: PiProject[], prefs: SessionPrefs): ArchivedGroup[] {
 	return projects
 		.map((project) => ({
+			cwd: project.cwd,
 			name: project.name || project.cwd,
 			items: project.sessions
 				.filter((session) => prefs.archived.includes(session.id))

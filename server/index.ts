@@ -15,7 +15,7 @@ import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
 import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
 import { createRuntime, type Runtime } from "./session/runtime.js";
 import { createRuntimePool, type RuntimePool } from "./session/runtime-pool.js";
-import { clearLastSession, readLastView, saveLastEngine, saveLastSession } from "./session/last-view.js";
+import { clearLastSession, readLastView, resolveBootEngine, saveLastEngine, saveLastSession } from "./session/last-view.js";
 import { createFileSettingsStore, readSettingsSync } from "./session/settings.js";
 import { createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
 import { createUploadStore } from "./uploads/upload-store.js";
@@ -42,6 +42,7 @@ import { createCrossEngineVerifier } from "./session/cross-engine-verify.js";
 import { createHandoffStore } from "./session/handoff-store.js";
 import { createCrossEngineFork } from "./session/cross-engine-fork.js";
 import { createShareStore, sanitizeMessagesForShare } from "./share/share-store.js";
+import { createCloudShareClient } from "./share/cloud-share.js";
 import { registerPublicShareRoutes, registerShareApiRoutes } from "./share/share-routes.js";
 import { createAgentRunner, type AgentRunInput } from "./cron/agent-run.js";
 import { createTextCompleter, type OneShotTarget } from "./session/one-shot.js";
@@ -269,6 +270,8 @@ const canvasStore = createCanvasStore(config.dataDir);
 const handoffStore = createHandoffStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
 /** 会话静态只读分享快照存储（`<dataDir>/shares/`） */
 const shareStore = createShareStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
+/** 独立云分享服务客户端（如 `https://s.xs25.cn`，License Key 存在 `<dataDir>/share-cloud.json`） */
+const cloudShareClient = createCloudShareClient(config.dataDir, (message, ctx) => logger.warn(message, ctx));
 const workspaceOfConversation = (conversationId: string): string => {
 	const target = poolRef.current?.findByConversation(conversationId) ?? poolRef.current?.forClient();
 	const state = target?.state();
@@ -368,7 +371,13 @@ const canvasMcpBridge = createCanvasMcpBridge({
 /** 引擎接线：注册表 + codex 客户端 + 每个引擎的会话来源（engine/wiring.ts） */
 const explicitEngineEnv = (process.env.POP_AGENT_ENGINE ?? "").trim();
 const bootLastView = readLastView(config.dataDir);
-const bootEngineName = explicitEngineEnv !== "" ? config.engine : (bootLastView.engine ?? config.engine);
+const bootSettings = readSettingsSync(config.dataDir);
+const bootEngineName = resolveBootEngine({
+	explicitEnv: explicitEngineEnv,
+	configEngine: config.engine,
+	lastEngine: bootLastView.engine,
+	enabledEngines: bootSettings.enabledEngines,
+});
 const engineWiring = createEngineWiring({
 	engineName: bootEngineName,
 	codexBin: config.codexBin,
@@ -477,7 +486,9 @@ const providerListFor = (engineName: string, getRuntime: () => Runtime | null) =
 		catalog: () => engineCatalogProvidersFor(engineName),
 	});
 	const list = await providerStore.list(pool);
-	if (live) live.enabledModels = await enabledStore.read();
+	// `enabledModels` 存在 `~/.pi/agent/settings.json`，仅属于 pi 引擎的白名单；
+	// 不能写进 agy / codex / claude / opencode / dsh 的运行时状态，否则会把它们的模型全部滤空。
+	if (live) live.enabledModels = engineName === "pi" ? await enabledStore.read() : [];
 	return list;
 };
 
@@ -1080,10 +1091,16 @@ registerRelayRoutes(app, relayClient);
 // 会话分享管理（创建 / 列出 / 撤销）与单文件 HTML 下载：全引擎通用，必须受鉴权保护
 registerShareApiRoutes(app, {
 	store: shareStore,
-	publicOrigin: () => ({
-		baseUrl: `http://127.0.0.1:${config.port}`,
-		isPublicRelay: false,
-	}),
+	cloud: cloudShareClient,
+	publicOrigin: (req) => {
+		const reqHost = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").toLowerCase();
+		const viaAgentRelay = isViaRelayRequest(req) || reqHost.includes("agent.xs25.cn");
+		// 非 agent.xs25.cn（中继）访问时，本机分享优先使用内网 IP（同局域网手机/同事可直接打开）
+		if (!viaAgentRelay && defaultLanHost) {
+			return { baseUrl: `http://${defaultLanHost}:${config.port}`, isPublicRelay: false, isLan: true };
+		}
+		return { baseUrl: `http://127.0.0.1:${config.port}`, isPublicRelay: false, isLan: false };
+	},
 	captureSnapshot: async ({ conversationId, options, expiresAt, titleOverride }) => {
 		const rt = runtimePool.findByConversation(conversationId) ?? activeRuntime();
 		const state = rt.state();

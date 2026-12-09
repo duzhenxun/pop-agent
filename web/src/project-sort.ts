@@ -1,16 +1,32 @@
 /**
- * 项目排序（ADR-0028 §3）：pinned 段在上 → 其余按显式 order → 新项目插到最上面。
+ * 项目排序（ADR-0028 §3）：pinned 段在上 → 其余按显式 order → 未手动排过序的按项目创建时间正序排在后面。
  *
- * 「新项目」= 既不在 order 也不在 pinned 的项目（刚建的 / pi CLI 建的），
- * 按「最新会话创建时间」倒序插在**未置顶段的最上面**——这是确定性规则，
- * 不需要"用户是否拖过"这种隐式状态。
+ * 为什么按「项目创建时间（最早一条会话的 startedAt）」正序，而不是按最新会话时间倒序：
+ *   - 只要项目里某条会话正在跑、被更新，或者在老项目里新建了一条会话，按最新时间排就会把整个项目顶到最前面；
+ *   - 改为「置顶 → 手动顺序 → 按最早创建时间正序」，已有项目永远待在原位，不会因为会话活跃而自己往上跑。
  */
 import type { ProjectPrefs } from "./types.ts";
 
-type SortableProject = { cwd: string; sessions: { startedAt: number }[] };
+type SortableProject = {
+	cwd: string;
+	createdAt?: number;
+	sessions: { startedAt: number; updatedAt?: number }[];
+};
 
-function newestSessionAt(project: SortableProject): number {
-	return project.sessions.reduce((max, session) => Math.max(max, session.startedAt), 0);
+/**
+ * 项目的创建时间：优先用显式 `createdAt`，否则取该项目下最早一条会话的 `startedAt`。
+ * 没有任何有效时间戳时返回 `Infinity`，统一落到未排序段末尾再按 `cwd` 字典序稳定兜底。
+ */
+export function projectCreatedAt(project: SortableProject): number {
+	if (typeof project.createdAt === "number" && Number.isFinite(project.createdAt) && project.createdAt > 0) {
+		return project.createdAt;
+	}
+	let earliest = Number.POSITIVE_INFINITY;
+	for (const session of project.sessions) {
+		const ts = session.startedAt > 0 ? session.startedAt : (session.updatedAt ?? 0);
+		if (ts > 0 && ts < earliest) earliest = ts;
+	}
+	return Number.isFinite(earliest) ? earliest : Number.POSITIVE_INFINITY;
 }
 
 /** cwd → 首次出现的索引：与服务端归一化（去重保留首次）对齐，脏数据不改变相对顺序 */
@@ -34,12 +50,17 @@ export function sortProjects<T extends SortableProject>(projects: T[], prefs: Pr
 	const known = rest
 		.filter((project) => explicitOrder.has(project.cwd))
 		.sort((a, b) => (explicitOrder.get(a.cwd) ?? 0) - (explicitOrder.get(b.cwd) ?? 0));
-	// 新项目：插在未置顶段的最上面
+	// 未置顶且未手动移动过的项目：按项目创建时间正序稳定排列，跟在手动顺序段后面
 	const fresh = rest
 		.filter((project) => !explicitOrder.has(project.cwd))
-		.sort((a, b) => newestSessionAt(b) - newestSessionAt(a) || a.cwd.localeCompare(b.cwd));
+		.sort((a, b) => {
+			const ca = projectCreatedAt(a);
+			const cb = projectCreatedAt(b);
+			if (ca !== cb) return ca - cb;
+			return a.cwd.localeCompare(b.cwd);
+		});
 
-	return [...pinned, ...fresh, ...known];
+	return [...pinned, ...known, ...fresh];
 }
 
 /**

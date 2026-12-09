@@ -43,6 +43,8 @@ import {
 } from "../ui-prefs.ts";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { usePrefFlags } from "../use-pref-flags.ts";
+import { useShortcuts } from "../use-shortcuts.ts";
+import { formatCombo, isMacPlatform } from "../shortcuts.ts";
 import type { AttachmentRef, SendMode } from "../types.ts";
 import { interrupt, sendMessage, createSessionAndSend, verifyWithEngines } from "../ws.ts";
 import type { ChatSurface } from "../chat-surface.ts";
@@ -349,8 +351,23 @@ export function Composer({
 	const [showBlocks] = usePrefFlags(COMPOSER_TOGGLES, COMPOSER_ITEM_KEY, composerItemDefault);
 	/** 裸回车是发送还是换行（设置 → 界面 → 对话窗口；默认发送） */
 	const [enterSend] = useStoredBool(COMPOSER_ENTER_SEND_KEY, COMPOSER_ENTER_SEND_DEFAULT);
+	const [shortcuts] = useShortcuts();
+	const mac = isMacPlatform();
+	const sendShortcutLabel = shortcuts.sendMessage ? formatCombo(shortcuts.sendMessage, mac) : null;
 	/** 输入框提示语里那颗键叫法：跟真实行为对齐，别在一处写「回车发」、另一处要 ⌘↩ 才发 */
-	const sendKeyLabel = enterSend ? t("回车", "Enter") : t("⌘↩", "⌘↩");
+	const sendKeyLabel = enterSend ? t("回车", "Enter") : (sendShortcutLabel ?? t("⌘↩", "⌘↩"));
+	/**
+	 * 输入法合成态兜底（修复 macOS Safari / WKWebView 桌面壳里中文输入法按回车上屏英文时误触发送）：
+	 * WebKit 在按回车结束 IME 合成时会先派发 `compositionend`（令 `isComposing` 变 false），
+	 * 几毫秒后再派发 `keydown Enter`（`keyCode === 229` 或 `13`），仅判 `isComposing` 会漏网。
+	 */
+	const composingRef = useRef(false);
+	const lastCompositionEndAtRef = useRef(0);
+	const isImeComposing = (event: KeyboardEvent<HTMLTextAreaElement>): boolean =>
+		event.nativeEvent.isComposing ||
+		event.keyCode === 229 ||
+		composingRef.current ||
+		performance.now() - lastCompositionEndAtRef.current < 100;
 	/**
 	 * 斜杠命令面板：输入框里打 `/` 开头就弹，**选中只是把命令补全**（不直接执行），
 	 * 执行发生在发送时（见 submit）：带参数的命令得让人先把参数敲完。
@@ -614,7 +631,7 @@ export function Composer({
 		};
 		const onKeyDown = (event: globalThis.KeyboardEvent) => {
 			// 输入法组字中的 Esc 是在取消候选词，不是关面板
-			if (event.key !== "Escape" || event.isComposing) return;
+			if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
 			event.preventDefault();
 			close();
 		};
@@ -1562,9 +1579,17 @@ export function Composer({
 							if (mentionOff !== null && value[mentionOff] !== "@") setMentionOff(null);
 						}}
 						onPaste={onPaste}
+						onCompositionStart={() => {
+							composingRef.current = true;
+						}}
+						onCompositionEnd={() => {
+							composingRef.current = false;
+							lastCompositionEndAtRef.current = performance.now();
+						}}
 						onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+							const ime = isImeComposing(event);
 							// 「@ 提及」面板开着：方向键 / Tab / Enter 归它用（Esc 只关面板，不动已经打的字）
-							if (mention !== null && !event.nativeEvent.isComposing) {
+							if (mention !== null && !ime) {
 								if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 									event.preventDefault();
 									const step = event.key === "ArrowDown" ? 1 : -1;
@@ -1586,7 +1611,7 @@ export function Composer({
 								}
 							}
 							// 斜杠命令面板开着：方向键 / Tab / Enter 归它用（Esc 关掉面板，文本不动）
-							if (slashOpen && !event.nativeEvent.isComposing) {
+							if (slashOpen && !ime) {
 								if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 									event.preventDefault();
 									const step = event.key === "ArrowDown" ? 1 : -1;
@@ -1616,7 +1641,7 @@ export function Composer({
 							 * 「@ 提及」「/ 命令」面板开着时不让位给这里（上面那两段已经 return 了）。
 							 */
 							if (
-								!event.nativeEvent.isComposing &&
+								!ime &&
 								(event.key === "ArrowUp" || event.key === "ArrowDown") &&
 								event.currentTarget.selectionStart === event.currentTarget.selectionEnd
 							) {
@@ -1636,7 +1661,7 @@ export function Composer({
 							 * 这里不 preventDefault，事件继续冒泡到 App 的派发器。
 							 */
 							if (event.key === "Enter" && (event.metaKey || event.ctrlKey || event.altKey)) return;
-							if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+							if (event.key !== "Enter" || event.shiftKey || ime) return;
 							// 关掉「回车发送」的人要的是回车换行：不拦、不 preventDefault，让 textarea 自己换行，
 							// 发送交给 ⌘↩（`sendMessage` 那条快捷键，键位还能自己再改）。
 							if (!enterSend) return;
@@ -1714,7 +1739,13 @@ export function Composer({
 							title={
 								draft.trim() === "" && notes !== ""
 									? t(`把这 ${pendingNotes} 条注释发出去`, `Send these ${pendingNotes} note(s)`)
-									: undefined
+									: sendShortcutLabel
+										? enterSend
+											? t(`发送（回车 / ${sendShortcutLabel}）`, `Send (Enter / ${sendShortcutLabel})`)
+											: t(`发送（${sendShortcutLabel}）`, `Send (${sendShortcutLabel})`)
+										: enterSend
+											? t("发送（回车）", "Send (Enter)")
+											: t("发送", "Send")
 							}
 						>
 							➤ {t("发送", "Send")}

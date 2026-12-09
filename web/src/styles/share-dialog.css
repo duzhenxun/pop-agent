@@ -209,3 +209,97 @@
 .share-row-ops a.btn {
 	text-decoration: none;
 }
+
+/* 云分享服务状态条与 License Key 配置面板 */
+.share-cloud-box {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 9px 11px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg);
+}
+
+.share-cloud-box.is-ready {
+	border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+	background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+}
+
+.share-cloud-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.share-cloud-info {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	font-size: 12.5px;
+	min-width: 0;
+}
+
+.share-pill {
+	padding: 0 7px;
+	border-radius: 999px;
+	font-size: 11px;
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.share-cloud-stat,
+.share-cloud-muted {
+	color: var(--text-dim);
+	font-size: 12px;
+}
+
+.share-cloud-err {
+	color: var(--red);
+	font-size: 12px;
+}
+
+.share-cloud-form {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--border);
+}
+
+.share-cloud-grid {
+	display: grid;
+	grid-template-columns: 1fr 1.2fr;
+	gap: 6px;
+}
+
+@media (max-width: 520px) {
+	.share-cloud-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+.share-cloud-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.share-scope-tag {
+	flex: none;
+	font-size: 10.5px;
+	padding: 0 6px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev);
+	color: var(--text-dim);
+}
+
+.share-scope-tag.is-cloud {
+	border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+}

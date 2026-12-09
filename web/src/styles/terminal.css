@@ -25,7 +25,8 @@
 	min-height: 0;
 	border-radius: 0;
 	overflow: hidden;
-	background: #ffffff;
+	/* 跟着主题走（xterm 自己的底色也取 --bg，见 TerminalMenu.tsx 的 buildTerminalTheme） */
+	background: var(--bg);
 }
 
 .terminal-host .xterm {
@@ -43,9 +44,9 @@
 	z-index: 1;
 	padding: 0 1px;
 	/* 当前光标格上的一小段字：背景盖住光标那一格，用虚下划线表示「还没发出去」 */
-	background: #ffffff;
-	color: #24292f;
-	text-decoration: underline dotted #8b949e;
+	background: var(--bg);
+	color: var(--text);
+	text-decoration: underline dotted var(--text-faint);
 	text-underline-offset: 3px;
 	font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, "Courier New", monospace;
 	white-space: pre-wrap;

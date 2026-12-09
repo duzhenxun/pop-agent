@@ -57,8 +57,8 @@ export function ModelChips({
 			{part !== "thinking" && snapshot && snapshot.models.length > 0 && snapshot.engineCapabilities.modelSwitch ? (
 				<ModelPicker
 					models={snapshot.models}
-					// 面板里停用的模型不在选择器里出现（空白名单 = 全开）
-					enabledAllowlist={snapshot.enabledModels ?? []}
+					// 面板里停用的模型不在选择器里出现（空白名单 = 全开；enabledModels 仅属于 pi 引擎）
+					enabledAllowlist={(snapshot.engine ?? "pi") === "pi" ? (snapshot.enabledModels ?? []) : []}
 					current={snapshot.model}
 					defaultModel={defaultModels[activeWorkspace] ?? null}
 					onSetDefault={setProjectDefault}

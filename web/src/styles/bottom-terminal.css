@@ -8,9 +8,10 @@
 	/* 与上面的输入框的间距由 .composer-wrap 的 margin-bottom 提供（app-bar.css）；跟底部状态栏贴齐 */
 	margin-top: 0;
 	/* 白底之后左右两边和背景融在一起，画一道边框把终端框出来（跟输入框的外框同一个颜色） */
+	/* 终端跟着主题走：底色、边框都取主题变量（外框跟输入框同一个颜色） */
 	border: 1px solid var(--border);
 	border-bottom: none;
-	background: #ffffff;
+	background: var(--bg);
 }
 
 .bottom-term[hidden],
@@ -34,8 +35,9 @@
 	display: flex;
 	align-items: center;
 	gap: 2px;
-	height: 24px;
+	height: 26px;
 	padding: 0 6px;
+	/* 标签条用主题的「抬高一档」底色，跟下面的终端（--bg）分出层次 */
 	background: var(--bg-elev);
 	border-bottom: 1px solid var(--border);
 	color: var(--text-faint);
@@ -57,19 +59,22 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	height: 20px;
+	height: 26px;
 	padding: 0 8px;
 	cursor: pointer;
-	border-top: 1px solid transparent;
+	border-top: 2px solid transparent;
+	border-radius: 0;
 }
 
 .bottom-term-tab:hover {
 	color: var(--text);
+	background: var(--bg-elev-2);
 }
 
+/* 当前标签：和终端同色（--bg），像是从终端里长出来的；顶上一道主题色标出选中 */
 .bottom-term-tab.is-active {
 	color: var(--text);
-	border-top-color: var(--border-strong);
+	border-top-color: var(--accent);
 	background: var(--bg);
 }
 
@@ -103,6 +108,11 @@
 }
 
 .bottom-term-btn:hover:not(:disabled) {
+	background: var(--bg-elev-2);
+	color: var(--text);
+}
+
+.bottom-term-tab-x:hover {
 	background: var(--bg-elev-2);
 	color: var(--text);
 }
@@ -147,12 +157,12 @@
 }
 
 .bottom-term-pane + .bottom-term-pane {
-	border-left: 1px solid #d0d7de;
+	border-left: 1px solid var(--border);
 }
 
-/* xterm 的 viewport 默认是纯黑，会在终端底部露出一条黑带（padding 区）；盖成终端自己的背景色 */
+/* xterm 的 viewport 与容器保持同一个主题底色，避免底部露出异色缝隙 */
 .bottom-term .terminal-host {
-	background: #ffffff;
+	background: var(--bg);
 }
 
 .bottom-term .terminal-host .xterm {
@@ -161,7 +171,7 @@
 }
 
 .bottom-term .terminal-host .xterm .xterm-viewport {
-	background-color: #ffffff;
+	background-color: var(--bg);
 }
 
 /*

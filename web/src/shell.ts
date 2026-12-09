@@ -17,6 +17,17 @@ export function initShell(): void {
 	if (!ua.includes("PopAgentDesktop/")) return;
 	const mac = /Macintosh|Mac OS X/.test(ua);
 	document.documentElement.dataset.shell = mac ? "desktop-mac" : "desktop";
+	/* 桌面 App（Tauri WebView）里禁掉系统自带的右键菜单（含 Back / Reload，点 Back 会退回启动页导致异常）。
+	 * 挂在冒泡阶段：页面自己的右键菜单（项目/会话/归档/画布/文件树等）会先触发并 preventDefault，
+	 * 其余空白或正文区域由这里兜底拦截，不再弹出 WebView 原生菜单。浏览器访问不受影响。 */
+	const win = window as Window & { __popAgentNoNativeContextMenu?: boolean };
+	if (!win.__popAgentNoNativeContextMenu) {
+		win.__popAgentNoNativeContextMenu = true;
+		window.addEventListener("contextmenu", (event) => {
+			if (event.defaultPrevented) return;
+			event.preventDefault();
+		});
+	}
 }
 
 /** 供 JS 里需要按壳分支的地方用 */

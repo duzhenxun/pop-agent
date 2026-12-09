@@ -18,10 +18,14 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 	const t = useT();
 	const [draft, setDraft] = useState<SubagentProfileView>(profile);
 	const snapshot = useAppSelector((state) => state.snapshot);
-	// 停用的模型同样不给选：子代理跑起来会因为「模型不在白名单」而直接失败
+	// 停用的模型同样不给选（enabledModels 白名单仅属于 pi 引擎）
 	const models = useMemo(
-		() => filterEnabledModels(snapshot?.models ?? [], snapshot?.enabledModels ?? []),
-		[snapshot?.models, snapshot?.enabledModels],
+		() =>
+			filterEnabledModels(
+				snapshot?.models ?? [],
+				(snapshot?.engine ?? "pi") === "pi" ? (snapshot?.enabledModels ?? []) : [],
+			),
+		[snapshot?.engine, snapshot?.models, snapshot?.enabledModels],
 	);
 	const patch = (value: Partial<SubagentProfileView>) => setDraft((current) => ({ ...current, ...value }));
 	const toggleTool = (tool: string) =>

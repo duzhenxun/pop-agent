@@ -227,6 +227,8 @@ function SidebarInner({
 	 * 以前是切到一张独立视图（整块列表让位 + 左上角 ‹ 返回 + 再逐组点开），太绕，去掉了。
 	 */
 	const [archivedOpen, setArchivedOpen] = useState(false);
+	/** 归档清单里展开的项目分组（默认不展开；「已归档」右键菜单也可一键全部展开/收起） */
+	const [archivedExpanded, setArchivedExpanded] = useState<Set<string>>(() => new Set());
 	/** 「已归档」那一块在列表最底下：从提示里的「查看」展开时顺手滚到它那儿，不用自己找 */
 	const archivedBlockRef = useRef<HTMLDivElement | null>(null);
 	const openArchived = () => {
@@ -330,23 +332,16 @@ function SidebarInner({
 		setRenaming(null);
 	};
 
-	/** 上移/下移：置顶段改 pinned 顺序，其余改 order 顺序（ADR-0028 §5） */
+	/** 上移/下移：按当前同段可见顺序直接复用 `moveProjectTo`，未进 `order` 的项目也能正常移动且不误丢隐藏项 */
 	const moveWithin = (cwd: string, direction: -1 | 1) => {
 		const isPinned = pinned.includes(cwd);
-		// order 还空时要先按「当前看到的顺序」播种，否则 indexOf 找不到 → 点了没反应
-		const currentOrder = prefs.order.filter((item) => !pinned.includes(item));
-		const seeded =
-			currentOrder.length > 0
-				? currentOrder
-				: groups.filter((group) => !pinned.includes(group.cwd)).map((group) => group.cwd);
-		const list = (isPinned ? pinned : seeded) as string[];
-		const current = list.indexOf(cwd);
+		const visibleInSection = groups
+			.filter((group) => (isPinned ? pinned.includes(group.cwd) : !pinned.includes(group.cwd)))
+			.map((group) => group.cwd);
+		const current = visibleInSection.indexOf(cwd);
 		const target = current + direction;
-		if (current < 0 || target < 0 || target >= list.length) return;
-		const next = [...list];
-		next.splice(current, 1);
-		next.splice(target, 0, cwd);
-		setSettings({ projectPrefs: isPinned ? { ...prefs, pinned: next } : { ...prefs, order: next } });
+		if (current < 0 || target < 0 || target >= visibleInSection.length) return;
+		moveProjectTo(cwd, visibleInSection[target]!, direction > 0);
 	};
 
 	/**
@@ -1492,22 +1487,56 @@ function SidebarInner({
 					<ArchivedEntryRow
 						total={archivedTotal}
 						open={archivedOpen}
+						hasProjects={archivedGroups.length > 0}
+						allProjectsExpanded={
+							archivedGroups.length > 0 && archivedGroups.every((group) => archivedExpanded.has(group.cwd))
+						}
 						onToggle={() => setArchivedOpen((open) => !open)}
+						onToggleAllProjects={() =>
+							setArchivedExpanded((current) =>
+								archivedGroups.every((group) => current.has(group.cwd))
+									? new Set()
+									: new Set(archivedGroups.map((group) => group.cwd)),
+							)
+						}
+						onRestoreAll={() => {
+							const ids = archivedGroups.flatMap((group) => group.items.map((item) => item.id));
+							if (ids.length === 0) return;
+							const drop = new Set(ids);
+							patchSessionPrefs({ archived: latestSessionPrefs().archived.filter((item) => !drop.has(item)) });
+							setArchivedOpen(false);
+						}}
+						onDeleteAll={() => {
+							const ids = archivedGroups.flatMap((group) => group.items.map((item) => item.id));
+							if (ids.length === 0) return;
+							deleteSessions(ids, t(`全部 ${ids.length} 条已归档会话`, `all ${ids.length} archived sessions`));
+						}}
 					/>
 					{archivedOpen && archivedTotal > 0 ? (
 						<ArchivedSessions
 							groups={archivedGroups}
+							expanded={archivedExpanded}
+							onChangeExpanded={setArchivedExpanded}
 							onOpen={(id) => {
 								clearSelection();
 								void switchConversation(id);
 								setArchivedOpen(false);
 							}}
+							onOpenInNewTab={(id) => window.open(sessionUrlFor(window.location.href, id), "_blank", "noopener")}
 							onRestore={restoreSession}
 							onRestoreMany={(ids) => {
 								// 一次算完再发：批量恢复不能逐条发（每条都基于旧列表，服务端整表覆盖 → 只剩一条生效）
 								const drop = new Set(ids);
 								patchSessionPrefs({ archived: latestSessionPrefs().archived.filter((item) => !drop.has(item)) });
 							}}
+							onRename={(id, next) => renameSession(id, next)}
+							onAiRename={async (id) => {
+								const ok = await suggestSessionTitle(id);
+								if (!ok) showToast({ text: getAppState().lastError?.text ?? t("AI 重命名失败，稍后再试") });
+							}}
+							onShare={onShare}
+							onOpenFiles={onOpenFiles}
+							onOpenTerminal={onOpenTerminal}
 						/>
 					) : null}
 				</div>

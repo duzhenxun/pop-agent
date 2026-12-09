@@ -35,9 +35,10 @@
 	padding: 4px 6px 2px;
 }
 
-/* 分组标题本体做成按钮：整行（三角 + 文件夹 + 名字）都能点，展开 / 收起 */
+/* 分组标题本体做成按钮：整行（三角 + 文件夹 + 名字 + 右侧空白）都能点与右键 */
 .archived-group-toggle {
-	flex: 0 1 auto;
+	flex: 1 1 auto;
+	width: 100%;
 	min-width: 0;
 	display: inline-flex;
 	align-items: center;
@@ -47,9 +48,14 @@
 	color: inherit;
 	font: inherit;
 	font-weight: inherit;
-	padding: 0;
+	padding: 2px 4px;
+	border-radius: 6px;
 	cursor: pointer;
 	text-align: left;
+}
+
+.archived-group-toggle:hover {
+	background: var(--bg-elev-2);
 }
 
 .archived-group-toggle:hover .archived-group-name {
@@ -172,4 +178,17 @@
 .archived-row-on {
 	background: color-mix(in srgb, var(--accent) 10%, transparent);
 	border-radius: 6px;
+}
+
+/* 右键菜单正弹在「已归档」入口 / 归档项目 / 归档会话上时保持高亮，标明菜单归属 */
+.archived-row-entry.archived-menu-open,
+.archived-group-toggle.archived-menu-open,
+.archived-open.archived-menu-open {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--text);
+	border-radius: 6px;
+}
+
+.archived-open-editing {
+	cursor: text;
 }

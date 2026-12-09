@@ -1,0 +1,5 @@
+# 将 s.xs25.cn 替换为你的公网分享域名，Caddy 自动签发并续期 HTTPS 证书
+s.xs25.cn {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8790
+}

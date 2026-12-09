@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { copyText } from "../clipboard.ts";
 import { basename } from "../path-utils.ts";
+import { showToast } from "../toast.ts";
 import { useT } from "../use-language.ts";
 import { openStream, type Stream } from "../stream.ts";
 import { TERMINAL_FONT_DEFAULT, TERMINAL_FONT_KEY, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN } from "../ui-prefs.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
+import type { MenuPoint } from "./ProjectMenuPopover.tsx";
+import { buildTerminalTheme, TerminalContextMenu } from "./TerminalMenu.tsx";
 
 /** 未发送输入的显示位置（相对 .terminal-panel，左上角） */
 interface PendingEcho {
@@ -54,6 +58,8 @@ export function TerminalPanel({
 	const [ready, setReady] = useState(false);
 	/** 还没回车 / Tab 发出去的输入：只在本地画在光标处（不写进 shell），位置由 xterm 光标算出 */
 	const [pending, setPending] = useState<PendingEcho | null>(null);
+	/** 右键菜单位置与当时选中的文本（点菜单项时焦点可能离开终端，提前留一份快照） */
+	const [ctxMenu, setCtxMenu] = useState<{ point: MenuPoint; selection: string } | null>(null);
 	/**
 	 * 字号（设置 → 外观 → 「终端字号」里也能改，⚠ 同一个 key）：默认 12px。
 	 *
@@ -102,32 +108,18 @@ export function TerminalPanel({
 			 * **不会**影响列数：列宽只看字符宽度，行高只管纵向。
 			 */
 			lineHeight: 1.2,
-			// 白底深字（用户 2026-11-05：终端换成白色样式）。ANSI 颜色按浅底取深一档，保证白底上看得清
-			theme: {
-				background: "#ffffff",
-				foreground: "#24292f",
-				cursor: "#24292f",
-				cursorAccent: "#ffffff",
-				selectionBackground: "rgb(9 105 218 / 22%)",
-				black: "#24292f",
-				red: "#cf222e",
-				green: "#116329",
-				yellow: "#7d4e00",
-				blue: "#0969da",
-				magenta: "#8250df",
-				cyan: "#1b7c83",
-				white: "#6e7781",
-				brightBlack: "#57606a",
-				brightRed: "#a40e26",
-				brightGreen: "#1a7f37",
-				brightYellow: "#633c01",
-				brightBlue: "#218bff",
-				brightMagenta: "#a475f9",
-				brightCyan: "#3192aa",
-				brightWhite: "#8c959f",
-			},
+			// 跟着工作台主题走（底色 / 文字 / 选区都取主题变量），切主题时见下面的 MutationObserver
+			theme: buildTerminalTheme(),
 			cursorBlink: true,
 			scrollback: 2000,
+		});
+		/* 切主题（设置 → 外观）时 `<html>` 上的 data-theme 会变：直接换 xterm 的 theme，不重建终端 */
+		const themeObserver = new MutationObserver(() => {
+			term.options.theme = buildTerminalTheme();
+		});
+		themeObserver.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ["data-theme", "data-theme-mode"],
 		});
 		const fit = new FitAddon();
 		term.loadAddon(fit);
@@ -150,19 +142,64 @@ export function TerminalPanel({
 		host.addEventListener("wheel", onWheel, { passive: false });
 
 		/**
-		 * ⌘/Ctrl + `+` / `-` / `0`：键盘那条路（用户 2026-10-30：「点在这里面，Ctrl 加 + 或 - 时
-		 * 这个终端里的文字要变大变小」）。
-		 *
-		 * 为什么挂在 host 的**捕获阶段**、而不是只靠 xterm 的 `attachCustomKeyEventHandler`：
-		 *   - 那条路只有在焦点正好落在 xterm 的隐藏 textarea 上时才走得到；
-		 *   - 而且它 `return false` 只是「xterm 不处理这个键」，**不会** preventDefault ——
-		 *     于是浏览器把 Ctrl+`=` 当成「页面放大」，整页（侧栏、对话一起）放大缩小，正是要避免的。
-		 * 捕获阶段先拦住并 `preventDefault + stopPropagation`：浏览器不缩放、xterm 也不会把 `=` 送进 shell。
+		 * 终端快捷键（捕获阶段拦截）：
+		 *   - `⌘/Ctrl + + / - / 0`：调字号（阻止浏览器整页缩放）；
+		 *   - `⌘C` / `Ctrl+Shift+C` / 有选区时的 `Ctrl+C`：复制选中内容到剪贴板（无选区时 Ctrl+C 照常发 SIGINT）；
+		 *   - `⌘A`（macOS）：全选终端内容，不把整个网页选上（Ctrl+A 留给 shell 跳行首）；
+		 *   - `Ctrl+Shift+V`：读取剪贴板粘贴到终端（⌘V 走浏览器/WebView 原生 paste，避免双贴）。
 		 */
+		const copySelection = (clearAfter = false) => {
+			const selected = term.getSelection();
+			if (!selected) return false;
+			void copyText(selected).finally(() => term.focus());
+			if (clearAfter) term.clearSelection();
+			return true;
+		};
+		const onCopy = (event: ClipboardEvent) => {
+			const selected = term.getSelection();
+			if (!selected) return;
+			event.preventDefault();
+			if (event.clipboardData) {
+				event.clipboardData.setData("text/plain", selected);
+			} else {
+				void copyText(selected).finally(() => term.focus());
+			}
+		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!event.ctrlKey && !event.metaKey) return;
 			// AltGr 在 Windows 上会带 ctrl+alt，别把人家输入特殊字符的手势抢了
 			if (event.altKey) return;
+			const lower = event.key.toLowerCase();
+			if (lower === "c") {
+				const isCmdCopy = event.metaKey && !event.ctrlKey && !event.shiftKey;
+				const isCtrlShiftCopy = event.ctrlKey && event.shiftKey && !event.metaKey;
+				const isCtrlCopyWithSelection = event.ctrlKey && !event.shiftKey && !event.metaKey && term.hasSelection();
+				if (isCmdCopy || isCtrlShiftCopy || isCtrlCopyWithSelection) {
+					if (copySelection(isCtrlCopyWithSelection)) {
+						event.preventDefault();
+						event.stopPropagation();
+					}
+					return;
+				}
+			}
+			if (lower === "a" && event.metaKey && !event.ctrlKey && !event.shiftKey) {
+				event.preventDefault();
+				event.stopPropagation();
+				term.selectAll();
+				return;
+			}
+			if (lower === "v" && event.ctrlKey && event.shiftKey && !event.metaKey) {
+				event.preventDefault();
+				event.stopPropagation();
+				void navigator.clipboard?.readText().then(
+					(text) => {
+						if (text) term.paste(text);
+						term.focus();
+					},
+					() => undefined,
+				);
+				return;
+			}
 			const zoomIn = event.key === "+" || event.key === "=" || event.code === "NumpadAdd";
 			const zoomOut = event.key === "-" || event.key === "_" || event.code === "NumpadSubtract";
 			const reset = event.key === "0" || event.code === "Numpad0";
@@ -173,6 +210,7 @@ export function TerminalPanel({
 			else if (zoomOut) setFontPx(fontPxRef.current - 2);
 			else setFontPx(TERMINAL_FONT_DEFAULT);
 		};
+		host.addEventListener("copy", onCopy);
 		host.addEventListener("keydown", onKeyDown, true);
 
 		let source: Stream | null = null;
@@ -351,6 +389,8 @@ export function TerminalPanel({
 		return () => {
 			disposed = true;
 			host.removeEventListener("wheel", onWheel);
+			host.removeEventListener("copy", onCopy);
+			themeObserver.disconnect();
 			host.removeEventListener("keydown", onKeyDown, true);
 			termRef.current = null;
 			fitRef.current = null;
@@ -396,7 +436,49 @@ export function TerminalPanel({
 				</div>
 			) : null}
 			{error ? <div className="file-preview-error">{error}</div> : null}
-			<div className="terminal-host" ref={hostRef} />
+			<div
+				className="terminal-host"
+				ref={hostRef}
+				onContextMenu={(event) => {
+					event.preventDefault();
+					setCtxMenu({
+						point: { x: event.clientX, y: event.clientY },
+						selection: termRef.current?.getSelection() ?? "",
+					});
+				}}
+			/>
+			{ctxMenu ? (
+				<TerminalContextMenu
+					point={ctxMenu.point}
+					hasSelection={ctxMenu.selection.length > 0}
+					onCopy={() => {
+						const text = ctxMenu.selection || termRef.current?.getSelection() || "";
+						if (!text) return;
+						void copyText(text).finally(() => termRef.current?.focus());
+					}}
+					onPaste={() => {
+						void navigator.clipboard?.readText().then(
+							(text) => {
+								if (text) termRef.current?.paste(text);
+								termRef.current?.focus();
+							},
+							() => {
+								showToast({ text: t("无法读取剪贴板，请直接按 ⌘V / Ctrl+V 粘贴", "Clipboard blocked — press ⌘V / Ctrl+V") });
+								termRef.current?.focus();
+							},
+						);
+					}}
+					onSelectAll={() => {
+						termRef.current?.selectAll();
+						termRef.current?.focus();
+					}}
+					onClear={() => {
+						termRef.current?.clear();
+						termRef.current?.focus();
+					}}
+					onClose={() => setCtxMenu(null)}
+				/>
+			) : null}
 			{pending ? (
 				<div
 					className="terminal-pending"

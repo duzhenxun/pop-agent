@@ -682,7 +682,7 @@ export function refreshResources(conversationId: string, options?: { force?: boo
 	});
 }
 
-export function switchConversation(conversationId: string): void {
+export function switchConversation(conversationId: string): Promise<{ ok: boolean; message?: string }> {
 	/**
 	 * 输入框草稿先交接（用户 2026-10-30：「切会话时原来的输入内容带过来了」）。
 	 *
@@ -702,7 +702,14 @@ export function switchConversation(conversationId: string): void {
 		const href = sessionUrlFor(window.location.href, conversationId);
 		window.history.replaceState(null, "", href);
 	}
-	send({ id: `req-${++seq}`, type: "switch_conversation", payload: { conversationId } });
+	const request = send({ id: `req-${++seq}`, type: "switch_conversation", payload: { conversationId } }).then(
+		(outcome) => {
+			if (!outcome.ok && getAppState().pendingActive === conversationId) {
+				setAppState({ pendingActive: null, preview: null });
+			}
+			return outcome;
+		},
+	);
 	// 本地缓存：看过的会话先把正文铺上（首屏不等网络），服务端快照到了再覆盖。
 	void readCachedMessages(conversationId).then((messages) => {
 		// 期间用户可能又点了别的会话，或者快照已经到了
@@ -713,12 +720,13 @@ export function switchConversation(conversationId: string): void {
 	// 服务端对重复的 switch 是幂等的（已经切过去了就只重推一份快照）。
 	setTimeout(() => {
 		if (getAppState().pendingActive !== conversationId) return;
-		send({ id: `req-${++seq}`, type: "switch_conversation", payload: { conversationId } });
+		void send({ id: `req-${++seq}`, type: "switch_conversation", payload: { conversationId } });
 		// 还是没回音就撤掉高亮：宁可回到「请再点一下」，也别让那一行一直亮着而内容没变
 		setTimeout(() => {
 			if (getAppState().pendingActive === conversationId) setAppState({ pendingActive: null });
 		}, SWITCH_RETRY_MS * 3);
 	}, SWITCH_RETRY_MS);
+	return request;
 }
 
 /** 写本地缓存的节流定时器（流式输出时不至于每帧都写盘） */

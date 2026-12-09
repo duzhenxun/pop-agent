@@ -51,6 +51,19 @@ import {
 import { usePrefFlags } from "../use-pref-flags.ts";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
+import { useShortcuts } from "../use-shortcuts.ts";
+import {
+	comboFromEvent,
+	findConflict,
+	formatCombo,
+	isLoneModifierEvent,
+	isMacPlatform,
+	isReservedCombo,
+	loneModifierCombo,
+	noteModifierKeys,
+	shortcutLabel,
+	type ShortcutId,
+} from "../shortcuts.ts";
 import { useAppbarItems } from "../use-appbar-items.ts";
 import { useBrandName } from "../use-brand-name.ts";
 import { BRAND_NAME, DEFAULT_BRAND_LOGO } from "../brand.ts";
@@ -764,6 +777,97 @@ function ComposerSettings() {
 	const [visible, setVisible] = usePrefFlags(COMPOSER_TOGGLES, COMPOSER_ITEM_KEY, composerItemDefault);
 	// 裸回车是发还是换行（2026-11-24 用户：「这里要可以设置一个键哎」）
 	const [enterSend, setEnterSend] = useStoredBool(COMPOSER_ENTER_SEND_KEY, COMPOSER_ENTER_SEND_DEFAULT);
+	const [shortcutMap, saveShortcuts] = useShortcuts();
+	const mac = isMacPlatform();
+	const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
+	const [shortcutNotice, setShortcutNotice] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!recordingId) return;
+		let loneCode: string | null = null;
+		const apply = (combo: string): void => {
+			if (isReservedCombo(combo)) {
+				setShortcutNotice(
+					t(
+						`「${formatCombo(combo, mac)}」会被浏览器先吃掉，请换个组合`,
+						`${formatCombo(combo, mac)} is reserved by the browser — pick another combo`,
+					),
+				);
+				return;
+			}
+			const conflict = findConflict(shortcutMap, combo, recordingId);
+			if (conflict) {
+				const label = shortcutLabel(conflict);
+				setShortcutNotice(
+					t(
+						`「${formatCombo(combo, mac)}」已给「${label.zh}」使用，请先清掉或换一个`,
+						`${formatCombo(combo, mac)} is already used by “${label.en}”`,
+					),
+				);
+				return;
+			}
+			saveShortcuts({ ...shortcutMap, [recordingId]: combo });
+			setRecordingId(null);
+			setShortcutNotice(null);
+		};
+		const onKey = (event: KeyboardEvent) => {
+			noteModifierKeys(event);
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+				setRecordingId(null);
+				setShortcutNotice(null);
+				loneCode = null;
+				return;
+			}
+			if (isLoneModifierEvent(event)) {
+				loneCode = event.code ?? "";
+				return;
+			}
+			loneCode = null;
+			const combo = comboFromEvent(event);
+			if (combo) apply(combo);
+		};
+		const onKeyUp = (event: KeyboardEvent) => {
+			noteModifierKeys(event);
+			if (loneCode === null || (event.code ?? "") !== loneCode) return;
+			loneCode = null;
+			event.preventDefault();
+			event.stopPropagation();
+			const combo = loneModifierCombo(event);
+			if (combo) apply(combo);
+		};
+		const onPointerDown = (event: PointerEvent) => {
+			if ((event.target as Element | null)?.closest?.(".shortcut-row")) return;
+			setRecordingId(null);
+		};
+		window.addEventListener("keydown", onKey, true);
+		window.addEventListener("keyup", onKeyUp, true);
+		window.addEventListener("pointerdown", onPointerDown, true);
+		return () => {
+			window.removeEventListener("keydown", onKey, true);
+			window.removeEventListener("keyup", onKeyUp, true);
+			window.removeEventListener("pointerdown", onPointerDown, true);
+		};
+	}, [recordingId, shortcutMap, saveShortcuts, mac, t]);
+
+	const sendKeyText = shortcutMap.sendMessage ? formatCombo(shortcutMap.sendMessage, mac) : t("未设置", "Unbound");
+	const composerShortcutItems: readonly { id: ShortcutId; label: string; labelEn: string; hint: string; hintEn: string }[] = [
+		{
+			id: "sendMessage",
+			label: "发送消息",
+			labelEn: "Send message",
+			hint: "空闲时发送；回合进行中按引擎能力插队或排队（与「快捷键」页同步）",
+			hintEn: "Sends when idle; steers or queues when running (synced with Shortcuts)",
+		},
+		{
+			id: "steerMessage",
+			label: "插队",
+			labelEn: "Steer",
+			hint: "回合进行中立即插队（与「快捷键」页同步）",
+			hintEn: "Steers into the running turn (synced with Shortcuts)",
+		},
+	];
 	// 2026-11-23：「模型 / 思考强度」从状态栏并进这一组（它们已经挪到输入框上方了）
 	const icons: Record<ComposerToggle, string> = {
 		model: "▣",
@@ -800,10 +904,10 @@ function ComposerSettings() {
 				)}
 			</div>
 
-			{/* 回车键：发还是换行（2026-11-24 用户：「这里要可以设置一个键哎」） */}
+			{/* 回车键与发送快捷键 */}
 			<div className="settings-head" style={{ marginTop: 14 }}>
-				<span>{t("回车键", "Enter key")}</span>
-				<span className="settings-sub">{t("在输入框里按回车时做什么", "What Enter does in the input")}</span>
+				<span>{t("发送与回车键", "Send & Enter key")}</span>
+				<span className="settings-sub">{t("控制回车行为与发送 / 插队快捷键", "Configure Enter behavior and Send / Steer shortcuts")}</span>
 			</div>
 			<div className="settings-checks">
 				<label className="settings-toggle settings-check">
@@ -814,10 +918,59 @@ function ComposerSettings() {
 					{t("回车发送（Shift+回车 换行）", "Enter sends (Shift+Enter for a new line)")}
 				</label>
 			</div>
+			<div className="shortcuts-list" style={{ marginTop: 8 }}>
+				{composerShortcutItems.map((item) => {
+					const combo = shortcutMap[item.id];
+					const isRec = recordingId === item.id;
+					return (
+						<div className={`shortcut-row${isRec ? " shortcut-row-rec" : ""}`} key={item.id}>
+							<div className="shortcut-info">
+								<span className="shortcut-name">{t(item.label, item.labelEn)}</span>
+								<span className="shortcut-hint">{t(item.hint, item.hintEn)}</span>
+							</div>
+							<div className="shortcut-keys">
+								<button
+									type="button"
+									className={`shortcut-combo${isRec ? " shortcut-combo-rec" : ""}${combo ? "" : " shortcut-combo-empty"}`}
+									onClick={() => {
+										setShortcutNotice(null);
+										setRecordingId(isRec ? null : item.id);
+									}}
+								>
+									{isRec
+										? t("按下组合键 / 单键…", "Press a combo…")
+										: combo
+											? formatCombo(combo, mac)
+											: t("未设置", "Unbound")}
+								</button>
+								<button
+									type="button"
+									className="shortcut-clear"
+									disabled={!combo}
+									onClick={() => {
+										setRecordingId(null);
+										setShortcutNotice(null);
+										saveShortcuts({ ...shortcutMap, [item.id]: null });
+									}}
+									title={t("清除这个快捷键（不设置）", "Clear shortcut")}
+									aria-label={t(`清除「${item.label}」的快捷键`, `Clear ${item.labelEn} shortcut`)}
+								>
+									✕
+								</button>
+							</div>
+						</div>
+					);
+				})}
+			</div>
+			{shortcutNotice ? (
+				<div className="shortcut-notice" role="status" style={{ marginTop: 6 }}>
+					{shortcutNotice}
+				</div>
+			) : null}
 			<div className="settings-hint">
 				{t(
-					"取消勾选后回车只换行，改由 ⌘↩ 发送 —— 写长 prompt、写代码的人通常更顺手。⌘↩ 这个键位本身可以在「快捷键」里改。",
-					"Unchecked: Enter only inserts a new line and ⌘↩ sends — usually nicer for long prompts or code. The ⌘↩ binding itself can be changed under Shortcuts.",
+					`中文输入法选词或按回车上屏英文时不会触发发送；取消「回车发送」后回车仅换行，改用「发送消息」快捷键（当前：${sendKeyText}）发送。`,
+					`IME confirmation Enter never submits; when “Enter sends” is off, Enter inserts a new line and “Send message” (${sendKeyText}) submits.`,
 				)}
 			</div>
 		</div>

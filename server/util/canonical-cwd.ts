@@ -60,9 +60,20 @@ function preferSession(existing: PiSessionSummary, incoming: PiSessionSummary): 
 	return incomingScore > existingScore ? incoming : existing;
 }
 
+/** 项目默认创建时间：取最早一条会话的 `startedAt`（没有时回落 `updatedAt`），确保会话活跃不让项目跳位 */
+function earliestProjectAt(sessions: readonly PiSessionSummary[]): number {
+	let earliest = Number.POSITIVE_INFINITY;
+	for (const session of sessions) {
+		const ts = session.startedAt > 0 ? session.startedAt : session.updatedAt;
+		if (ts > 0 && ts < earliest) earliest = ts;
+	}
+	return Number.isFinite(earliest) ? earliest : Number.POSITIVE_INFINITY;
+}
+
 /**
  * 把指向同一物理目录的多个 `PiProject` 合并为一个，按 `session.id` 去重，
  * 并把项目与会话里的 `cwd` 统一改写为真实路径。
+ * 合并结果默认按项目创建时间正序稳定排列（不因会话更新而乱跳）。
  */
 export function mergeProjectsByCanonicalCwd(projects: PiProject[]): PiProject[] {
 	const cache = new Map<string, string>();
@@ -115,17 +126,24 @@ export function mergeProjectsByCanonicalCwd(projects: PiProject[]): PiProject[] 
 		}
 	}
 
-	return order.map((key) => {
-		const group = groups.get(key)!;
-		const sessions = [...group.sessionsById.values()];
-		// 仅当多组被合并时按更新时间倒序重排，未发生合并时保留引擎原排序
-		if (group.mergedCount > 1) {
-			sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-		}
-		return {
-			cwd: group.cwd,
-			name: group.name,
-			sessions,
-		};
-	});
+	return order
+		.map((key) => {
+			const group = groups.get(key)!;
+			const sessions = [...group.sessionsById.values()];
+			// 仅当多组被合并时按更新时间倒序重排，未发生合并时保留引擎原排序
+			if (group.mergedCount > 1) {
+				sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+			}
+			return {
+				cwd: group.cwd,
+				name: group.name,
+				sessions,
+			};
+		})
+		.sort((a, b) => {
+			const ca = earliestProjectAt(a.sessions);
+			const cb = earliestProjectAt(b.sessions);
+			if (ca !== cb) return ca - cb;
+			return a.cwd.localeCompare(b.cwd);
+		});
 }

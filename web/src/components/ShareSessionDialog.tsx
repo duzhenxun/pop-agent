@@ -1,13 +1,17 @@
 /**
  * 会话分享对话框（全引擎通用）：
- *   1. 生成免密只读分享链接 `/s/<token>`（静态快照，支持有效期与随时撤销、查看访问次数）；
- *   2. 一键下载自包含单文件 HTML（离线可用、不依赖服务在线）。
+ *   1. ☁️ 云分享公网短链（对接独立 share-service 如 s.xs25.cn，License Key 付费鉴权 + 额度显示 + 原地更新）；
+ *   2. 💻 本机/内网临时只读链接（非 agent.xs25.cn 访问时自动生成本机内网 IP，手机同 Wi-Fi 可看）；
+ *   3. ⬇️ 下载自包含单文件 HTML（离线可用、手机兼容）。
  */
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../use-language.ts";
 
+type ShareScope = "cloud" | "local";
+
 type ShareItem = {
 	token: string;
+	scope?: ShareScope;
 	conversationId: string;
 	title: string;
 	engine: string;
@@ -19,17 +23,42 @@ type ShareItem = {
 	lastViewedAt: number | null;
 	messageCount: number;
 	hasCanvas: boolean;
-	options: { includeThinking: boolean; includeTools: boolean; includeCanvas: boolean };
 	path: string;
 	url: string;
 };
 
+type CloudAccount = {
+	licenseId: string;
+	keyPrefix: string;
+	label: string;
+	plan: string;
+	maxShares: number;
+	activeShares: number;
+	maxBytesPerShare: number;
+	expiresAt: number | null;
+};
+
+type CloudInfo = {
+	enabled: boolean;
+	baseUrl: string;
+	hasApiKey: boolean;
+	apiKeyPreview: string | null;
+	account: CloudAccount | null;
+	error: string | null;
+};
+
 const EXPIRY_OPTIONS: Array<{ value: string; zh: string; en: string }> = [
-	{ value: "24", zh: "24 小时", en: "24 hours" },
-	{ value: "168", zh: "7 天（默认）", en: "7 days (default)" },
-	{ value: "720", zh: "30 天", en: "30 days" },
-	{ value: "never", zh: "永不过期", en: "Never expires" },
+	{ value: "24", zh: "1 天", en: "1 day" },
+	{ value: "72", zh: "3 天（默认）", en: "3 days (default)" },
+	{ value: "168", zh: "7 天", en: "7 days" },
 ];
+
+const PLAN_LABELS: Record<string, { zh: string; en: string }> = {
+	monthly: { zh: "月卡", en: "Monthly" },
+	yearly: { zh: "年卡", en: "Yearly" },
+	lifetime: { zh: "永久版", en: "Lifetime" },
+	custom: { zh: "定制版", en: "Custom" },
+};
 
 function formatShortTime(ts: number): string {
 	const d = new Date(ts);
@@ -37,11 +66,24 @@ function formatShortTime(ts: number): string {
 	return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatDate(ts: number): string {
+	const d = new Date(ts);
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function fullUrlOf(item: Pick<ShareItem, "path" | "url">): string {
 	if (/^https?:\/\//i.test(item.url)) return item.url;
-	// 兜底：通过中继 `/h/<hostId>/` 访问工作台时保留前缀，避免跳到根路径 `/s/<token>` 报 404
 	const hostPrefix = /^(\/h\/[A-Za-z0-9_-]{12,64})(?:\/|$)/.exec(window.location.pathname)?.[1] ?? "";
 	return `${window.location.origin}${hostPrefix}${item.path}`;
+}
+
+function hostOf(url: string): string {
+	try {
+		return new URL(url).host;
+	} catch {
+		return url;
+	}
 }
 
 async function readJsonSafe<T>(
@@ -57,8 +99,8 @@ async function readJsonSafe<T>(
 			ok: false,
 			message: looksLikeHtml
 				? t(
-						`服务端还没有 /api/shares 接口（HTTP ${res.status}）—— 正在运行旧构建，重新编译并重启服务后即可使用`,
-						`The server does not have /api/shares yet (HTTP ${res.status}) — rebuild and restart the server`,
+						`服务端还没有最新分享接口（HTTP ${res.status}）—— 请重新编译并重启服务`,
+						`The server does not have the latest share API yet (HTTP ${res.status}) — rebuild and restart`,
 					)
 				: t(`服务端返回的不是 JSON（HTTP ${res.status}）`, `Server did not return JSON (HTTP ${res.status})`),
 		};
@@ -79,17 +121,35 @@ export function ShareSessionDialog({
 	const [includeTools, setIncludeTools] = useState(true);
 	const [includeCanvas, setIncludeCanvas] = useState(true);
 	const [includeThinking, setIncludeThinking] = useState(false);
-	const [expiry, setExpiry] = useState("168");
+	const [replaceExisting, setReplaceExisting] = useState(false);
+	const [expiry, setExpiry] = useState("72");
 
 	const [items, setItems] = useState<ShareItem[]>([]);
-	const [isPublicRelay, setIsPublicRelay] = useState(false);
+	const [isLan, setIsLan] = useState(false);
+	const [localBaseUrl, setLocalBaseUrl] = useState<string | null>(null);
+	const [cloud, setCloud] = useState<CloudInfo>({
+		enabled: false,
+		baseUrl: "https://s.xs25.cn",
+		hasApiKey: false,
+		apiKeyPreview: null,
+		account: null,
+		error: null,
+	});
+	const [configOpen, setConfigOpen] = useState(false);
+	const [cfgUrl, setCfgUrl] = useState("https://s.xs25.cn");
+	const [cfgKey, setCfgKey] = useState("");
+	const [cfgEnabled, setCfgEnabled] = useState(true);
+	const [savingCfg, setSavingCfg] = useState(false);
+
 	const [loading, setLoading] = useState(true);
-	const [creating, setCreating] = useState(false);
+	const [creatingTarget, setCreatingTarget] = useState<ShareScope | null>(null);
 	const [downloading, setDownloading] = useState(false);
-	const [revokingToken, setRevokingToken] = useState<string | null>(null);
-	const [copiedToken, setCopiedToken] = useState<string | null>(null);
+	const [revokingKey, setRevokingKey] = useState<string | null>(null);
+	const [copiedKey, setCopiedKey] = useState<string | null>(null);
 	const [latestShare, setLatestShare] = useState<ShareItem | null>(null);
 	const [error, setError] = useState<string | null>(null);
+
+	const cloudReady = cloud.enabled && cloud.hasApiKey && !cloud.error;
 
 	const loadShares = useCallback(async () => {
 		setLoading(true);
@@ -99,7 +159,9 @@ export function ShareSessionDialog({
 			const parsed = await readJsonSafe<{
 				ok?: boolean;
 				items?: ShareItem[];
-				isPublicRelay?: boolean;
+				publicBaseUrl?: string | null;
+				isLan?: boolean;
+				cloud?: CloudInfo;
 				error?: { message?: string };
 			}>(res, t);
 			if (!parsed.ok) {
@@ -112,7 +174,13 @@ export function ShareSessionDialog({
 				return;
 			}
 			setItems(body.items ?? []);
-			setIsPublicRelay(body.isPublicRelay === true);
+			setIsLan(body.isLan === true);
+			setLocalBaseUrl(body.publicBaseUrl ?? null);
+			if (body.cloud) {
+				setCloud(body.cloud);
+				setCfgUrl(body.cloud.baseUrl || "https://s.xs25.cn");
+				setCfgEnabled(body.cloud.enabled || !body.cloud.hasApiKey);
+			}
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
@@ -132,38 +200,90 @@ export function ShareSessionDialog({
 		return () => window.removeEventListener("keydown", onKey);
 	}, [onClose]);
 
+	const itemKey = (item: Pick<ShareItem, "token" | "scope">) => `${item.scope ?? "local"}:${item.token}`;
+
 	const copyUrl = async (item: ShareItem) => {
 		const url = fullUrlOf(item);
+		const key = itemKey(item);
 		try {
 			await navigator.clipboard.writeText(url);
-			setCopiedToken(item.token);
-			setTimeout(() => setCopiedToken((current) => (current === item.token ? null : current)), 1600);
+			setCopiedKey(key);
+			setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 1600);
 		} catch {
 			setError(t("无法写入剪贴板，请手动复制链接", "Could not access clipboard; copy the link manually"));
 		}
 	};
 
-	const createLink = async () => {
-		setCreating(true);
+	const saveCloudConfig = async (clearApiKey = false) => {
+		setSavingCfg(true);
 		setError(null);
 		try {
-			const expiresInHours = expiry === "never" ? null : Number(expiry);
+			const res = await fetch("/api/shares/cloud-config", {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					baseUrl: cfgUrl.trim() || "https://s.xs25.cn",
+					...(cfgKey.trim() ? { apiKey: cfgKey.trim() } : {}),
+					enabled: clearApiKey ? false : cfgEnabled,
+					...(clearApiKey ? { clearApiKey: true } : {}),
+				}),
+			});
+			const parsed = await readJsonSafe<{
+				ok?: boolean;
+				config?: Omit<CloudInfo, "account" | "error">;
+				account?: CloudAccount | null;
+				accountError?: string | null;
+				error?: { message?: string };
+			}>(res, t);
+			if (!parsed.ok) {
+				setError(parsed.message);
+				return;
+			}
+			const { body } = parsed;
+			if (!res.ok || !body.ok || !body.config) {
+				setError(body.error?.message ?? t("保存云分享配置失败", "Failed to save cloud share settings"));
+				return;
+			}
+			setCloud({
+				...body.config,
+				account: body.account ?? null,
+				error: body.accountError ?? null,
+			});
+			setCfgKey("");
+			if (!body.accountError) {
+				setConfigOpen(false);
+				void loadShares();
+			}
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSavingCfg(false);
+		}
+	};
+
+	const createLink = async (target: ShareScope) => {
+		setCreatingTarget(target);
+		setError(null);
+		try {
+			const expiresInHours = Number(expiry);
 			const res = await fetch("/api/shares", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					conversationId,
+					target,
 					title: title.trim() || undefined,
 					includeTools,
 					includeCanvas,
 					includeThinking,
 					expiresInHours,
+					replaceExisting: target === "cloud" && replaceExisting,
 				}),
 			});
 			const parsed = await readJsonSafe<{
 				ok?: boolean;
 				share?: ShareItem;
-				isPublicRelay?: boolean;
+				account?: CloudAccount | null;
 				error?: { message?: string };
 			}>(res, t);
 			if (!parsed.ok) {
@@ -175,14 +295,17 @@ export function ShareSessionDialog({
 				setError(body.error?.message ?? t("生成分享链接失败", "Failed to create share link"));
 				return;
 			}
-			setLatestShare(body.share);
-			setIsPublicRelay(body.isPublicRelay === true);
-			setItems((prev) => [body.share as ShareItem, ...prev.filter((item) => item.token !== body.share?.token)]);
-			void copyUrl(body.share);
+			const created = body.share;
+			setLatestShare(created);
+			if (body.account) {
+				setCloud((prev) => ({ ...prev, account: body.account ?? prev.account, error: null }));
+			}
+			setItems((prev) => [created, ...prev.filter((item) => itemKey(item) !== itemKey(created))]);
+			void copyUrl(created);
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
-			setCreating(false);
+			setCreatingTarget(null);
 		}
 	};
 
@@ -233,23 +356,36 @@ export function ShareSessionDialog({
 		}
 	};
 
-	const revoke = async (token: string) => {
-		setRevokingToken(token);
+	const revoke = async (item: ShareItem) => {
+		const scope = item.scope ?? "local";
+		const key = itemKey(item);
+		setRevokingKey(key);
 		setError(null);
 		try {
-			const res = await fetch(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" });
-			if (!res.ok) {
-				setError(t("撤销失败，请重试", "Failed to revoke share link"));
+			const res = await fetch(`/api/shares/${encodeURIComponent(item.token)}?scope=${scope}`, { method: "DELETE" });
+			const parsed = await readJsonSafe<{ ok?: boolean; account?: CloudAccount | null; error?: { message?: string } }>(
+				res,
+				t,
+			);
+			if (!parsed.ok || !res.ok || !parsed.body.ok) {
+				setError((parsed.ok ? parsed.body.error?.message : parsed.message) ?? t("撤销失败，请重试", "Failed to revoke"));
 				return;
 			}
-			setItems((prev) => prev.filter((item) => item.token !== token));
-			setLatestShare((prev) => (prev?.token === token ? null : prev));
+			if (parsed.body.account) {
+				setCloud((prev) => ({ ...prev, account: parsed.body.account ?? prev.account }));
+			}
+			setItems((prev) => prev.filter((x) => itemKey(x) !== key));
+			setLatestShare((prev) => (prev && itemKey(prev) === key ? null : prev));
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
-			setRevokingToken(null);
+			setRevokingKey(null);
 		}
 	};
+
+	const planText = cloud.account
+		? t(PLAN_LABELS[cloud.account.plan]?.zh ?? cloud.account.plan, PLAN_LABELS[cloud.account.plan]?.en ?? cloud.account.plan)
+		: "";
 
 	return (
 		<div
@@ -270,6 +406,89 @@ export function ShareSessionDialog({
 					</button>
 				</div>
 
+				{/* 云分享服务（独立域名如 s.xs25.cn + License Key 付费校验） */}
+				<div className={`share-cloud-box${cloudReady ? " is-ready" : ""}`}>
+					<div className="share-cloud-bar">
+						<div className="share-cloud-info">
+							{cloudReady && cloud.account ? (
+								<>
+									<strong>☁️ {hostOf(cloud.baseUrl)}</strong>
+									<span className="share-pill">{planText}</span>
+									<span className="share-cloud-stat">
+										{t(
+											`已用 ${cloud.account.activeShares}/${cloud.account.maxShares}`,
+											`${cloud.account.activeShares}/${cloud.account.maxShares} used`,
+										)}
+										{cloud.account.expiresAt
+											? ` · ${t(`至 ${formatDate(cloud.account.expiresAt)}`, `until ${formatDate(cloud.account.expiresAt)}`)}`
+											: ` · ${t("永久有效", "Lifetime")}`}
+									</span>
+								</>
+							) : cloud.error ? (
+								<span className="share-cloud-err">☁️ {cloud.error}</span>
+							) : (
+								<span className="share-cloud-muted">
+									{t("☁️ 云端公网短链未激活（配置付费 License Key 可生成 s.xs25.cn 短链）", "☁️ Cloud short link not active (add License Key)")}
+								</span>
+							)}
+						</div>
+						<button type="button" className="btn btn-tiny" onClick={() => setConfigOpen((v) => !v)}>
+							{configOpen ? t("收起", "Hide") : cloud.hasApiKey ? t("配置", "Config") : t("配置 Key", "Add Key")}
+						</button>
+					</div>
+
+					{configOpen ? (
+						<div className="share-cloud-form">
+							<div className="share-cloud-grid">
+								<input
+									className="share-input mono"
+									value={cfgUrl}
+									onChange={(e) => setCfgUrl(e.target.value)}
+									placeholder="https://s.xs25.cn"
+									aria-label={t("云分享服务地址", "Cloud share URL")}
+								/>
+								<input
+									className="share-input mono"
+									type="password"
+									value={cfgKey}
+									onChange={(e) => setCfgKey(e.target.value)}
+									placeholder={
+										cloud.apiKeyPreview
+											? t(`已保存 ${cloud.apiKeyPreview}（留空不变）`, `Saved ${cloud.apiKeyPreview}`)
+											: "pop_share_..."
+									}
+									aria-label="License Key"
+								/>
+							</div>
+							<div className="share-cloud-foot">
+								<label className="share-check">
+									<input type="checkbox" checked={cfgEnabled} onChange={(e) => setCfgEnabled(e.target.checked)} />
+									<span>{t("启用云分享", "Enable cloud share")}</span>
+								</label>
+								<span className="topbar-spacer" />
+								{cloud.hasApiKey ? (
+									<button
+										type="button"
+										className="btn btn-tiny btn-danger"
+										disabled={savingCfg}
+										onClick={() => void saveCloudConfig(true)}
+									>
+										{t("清除 Key", "Clear Key")}
+									</button>
+								) : null}
+								<button
+									type="button"
+									className="btn btn-tiny btn-send"
+									disabled={savingCfg}
+									onClick={() => void saveCloudConfig(false)}
+								>
+									{savingCfg ? t("验证中…", "Verifying…") : t("保存并验证", "Save & Verify")}
+								</button>
+							</div>
+						</div>
+					) : null}
+				</div>
+
 				<div className="share-field">
 					<label className="share-label" htmlFor="share-title-input">
 						{t("分享页标题", "Page title")}
@@ -285,29 +504,23 @@ export function ShareSessionDialog({
 
 				<div className="share-checks">
 					<label className="share-check">
-						<input
-							type="checkbox"
-							checked={includeTools}
-							onChange={(event) => setIncludeTools(event.target.checked)}
-						/>
+						<input type="checkbox" checked={includeTools} onChange={(event) => setIncludeTools(event.target.checked)} />
 						<span>{t("包含工具调用详情", "Include tool calls")}</span>
 					</label>
 					<label className="share-check">
-						<input
-							type="checkbox"
-							checked={includeCanvas}
-							onChange={(event) => setIncludeCanvas(event.target.checked)}
-						/>
+						<input type="checkbox" checked={includeCanvas} onChange={(event) => setIncludeCanvas(event.target.checked)} />
 						<span>{t("包含右侧画布", "Include canvas")}</span>
 					</label>
 					<label className="share-check">
-						<input
-							type="checkbox"
-							checked={includeThinking}
-							onChange={(event) => setIncludeThinking(event.target.checked)}
-						/>
+						<input type="checkbox" checked={includeThinking} onChange={(event) => setIncludeThinking(event.target.checked)} />
 						<span>{t("包含思考过程", "Include thinking")}</span>
 					</label>
+					{cloudReady ? (
+						<label className="share-check" title={t("复用本会话已有的云短链并刷新内容，不消耗新额度", "Update existing cloud link for this session")}>
+							<input type="checkbox" checked={replaceExisting} onChange={(event) => setReplaceExisting(event.target.checked)} />
+							<span>{t("覆盖更新旧短链", "Update existing link")}</span>
+						</label>
+					) : null}
 				</div>
 
 				<div className="share-actions-bar">
@@ -321,34 +534,55 @@ export function ShareSessionDialog({
 							))}
 						</select>
 					</label>
+					{cloudReady ? (
+						<button
+							type="button"
+							className="btn btn-tiny btn-send"
+							onClick={() => void createLink("cloud")}
+							disabled={creatingTarget !== null || downloading}
+						>
+							{creatingTarget === "cloud" ? t("发布中…", "Publishing…") : `☁️ ${t("发布公网短链", "Publish link")}`}
+						</button>
+					) : null}
 					<button
 						type="button"
-						className="btn btn-tiny btn-send"
-						onClick={() => void createLink()}
-						disabled={creating || downloading}
+						className={`btn btn-tiny${cloudReady ? "" : " btn-send"}`}
+						onClick={() => void createLink("local")}
+						disabled={creatingTarget !== null || downloading}
+						title={
+							localBaseUrl
+								? t(`生成本地链接（${localBaseUrl}）`, `Create local link (${localBaseUrl})`)
+								: undefined
+						}
 					>
-						{creating ? t("生成中…", "Creating…") : `🔗 ${t("生成只读链接", "Create share link")}`}
+						{creatingTarget === "local"
+							? t("生成中…", "Creating…")
+							: isLan
+								? `💻 ${t("生成内网链接", "Create LAN link")}`
+								: `💻 ${t("生成本机链接", "Create local link")}`}
 					</button>
 					<button
 						type="button"
 						className="btn btn-tiny"
 						onClick={() => void downloadHtml()}
-						disabled={creating || downloading}
-						title={t(
-							"导出为单个独立 .html 文件，发到微信/钉钉后别人双击浏览器就能离线查看",
-							"Download a standalone .html file anyone can open offline in a browser",
-						)}
+						disabled={creatingTarget !== null || downloading}
+						title={t("导出为单个独立 .html 文件，发微信/钉钉离线可看", "Download a standalone offline .html file")}
 					>
-						{downloading ? t("导出中…", "Exporting…") : `⬇️ ${t("下载单文件 HTML", "Download HTML")}`}
+						{downloading ? t("导出中…", "Exporting…") : `⬇️ ${t("下载 HTML", "Download HTML")}`}
 					</button>
 				</div>
 
-				{!isPublicRelay ? (
+				{!cloudReady ? (
 					<div className="side-panel-hint">
-						{t(
-							"提示：生成的链接为本机地址（127.0.0.1），适合本机快速预览；发给别人看请直接点「下载单文件 HTML」。",
-							"Note: share links use localhost (127.0.0.1) for quick local preview; use Download HTML to send to others.",
-						)}
+						{isLan
+							? t(
+									`本机链接使用局域网 IP（${localBaseUrl ?? ""}），同 Wi-Fi 手机或同事可直接打开；外网分享请配置云分享 Key 或点「下载 HTML」。`,
+									`Local links use your LAN IP (${localBaseUrl ?? ""}); configure Cloud Share or download HTML for external sharing.`,
+								)
+							: t(
+									"本机链接为 127.0.0.1 仅限本机预览；外网分享请配置云分享 Key 或点「下载 HTML」。",
+									"Local links use 127.0.0.1 for local preview; configure Cloud Share or download HTML to send to others.",
+								)}
 					</div>
 				) : null}
 
@@ -357,12 +591,17 @@ export function ShareSessionDialog({
 				{latestShare ? (
 					<div className="share-created">
 						<div className="share-created-head">
-							<span>✅ {t("已生成只读分享链接（已尝试复制）", "Read-only share link created")}</span>
+							<span>
+								✅{" "}
+								{latestShare.scope === "cloud"
+									? t("已发布公网短链（已尝试复制）", "Public short link published")
+									: t("已生成只读链接（已尝试复制）", "Read-only link created")}
+							</span>
 						</div>
 						<div className="share-created-row">
 							<input className="share-input mono" readOnly value={fullUrlOf(latestShare)} onFocus={(e) => e.currentTarget.select()} />
 							<button type="button" className="btn btn-tiny" onClick={() => void copyUrl(latestShare)}>
-								{copiedToken === latestShare.token ? t("已复制", "Copied") : t("复制", "Copy")}
+								{copiedKey === itemKey(latestShare) ? t("已复制", "Copied") : t("复制", "Copy")}
 							</button>
 							<a className="btn btn-tiny" href={fullUrlOf(latestShare)} target="_blank" rel="noopener noreferrer">
 								{t("预览", "Open")}
@@ -373,7 +612,7 @@ export function ShareSessionDialog({
 
 				<div className="share-list-wrap">
 					<div className="share-list-head">
-						<span>{t("本会话的只读分享链接", "Share links for this session")}</span>
+						<span>{t("本会话的分享链接", "Share links for this session")}</span>
 						<span className="share-list-count">{items.length}</span>
 					</div>
 					{loading ? (
@@ -381,53 +620,60 @@ export function ShareSessionDialog({
 					) : items.length === 0 ? (
 						<div className="side-panel-hint">
 							{t(
-								"还没有生成过分享链接。点上方「生成只读链接」会拍一份静态快照，不包含你的工作台密码或操作权限。",
-								"No share links yet. Creating one saves a static read-only snapshot without exposing workspace access.",
+								"还没有生成过分享链接。所有分享均为静态只读快照，不包含你的工作台密码或操作权限。",
+								"No share links yet. All shares are static read-only snapshots without exposing workspace access.",
 							)}
 						</div>
 					) : (
 						<div className="share-list">
-							{items.map((item) => (
-								<div key={item.token} className={`share-row${item.expired ? " is-expired" : ""}`}>
-									<div className="share-row-main">
-										<div className="share-row-title" title={fullUrlOf(item)}>
-											<span>{item.title}</span>
-											{item.expired ? <span className="share-tag-expired">{t("已过期", "Expired")}</span> : null}
+							{items.map((item) => {
+								const key = itemKey(item);
+								const isCloud = item.scope === "cloud";
+								return (
+									<div key={key} className={`share-row${item.expired ? " is-expired" : ""}`}>
+										<div className="share-row-main">
+											<div className="share-row-title" title={fullUrlOf(item)}>
+												<span className={`share-scope-tag ${isCloud ? "is-cloud" : "is-local"}`}>
+													{isCloud ? t("☁️ 公网", "☁️ Cloud") : isLan ? t("💻 内网", "💻 LAN") : t("💻 本机", "💻 Local")}
+												</span>
+												<span>{item.title}</span>
+												{item.expired ? <span className="share-tag-expired">{t("已过期", "Expired")}</span> : null}
+											</div>
+											<div className="share-row-meta">
+												<span>{formatShortTime(item.createdAt)}</span>
+												<span>·</span>
+												<span>
+													{item.expiresAt === null
+														? t("永不过期", "Never expires")
+														: t(`至 ${formatShortTime(item.expiresAt)}`, `Until ${formatShortTime(item.expiresAt)}`)}
+												</span>
+												<span>·</span>
+												<span>{t(`已看 ${item.viewCount} 次`, `${item.viewCount} views`)}</span>
+											</div>
 										</div>
-										<div className="share-row-meta">
-											<span>{t(`创建 ${formatShortTime(item.createdAt)}`, `Created ${formatShortTime(item.createdAt)}`)}</span>
-											<span>·</span>
-											<span>
-												{item.expiresAt === null
-													? t("永不过期", "Never expires")
-													: t(`至 ${formatShortTime(item.expiresAt)}`, `Until ${formatShortTime(item.expiresAt)}`)}
-											</span>
-											<span>·</span>
-											<span>{t(`已看 ${item.viewCount} 次`, `${item.viewCount} views`)}</span>
+										<div className="share-row-ops">
+											{!item.expired ? (
+												<>
+													<button type="button" className="btn btn-tiny" onClick={() => void copyUrl(item)}>
+														{copiedKey === key ? t("已复制", "Copied") : t("复制", "Copy")}
+													</button>
+													<a className="btn btn-tiny" href={fullUrlOf(item)} target="_blank" rel="noopener noreferrer">
+														{t("打开", "Open")}
+													</a>
+												</>
+											) : null}
+											<button
+												type="button"
+												className="btn btn-tiny btn-danger"
+												disabled={revokingKey === key}
+												onClick={() => void revoke(item)}
+											>
+												{revokingKey === key ? "…" : t("撤销", "Revoke")}
+											</button>
 										</div>
 									</div>
-									<div className="share-row-ops">
-										{!item.expired ? (
-											<>
-												<button type="button" className="btn btn-tiny" onClick={() => void copyUrl(item)}>
-													{copiedToken === item.token ? t("已复制", "Copied") : t("复制", "Copy")}
-												</button>
-												<a className="btn btn-tiny" href={fullUrlOf(item)} target="_blank" rel="noopener noreferrer">
-													{t("打开", "Open")}
-												</a>
-											</>
-										) : null}
-										<button
-											type="button"
-											className="btn btn-tiny btn-danger"
-											disabled={revokingToken === item.token}
-											onClick={() => void revoke(item.token)}
-										>
-											{revokingToken === item.token ? "…" : t("撤销", "Revoke")}
-										</button>
-									</div>
-								</div>
-							))}
+								);
+							})}
 						</div>
 					)}
 				</div>

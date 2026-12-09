@@ -19,6 +19,7 @@ import {
 } from "./sidebar-layout.ts";
 import {
 	getAppState,
+	setAppState,
 	setDraft,
 	setNewSessionEphemeral,
 	setNewSessionWorkspace,
@@ -1115,10 +1116,28 @@ export function App() {
 	 *    能裸按的只有功能键 F1–F12 与「单独一颗修饰键」，后者还要松手才执行。
 	 */
 	useEffect(() => {
+		let globalComposing = false;
+		let lastCompositionEndAt = 0;
+		const onCompositionStart = () => {
+			globalComposing = true;
+		};
+		const onCompositionEnd = () => {
+			globalComposing = false;
+			lastCompositionEndAt = performance.now();
+		};
 		const onKey = (event: KeyboardEvent) => {
 			// 先记左右修饰键（右 ⌘ / 右 ⌥）：主键事件本身看不出是哪一边
 			noteModifierKeys(event);
 			if (event.repeat || event.defaultPrevented) return;
+			// 中文/日文等输入法合成中或刚结束的回车确认（macOS WKWebView 会先触发 compositionend 再发 keydown）绝不触发全局快捷键
+			if (
+				event.isComposing ||
+				event.keyCode === 229 ||
+				globalComposing ||
+				performance.now() - lastCompositionEndAt < 100
+			) {
+				return;
+			}
 			/**
 			 * 单键绑定：只按了一颗修饰键（右 ⌘ / 右 ⌥ / ⌃ / Alt）。
 			 * 麦克风按下就记账（要支持「按住说话」），其余动作等松手 —— 见 `lonePressRef`。
@@ -1219,12 +1238,16 @@ export function App() {
 				if (!ok) window.open(url, "_blank", "noopener,noreferrer");
 			});
 		};
+		window.addEventListener("compositionstart", onCompositionStart, true);
+		window.addEventListener("compositionend", onCompositionEnd, true);
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
 		window.addEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
 		document.addEventListener("click", onDesktopAnchorClick);
 		return () => {
+			window.removeEventListener("compositionstart", onCompositionStart, true);
+			window.removeEventListener("compositionend", onCompositionEnd, true);
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
@@ -1737,10 +1760,76 @@ export function App() {
 	const appliedUrlSession = useRef(false);
 	/** 这个标签页「认为自己正在看」的会话：重连后拿它跟服务端对账（见下面那个 effect） */
 	const believedSession = useRef<string | null>(urlSession.current);
+	const prevEngineRef = useRef<string | null>(null);
+
+	/**
+	 * 自动恢复当前引擎上次查看的会话；若没有或打开失败（原会话在外部被删/异常），
+	 * 无感回落到「新会话」空白页并清掉坏引用，绝不卡死或反复重连报错。
+	 */
+	const restoreLastSession = (expectedEngine?: string) => {
+		void fetch("/api/last-view")
+			.then((res) => (res.ok ? (res.json() as Promise<{ engine?: string; sessionId?: string | null }>) : null))
+			.then(async (data) => {
+				const live = getAppState();
+				if (live.pendingActive !== null || live.newSession !== null) return;
+				if (live.snapshot?.active.conversationId) return;
+				const currentEngine = live.snapshot?.engine;
+				if (expectedEngine && currentEngine && currentEngine !== expectedEngine) return;
+				if (data?.engine && currentEngine && data.engine !== currentEngine) return;
+				const lastId = typeof data?.sessionId === "string" && data.sessionId.trim() !== "" ? data.sessionId.trim() : null;
+				if (!lastId) {
+					believedSession.current = null;
+					startNewSession(live.snapshot?.files?.root ?? null);
+					return;
+				}
+				believedSession.current = lastId;
+				const outcome = await switchConversation(lastId);
+				const after = getAppState();
+				// 期间用户已经手动点走或切引擎了，就不再干扰
+				if (after.snapshot?.engine && data?.engine && after.snapshot.engine !== data.engine) return;
+				if (outcome.ok) {
+					refreshResources(lastId, { force: true });
+					return;
+				}
+				if (believedSession.current === lastId) believedSession.current = null;
+				if (after.pendingActive === null && after.newSession === null && !after.snapshot?.active.conversationId) {
+					setAppState({ lastError: null });
+					const cleanHref = sessionUrlFor(window.location.href, null);
+					if (cleanHref !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+						window.history.replaceState(null, "", cleanHref);
+					}
+					startNewSession(after.snapshot?.files?.root ?? null);
+				}
+			})
+			.catch(() => {
+				const live = getAppState();
+				if (!live.snapshot?.active.conversationId && live.newSession === null && live.pendingActive === null) {
+					believedSession.current = null;
+					startNewSession(live.snapshot?.files?.root ?? null);
+				}
+			});
+	};
+
 	useEffect(() => {
 		const id = snapshot?.active.conversationId ?? null;
 		if (id) believedSession.current = id;
 	}, [snapshot?.active.conversationId]);
+
+	// 切换引擎时必须立刻同步/清空 believedSession（否则断线重连会拿旧引擎会话 ID 去切新引擎），
+	// 若新引擎还没有打开中的会话，顺手恢复该引擎上次看的会话。
+	useEffect(() => {
+		const engine = snapshot?.engine ?? null;
+		if (!engine) return;
+		const previous = prevEngineRef.current;
+		prevEngineRef.current = engine;
+		if (previous === null || previous === engine) return;
+		const activeInNewEngine = snapshot?.active.conversationId ?? null;
+		believedSession.current = activeInNewEngine;
+		if (!activeInNewEngine) {
+			restoreLastSession(engine);
+		}
+	}, [snapshot?.engine]);
+
 	useEffect(() => {
 		if (connection !== "open") return;
 		// 首次连上：地址栏带了 ?session= 就直达那条；否则向服务端取上次离开时的会话自动恢复，
@@ -1752,27 +1841,7 @@ export function App() {
 				// 刷新网页 = 浏览器重连，服务端那条会话并未重开：顺手让它重读技能 / MCP / AGENTS.md
 				refreshResources(urlSession.current, { force: true });
 			} else {
-				void fetch("/api/last-view")
-					.then((res) => (res.ok ? (res.json() as Promise<{ sessionId?: string | null }>) : null))
-					.then((data) => {
-						const live = getAppState();
-						if (live.pendingActive !== null || live.newSession !== null) return;
-						if (live.snapshot?.active.conversationId) return;
-						const lastId = typeof data?.sessionId === "string" && data.sessionId.trim() !== "" ? data.sessionId.trim() : null;
-						if (lastId) {
-							believedSession.current = lastId;
-							void switchConversation(lastId);
-							refreshResources(lastId, { force: true });
-						} else {
-							startNewSession(live.snapshot?.files?.root ?? null);
-						}
-					})
-					.catch(() => {
-						const live = getAppState();
-						if (!live.snapshot?.active.conversationId && live.newSession === null && live.pendingActive === null) {
-							startNewSession(live.snapshot?.files?.root ?? null);
-						}
-					});
+				restoreLastSession();
 			}
 			return;
 		}

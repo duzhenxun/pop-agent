@@ -6,6 +6,7 @@
  *      创建 / 列出 / 撤销分享链接，以及一键下载单文件 HTML。
  */
 import type { Express, Request, Response } from "express";
+import type { CloudShareClient } from "./cloud-share.js";
 import { renderShareHtml, renderShareUnavailableHtml } from "./share-html.js";
 import { isValidShareToken, toShareMeta, type ShareMeta, type ShareOptions, type ShareSnapshot, type ShareStore } from "./share-store.js";
 
@@ -19,18 +20,20 @@ const SHARE_CSP = [
 	"frame-ancestors 'none'",
 ].join("; ");
 
-const MAX_EXPIRES_HOURS = 24 * 365 * 10; // 上限 10 年
-const DEFAULT_EXPIRES_HOURS = 24 * 7; // 默认 7 天
+const MAX_EXPIRES_HOURS = 24 * 7; // 上限 7 天（不支持永久分享）
+const DEFAULT_EXPIRES_HOURS = 24 * 3; // 默认 3 天
 
 export type CaptureShareResult =
 	| { ok: true; snapshot: ShareSnapshot }
 	| { ok: false; status: number; code: string; message: string };
 
 export type SharePublicOrigin = {
-	/** 对外可访问的前缀（优先公网 Relay，其次局域网地址，不含末尾 `/`）；都不可用时为 null */
+	/** 对外可访问的前缀（不含末尾 `/`）；都不可用时为 null */
 	baseUrl: string | null;
-	/** true = 公网 Relay 地址；false = 仅局域网或本机地址 */
+	/** true = 公网 Relay 地址；false = 局域网或本机地址 */
 	isPublicRelay: boolean;
+	/** true = 本机内网 IP 地址（同 Wi-Fi / 局域网可直接打开） */
+	isLan?: boolean;
 };
 
 function setPublicHtmlHeaders(res: Response): void {
@@ -51,11 +54,9 @@ function parseShareOptions(body: Record<string, unknown>): ShareOptions {
 	};
 }
 
-function parseExpiresAt(raw: unknown, now: number): number | null {
-	if (raw === null || raw === 0 || raw === "never") return null;
-	if (raw === undefined) return now + DEFAULT_EXPIRES_HOURS * 3600_000;
-	const hours = typeof raw === "number" ? raw : Number(raw);
-	if (!Number.isFinite(hours) || hours <= 0) return null;
+function parseExpiresAt(raw: unknown, now: number): number {
+	const hours = raw === undefined || raw === null ? DEFAULT_EXPIRES_HOURS : typeof raw === "number" ? raw : Number(raw);
+	if (!Number.isFinite(hours) || hours <= 0) return now + DEFAULT_EXPIRES_HOURS * 3600_000;
 	const clamped = Math.min(Math.max(hours, 1), MAX_EXPIRES_HOURS);
 	return now + Math.round(clamped * 3600_000);
 }
@@ -74,6 +75,7 @@ function formatShareItem(meta: ShareMeta, origin: SharePublicOrigin) {
 	const base = origin.baseUrl ? origin.baseUrl.replace(/\/+$/, "") : null;
 	return {
 		...meta,
+		scope: "local" as const,
 		path,
 		url: base ? `${base}${path}` : path,
 	};
@@ -115,26 +117,103 @@ export function registerShareApiRoutes(
 	app: Express,
 	deps: {
 		store: ShareStore;
+		cloud?: CloudShareClient;
 		captureSnapshot: (input: {
 			conversationId: string;
 			options: ShareOptions;
 			expiresAt: number | null;
 			titleOverride?: string;
 		}) => Promise<CaptureShareResult>;
-		publicOrigin: () => SharePublicOrigin;
+		publicOrigin: (req: Request) => SharePublicOrigin;
 		now?: () => number;
 	},
 ): void {
 	const now = deps.now ?? (() => Date.now());
 
-	app.get("/api/shares", (req: Request, res: Response) => {
+	app.get("/api/shares/cloud-config", async (_req: Request, res: Response) => {
+		if (!deps.cloud) {
+			res.json({ ok: true, config: { enabled: false, baseUrl: "", hasApiKey: false, apiKeyPreview: null }, account: null });
+			return;
+		}
+		const view = deps.cloud.getView();
+		let account = null;
+		let accountError: string | null = null;
+		if (deps.cloud.isReady()) {
+			const acc = await deps.cloud.fetchAccount();
+			if (acc.ok) account = acc.account;
+			else accountError = acc.message;
+		}
+		res.json({ ok: true, config: view, account, accountError });
+	});
+
+	app.put("/api/shares/cloud-config", async (req: Request, res: Response) => {
+		if (!deps.cloud) {
+			res.status(501).json({ ok: false, error: { code: "cloud.unsupported", message: "未启用云分享模块" } });
+			return;
+		}
+		const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+		let view;
+		try {
+			view = deps.cloud.updateConfig({
+				...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+				...(typeof body.baseUrl === "string" ? { baseUrl: body.baseUrl } : {}),
+				...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+				...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+			});
+		} catch (error) {
+			res.status(400).json({
+				ok: false,
+				error: { code: "cloud.bad_config", message: error instanceof Error ? error.message : String(error) },
+			});
+			return;
+		}
+		let account = null;
+		let accountError: string | null = null;
+		if (deps.cloud.isReady()) {
+			const acc = await deps.cloud.fetchAccount();
+			if (acc.ok) account = acc.account;
+			else accountError = acc.message;
+		}
+		res.json({ ok: true, config: view, account, accountError });
+	});
+
+	app.get("/api/shares", async (req: Request, res: Response) => {
 		const conversationId =
 			typeof req.query.conversationId === "string" && req.query.conversationId.trim() !== ""
 				? req.query.conversationId.trim()
 				: undefined;
-		const origin = deps.publicOrigin();
-		const items = deps.store.list(conversationId, now()).map((meta) => formatShareItem(meta, origin));
-		res.json({ ok: true, items, publicBaseUrl: origin.baseUrl, isPublicRelay: origin.isPublicRelay });
+		const origin = deps.publicOrigin(req);
+		const localItems = deps.store.list(conversationId, now()).map((meta) => formatShareItem(meta, origin));
+
+		let cloudItems: Array<Record<string, unknown>> = [];
+		let cloudAccount = null;
+		let cloudError: string | null = null;
+		if (deps.cloud?.isReady()) {
+			const remote = await deps.cloud.list(conversationId);
+			if (remote.ok) {
+				cloudAccount = remote.account ?? null;
+				cloudItems = remote.items.map((item) => ({
+					...item,
+					conversationId: item.sessionId,
+					scope: "cloud" as const,
+				}));
+			} else {
+				cloudError = remote.message;
+			}
+		}
+		const items = [...cloudItems, ...localItems].sort(
+			(a, b) => Number((b as { createdAt?: number }).createdAt ?? 0) - Number((a as { createdAt?: number }).createdAt ?? 0),
+		);
+		res.json({
+			ok: true,
+			items,
+			publicBaseUrl: origin.baseUrl,
+			isPublicRelay: origin.isPublicRelay,
+			isLan: origin.isLan === true,
+			cloud: deps.cloud
+				? { ...deps.cloud.getView(), account: cloudAccount, error: cloudError }
+				: { enabled: false, baseUrl: "", hasApiKey: false, apiKeyPreview: null, account: null, error: null },
+		});
 	});
 
 	app.post("/api/shares", async (req: Request, res: Response) => {
@@ -147,20 +226,75 @@ export function registerShareApiRoutes(
 		const options = parseShareOptions(body);
 		const expiresAt = parseExpiresAt(body.expiresInHours, now());
 		const titleOverride = typeof body.title === "string" && body.title.trim() !== "" ? body.title.trim() : undefined;
+		const rawTarget = body.target === "cloud" || body.target === "local" ? body.target : undefined;
+		const useCloud = rawTarget === "cloud" || (rawTarget === undefined && Boolean(deps.cloud?.isReady()));
 
 		const captured = await deps.captureSnapshot({ conversationId, options, expiresAt, titleOverride });
 		if (!captured.ok) {
 			res.status(captured.status).json({ ok: false, error: { code: captured.code, message: captured.message } });
 			return;
 		}
+
+		if (useCloud) {
+			if (!deps.cloud?.isReady()) {
+				res.status(400).json({
+					ok: false,
+					error: { code: "cloud.not_configured", message: "请先在弹窗上方配置有效的云分享 License Key" },
+				});
+				return;
+			}
+			const rawHours = body.expiresInHours === undefined || body.expiresInHours === null ? DEFAULT_EXPIRES_HOURS : Number(body.expiresInHours);
+			const expiresInHours =
+				Number.isFinite(rawHours) && rawHours > 0
+					? Math.min(Math.max(rawHours, 1), MAX_EXPIRES_HOURS)
+					: DEFAULT_EXPIRES_HOURS;
+			const published = await deps.cloud.publish({
+				sessionId: conversationId,
+				snapshot: captured.snapshot,
+				expiresInHours,
+				replaceExisting: body.replaceExisting === true,
+			});
+			if (!published.ok) {
+				res.status(published.status).json({ ok: false, error: { code: published.code, message: published.message } });
+				return;
+			}
+			res.status(published.replaced ? 200 : 201).json({
+				ok: true,
+				replaced: published.replaced,
+				share: { ...published.share, conversationId, scope: "cloud" as const },
+				account: published.account ?? null,
+			});
+			return;
+		}
+
 		const record = deps.store.create({ conversationId, snapshot: captured.snapshot });
-		const origin = deps.publicOrigin();
+		const origin = deps.publicOrigin(req);
 		const share = formatShareItem(toShareMeta(record, now()), origin);
-		res.status(201).json({ ok: true, share, publicBaseUrl: origin.baseUrl, isPublicRelay: origin.isPublicRelay });
+		res.status(201).json({
+			ok: true,
+			share,
+			publicBaseUrl: origin.baseUrl,
+			isPublicRelay: origin.isPublicRelay,
+			isLan: origin.isLan === true,
+		});
 	});
 
-	app.delete("/api/shares/:token", (req: Request, res: Response) => {
+	app.delete("/api/shares/:token", async (req: Request, res: Response) => {
 		const token = String(req.params.token ?? "");
+		const scope = req.query.scope === "cloud" ? "cloud" : "local";
+		if (scope === "cloud") {
+			if (!deps.cloud?.isReady()) {
+				res.status(400).json({ ok: false, error: { code: "cloud.not_configured", message: "未配置云分享服务" } });
+				return;
+			}
+			const revoked = await deps.cloud.revoke(token);
+			if (!revoked.ok) {
+				res.status(revoked.status).json({ ok: false, error: { code: revoked.code, message: revoked.message } });
+				return;
+			}
+			res.json({ ok: true, revoked: true, account: revoked.account ?? null });
+			return;
+		}
 		if (!isValidShareToken(token)) {
 			res.status(404).json({ ok: false, error: { code: "share.not_found", message: "分享链接不存在" } });
 			return;

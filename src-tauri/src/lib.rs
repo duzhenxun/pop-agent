@@ -43,6 +43,20 @@ try { require("node-pty"); out.pty = true; } catch (error) { out.ptyError = Stri
 process.stdout.write(JSON.stringify(out));
 "#;
 
+/// Disable native WebView context menu (Back / Reload / Inspect) inside the desktop app.
+/// Bubble-phase listener lets app-owned custom context menus (sidebar, canvas, file tree, etc.)
+/// handle the event first and only suppresses the OS/WebView fallback menu.
+const NO_NATIVE_CONTEXT_MENU_SCRIPT: &str = r#"
+(() => {
+  if (window.__popAgentNoNativeContextMenu) return;
+  window.__popAgentNoNativeContextMenu = true;
+  window.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+  });
+})();
+"#;
+
 /// macOS overlay titlebar drag helper (WKWebView does not support `-webkit-app-region: drag`).
 #[cfg(target_os = "macos")]
 const DRAG_INIT_SCRIPT: &str = r#"
@@ -493,7 +507,7 @@ fn offline_page_data_url(reason: &str, target_url: &str) -> String {
   if (target) {{
     setInterval(() => {{
       fetch(target, {{ method: "GET", mode: "no-cors" }})
-        .then(() => {{ location.href = target; }})
+        .then(() => {{ location.replace(target); }})
         .catch(() => {{}});
     }}, 1500);
   }}
@@ -775,6 +789,7 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
         .background_color(Color(255, 255, 255, 255))
         .user_agent(&desktop_user_agent())
         .initialization_script(&version_init_script)
+        .initialization_script(NO_NATIVE_CONTEXT_MENU_SCRIPT)
         .on_page_load(move |window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
                 && matches!(payload.url().scheme(), "http" | "https")

@@ -1045,7 +1045,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				clientId,
 				seed,
 			);
-			if (result.ok && !seed?.ephemeral && !clientId?.startsWith("side-")) {
+			// 仅真实前台客户端建的非临时会话才记为「上次查看会话」：定时任务/后台调用（无 clientId）和侧栏临时会话绝不覆盖
+			if (
+				result.ok &&
+				!seed?.ephemeral &&
+				typeof clientId === "string" &&
+				clientId.trim() !== "" &&
+				!clientId.startsWith("side-")
+			) {
 				options.onActiveSessionChange?.(result.conversationId);
 			}
 			return result;
@@ -1111,7 +1118,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		forkSession: async (conversationId, messageId, clientId, startMessageId) => {
 			const result = await forkSession(conversationId, messageId, clientId, startMessageId);
 			if (!result.ok) return result;
-			if (!clientId?.startsWith("side-")) {
+			if (typeof clientId === "string" && clientId.trim() !== "" && !clientId.startsWith("side-")) {
 				options.onActiveSessionChange?.(result.conversationId);
 			}
 			// 原生分叉：新会话一定落在本引擎上（回包带上，前端据此确认引擎视图）
@@ -1199,9 +1206,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		switchConversation: async (conversationId, clientId) => {
 			const result = await switchTo(conversationId, clientId);
-			if (result.ok && !clientId?.startsWith("side-")) {
+			if (result.ok && typeof clientId === "string" && clientId.trim() !== "" && !clientId.startsWith("side-")) {
 				const isEphemeral = state.conversations.some((item) => item.id === conversationId && item.ephemeral);
 				if (!isEphemeral) options.onActiveSessionChange?.(conversationId);
+			} else if (!result.ok && result.error.code === "session.not_found") {
+				// 记住的上次会话在外部已被删除：顺手清掉死引用，避免下次重启再次报错
+				options.onSessionDeleted?.(conversationId);
 			}
 			return result;
 		},
