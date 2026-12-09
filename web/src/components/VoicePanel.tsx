@@ -47,6 +47,7 @@ import {
 	PET_ENABLED_KEY,
 	usePetAnimal,
 } from "../speech-pet-prefs.ts";
+import { SpeechPetAvatar } from "./SpeechPetAvatar.tsx";
 import { useStoredBool } from "../use-stored-bool.ts";
 
 const SOUND_KINDS: SoundKind[] = ["start", "steer", "done", "error", "approval"];
@@ -709,14 +710,15 @@ export function VoicePanel() {
 						<div className="speech-pet-picker">
 							{PET_ANIMALS.map((item) => (
 								<button
-									key={item.emoji}
+									key={item.id}
 									type="button"
-									className={`speech-pet-pick${petAnimal === item.emoji ? " is-on" : ""}`}
-									onClick={() => setPetAnimal(item.emoji)}
-									aria-pressed={petAnimal === item.emoji}
+									className={`speech-pet-pick${petAnimal === item.id ? " is-on" : ""}`}
+									onClick={() => setPetAnimal(item.id)}
+									aria-pressed={petAnimal === item.id}
+									aria-label={t(item.zh, item.en)}
 									title={t(item.zh, item.en)}
 								>
-									{item.emoji}
+									<SpeechPetAvatar animal={item.id} />
 								</button>
 							))}
 						</div>

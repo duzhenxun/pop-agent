@@ -384,6 +384,18 @@ export function CommandPalette({
 				run: () => onOpenMenuPanel("voice"),
 			},
 			{
+				id: "panel-uploads",
+				title: t("打开附件面板", "Open Attachments"),
+				keywords: "uploads files images attachments cleanup 上传 附件 图片 文件 清理",
+				run: () => onOpenMenuPanel("uploads"),
+			},
+			{
+				id: "panel-shares",
+				title: t("打开分享面板", "Open Shares"),
+				keywords: "shares links revoke snapshot 分享 链接 撤销 管理",
+				run: () => onOpenMenuPanel("shares"),
+			},
+			{
 				id: "panel-settings",
 				title: t("打开工作台设置", "Open Settings"),
 				keywords: "settings preferences theme shortcuts 设置 主题 快捷键",

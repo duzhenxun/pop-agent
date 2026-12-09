@@ -211,10 +211,14 @@ html.is-mobile-shell body {
  * 收到 2px（仍留一点 hover 底色不与字相切），整行往两侧再贴 3px。
  * 只锁在 `.is-mobile-shell` 里 —— 桌面端同一套 `.composer-topbar` 规则不动。 */
 .is-mobile-shell .composer-topbar .tool-chip,
-.is-mobile-shell .composer-topbar .new-scope-chip,
-.is-mobile-shell .composer-topbar .quick-chip {
+.is-mobile-shell .composer-topbar .new-scope-chip {
 	padding-left: 2px;
 	padding-right: 2px;
+}
+
+.is-mobile-shell .composer-topbar .quick-chip {
+	padding-left: 7px;
+	padding-right: 7px;
 }
 
 /* 模型名字：手机上这条带里它最长（「DeepSeek Flash」要 111px），把项目/分支挤得只能横滑。
@@ -296,9 +300,9 @@ html.is-mobile-shell body {
 		padding: 2px 5px;
 	}
 
-	/* 胶囊高度是锁死的（跟 .tool-chip 对齐），上下 3px padding 会把文字挤扁，这里只留横向 */
+	/* 快捷短语按钮保留足够横向内边距，不贴字 */
 	.quick-chip {
-		padding: 1px 5px;
+		padding: 1px 7px;
 	}
 
 	/* 项目名再长也别把一屏占满：这条是横向可滑的，留半屏给后面的模型/模板 */

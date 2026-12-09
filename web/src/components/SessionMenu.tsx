@@ -11,7 +11,7 @@
  */
 import { useState } from "react";
 import { ProjectMenuPopover, type MenuPoint } from "./ProjectMenuPopover.tsx";
-import { ForkEngineItems } from "./ForkToMenu.tsx";
+import { ForkEngineItems, SelectTurnsIcon } from "./ForkToMenu.tsx";
 import type { ForkTarget } from "../fork-targets.ts";
 import { useT } from "../use-language.ts";
 import { useArmed } from "../use-armed.ts";
@@ -24,9 +24,9 @@ export function SessionMenu({
 	splitSide,
 	fork,
 	forkTo,
+	onSelectiveFork,
 	onShare,
 	onClose,
-	onRename,
 	onAiRename,
 	aiRenaming = false,
 	onPin,
@@ -66,10 +66,11 @@ export function SessionMenu({
 	 * 跨引擎分叉不依赖引擎的原生分叉能力，所以临时会话 / 不支持分叉的引擎也能用。
 	 */
 	forkTo?: { targets: readonly ForkTarget[]; onForkTo: (engine: string) => void };
+	/** 打开「挑选轮次分叉」弹窗（全引擎通用：按整轮勾选保留哪些问答） */
+	onSelectiveFork?: () => void;
 	/** 打开「分享会话」弹窗：生成免密只读链接或下载单文件 HTML（全引擎通用） */
 	onShare?: () => void;
 	onClose: () => void;
-	onRename: () => void;
 	/**
 	 * 「AI 重命名」：跟顶栏标题前那枚气泡图标**同一件事** ——
 	 * 按这条会话的内容让 AI 起个名字，结果直接落盘成会话名（服务端 `suggest_title`）。
@@ -101,6 +102,7 @@ export function SessionMenu({
 	/** 「分叉」子菜单是否展开：悬停或点一下就展开（手机上没有悬停，靠点） */
 	const [forkOpen, setForkOpen] = useState(false);
 	const hasForkTargets = (forkTo?.targets.length ?? 0) > 0;
+	const hasForkSubmenu = hasForkTargets || Boolean(onSelectiveFork);
 	const nativeForkTitle =
 		fork === undefined
 			? t("打开这条会话后，从它的标题上分叉", "Open this session, then fork from its title")
@@ -110,6 +112,14 @@ export function SessionMenu({
 
 	return (
 		<ProjectMenuPopover point={point} anchor={anchor} className="pi-menu" closeOnLeave onClose={onClose}>
+			<button
+				type="button"
+				className="proj-menu-item"
+				title={t("在新标签页打开这条会话（?session=…）", "Open this session in a new tab (?session=…)")}
+				onClick={act(onOpenInNewTab)}
+			>
+				↗ {t("在新标签页打开", "Open in new tab")}
+			</button>
 			{splitSide ? (
 				<button
 					type="button"
@@ -126,10 +136,6 @@ export function SessionMenu({
 			<button type="button" className="proj-menu-item" onClick={act(onPin)}>
 				📌 {pinned ? t("取消置顶会话", "Unpin session") : t("置顶会话", "Pin session")}
 			</button>
-			{/* 重命名不是在菜单里改名：收起菜单后让那行（或顶栏那颗标题）变成输入框就地改 */}
-			<button type="button" className="proj-menu-item" onClick={act(onRename)}>
-				✏️ {t("重命名", "Rename")}
-			</button>
 			{/* AI 重命名：和顶栏标题前那枚气泡图标是同一个动作（用户 2026-11-24 要求菜单里也放一条） */}
 			{onAiRename ? (
 				<button
@@ -145,14 +151,6 @@ export function SessionMenu({
 					💬 {aiRenaming ? t("AI 正在起名…", "AI is naming…") : t("AI 重命名", "AI rename")}
 				</button>
 			) : null}
-			<button
-				type="button"
-				className="proj-menu-item"
-				title={t("在新标签页打开这条会话（?session=…）", "Open this session in a new tab (?session=…)")}
-				onClick={act(onOpenInNewTab)}
-			>
-				↗ {t("在新标签页打开", "Open in new tab")}
-			</button>
 			{onShare ? (
 				<button
 					type="button"
@@ -199,18 +197,18 @@ export function SessionMenu({
 						onDelete();
 					})
 				}
-				aria-label={del.armed ? t("再点一次确认彻底删除", "Click again to delete permanently") : t("彻底删除", "Purge")}
+				aria-label={del.armed ? t("再点一次确认删除", "Click again to confirm delete") : t("删除", "Delete")}
 			>
-				{del.armed ? t("🧨 再点一次彻底删除", "🧨 Click again to purge") : `🧨 ${t("彻底删除", "Purge")}`}
+				{del.armed ? t("🧨 再点一次确认删除", "🧨 Click again to delete") : `🧨 ${t("删除", "Delete")}`}
 			</button>
 			{/* 「分叉」放到菜单最后：鼠标划过就地展开子菜单时不会把「分享 / 归档 / 彻底删除」往下推 */}
-			{hasForkTargets && forkTo ? (
+			{hasForkSubmenu ? (
 				<div className="fork-submenu" onMouseEnter={() => setForkOpen(true)}>
 					<button
 						type="button"
 						className="proj-menu-item fork-submenu-toggle"
 						aria-expanded={forkOpen}
-						title={t("在当前引擎分叉，或分叉到其它引擎", "Fork in this engine, or into another engine")}
+						title={t("在当前引擎分叉、挑选轮次分叉，或分叉到其它引擎", "Fork in this engine, select turns, or fork to another engine")}
 						onClick={() => setForkOpen((value) => !value)}
 					>
 						🌿 {t("分叉", "Fork")}
@@ -229,7 +227,23 @@ export function SessionMenu({
 							>
 								🌿 {t("在当前引擎分叉", "Fork in this engine")}
 							</button>
-							<ForkEngineItems targets={forkTo.targets} onPick={(engine) => act(() => forkTo.onForkTo(engine))()} />
+							{onSelectiveFork ? (
+								<button
+									type="button"
+									className="proj-menu-item fork-to-item"
+									title={t(
+										"勾选需要保留的问答轮次，剔除不需要的对话并创建干净新会话",
+										"Pick specific Q&A turns to keep in a clean new session",
+									)}
+									onClick={act(onSelectiveFork)}
+								>
+									<SelectTurnsIcon size={14} />
+									<span>{t("挑选轮次分叉", "Select turns to fork")}</span>
+								</button>
+							) : null}
+							{hasForkTargets && forkTo ? (
+								<ForkEngineItems targets={forkTo.targets} onPick={(engine) => act(() => forkTo.onForkTo(engine))()} />
+							) : null}
 						</div>
 					) : null}
 				</div>

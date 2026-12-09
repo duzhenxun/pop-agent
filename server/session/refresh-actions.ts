@@ -8,7 +8,7 @@
  *
  * 三个约束：
  *   1. **不写会话**：不产生任何用户/助手消息；
- *   2. **超时**：默认 20 秒没想出来就放弃（表现是「按钮点了没反应」）；
+ *   2. **超时**：默认 10 秒没想出来就放弃（表现是「按钮点了没反应」）；
  *   3. **不抢回合**：用户正在跑一轮也照样能点（补全不碰引擎会话）。
  */
 import type { ActionItem, ProtocolError } from "../protocol.js";
@@ -27,7 +27,7 @@ type RefreshActionsDeps = {
 	nextId: () => string;
 	/** 该会话当前是否又开跑了新一轮（后台自动补建议回来时，若已开跑新一轮就丢弃旧结果） */
 	isBusy?: (conversationId: string) => boolean;
-	/** 超时毫秒（默认 20s）；0 = 不设超时。传函数则每次现读（设置面板改完立即生效） */
+	/** 超时毫秒（默认 10s）；0 = 不设超时。传函数则每次现读（设置面板改完立即生效） */
 	timeoutMs?: number | (() => number);
 };
 
@@ -44,7 +44,7 @@ export function createRefreshActions(deps: RefreshActionsDeps) {
 	const { state } = deps;
 	const resolveTimeout = (): number => {
 		const value = typeof deps.timeoutMs === "function" ? deps.timeoutMs() : deps.timeoutMs;
-		return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 20_000;
+		return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 10_000;
 	};
 
 	return async (

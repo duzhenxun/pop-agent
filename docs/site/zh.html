@@ -63,11 +63,12 @@
   ],
   "featureList": [
     "支持 pi / Codex / Claude Code / opencode / DSH，各跑各的原生 loop",
-    "思考块、工具调用、改动文件与花销都在同一份对话里",
-    "回合还没跑完就能插一句纠正",
-    "多步骤的事能画成节点与依赖的画布",
-    "语音输入、定时任务、电脑控制、手机推送都在同一个进程里",
-    "默认只听 127.0.0.1，远程访问必须先在本机设密码"
+    "多引擎并行只读交叉验证（@codex / @claude）与新会话多引擎 PK",
+    "从对话任意中间轮次分叉、自由挑选轮次分叉、跨引擎无损交接",
+    "右侧无限画布支持 12 种视图切换（流程图 / 卡片 / 泳道 / 看板 / 甘特图等）",
+    "内置免费公网中继，无需公网 IP 或内网穿透即可手机远程访问，本地设密 + TOTP + 单端踢下线",
+    "全引擎一键分享会话与画布（公网短链 / 同 Wi-Fi 内网链接 / 离线单文件 HTML）",
+    "实时语音输入、定时任务、电脑控制与手机推送集成在同一个进程里"
   ]
 }
 </script>
@@ -146,13 +147,16 @@ var _hmt = _hmt || [];
           <li>它给出一堆行动方案，全是文字，想挑一个还得自己打字。</li>
           <li>「继续」「OK」「下一步」「提交代码」「部署一下」……每天手打几十遍。</li>
         </ul>
-        <div class="hero-feats" aria-label="六件不只是聊天的事">
-          <a href="#specials"><i>①</i><b>实时语音</b></a>
-          <a href="#specials"><i>②</i><b>定时任务</b></a>
-          <a href="#specials"><i>③</i><b>电脑控制</b></a>
-          <a href="#specials"><i>④</i><b>任务画布</b></a>
-          <a href="#specials"><i>⑤</i><b>手机推送</b></a>
-          <a href="#specials"><i>⑥</i><b>远程控制</b></a>
+        <div class="hero-feats" aria-label="九件不只是聊天的事">
+          <a href="#feat-verify"><i>①</i><b>交叉验证</b></a>
+          <a href="#feat-fork"><i>②</i><b>挑轮次分叉</b></a>
+          <a href="#feat-canvas"><i>③</i><b>无限画布</b></a>
+          <a href="#feat-remote"><i>④</i><b>免费中继远程</b></a>
+          <a href="#feat-share"><i>⑤</i><b>分享会话</b></a>
+          <a href="#feat-voice"><i>⑥</i><b>实时语音</b></a>
+          <a href="#feat-cron"><i>⑦</i><b>定时任务</b></a>
+          <a href="#feat-computer"><i>⑧</i><b>电脑控制</b></a>
+          <a href="#feat-push"><i>⑨</i><b>手机推送</b></a>
         </div>
         <div class="hero-actions">
           <!-- 直接跳转 GitHub Releases，统一提供 macOS / iOS / Android 等各端安装包 -->
@@ -291,61 +295,83 @@ var _hmt = _hmt || [];
     </div>
   </section>
 
-  <!-- 六个特色能力 -->
+  <!-- 九个特色能力 -->
   <section id="specials">
     <div class="wrap">
       <div class="sec-head reveal">
         <div class="kicker">不只是聊天</div>
-        <h2>六件大多数 agent 前端<br />根本不做的事</h2>
-        <p>语音、定时、电脑控制、画布、推送、远程 —— 都在同一个进程里，不是拼起来的几个工具：它们共享同一套会话、同一个工作区、同一套审批。</p>
+        <h2>九件大多数 agent 前端<br />根本不做的事</h2>
+        <p>多引擎交叉验证、挑轮次分叉、无限画布、免费中继远程、分享会话、语音、定时、电脑控制、推送 —— 都在同一个进程里，共享同一套会话、同一个工作区与同一套审批。</p>
       </div>
 
       <div class="cards">
-        <article class="card wide reveal">
+        <article class="card wide reveal" id="feat-verify">
           <div class="copy">
-            <h3>① 实时语音：说一句，它边听边写；答完自己念出来</h3>
-            <p>不是"说完才出一坨字"：麦克风气泡一开，<b>文字边说边进输入框</b>。轻按一直听着，长按按住说话、松手就发。它答完会自动朗读，语速音色可调，能暂停 / 继续 / 停止。</p>
+            <h3>① 多引擎交叉验证与 PK：让 Codex 和 Claude Code 互相挑刺</h3>
+            <p>在对话框直接输入 <code>@codex</code>、<code>@claude</code>、<code>@opencode</code>、<code>@dsh</code> 或 <code>@pi</code>，并行对上一轮结论做<b>硬只读、不落盘</b>交叉验证 —— 不污染对方的会话列表，也不允许改动工作区文件。</p>
             <div class="list">
-              <div><span class="tick">✓</span><span><b>默认全离线</b>：识别优先走 macOS 本地（<code>SFSpeechRecognizer</code>），朗读用系统语音 —— 不出机器、不花钱。</span></div>
-              <div><span class="tick">✓</span><span><b>四类事件提示音</b>：开始 / 结束 / 出错 / 等审批，各有声音，可试听可调音量。</span></div>
-              <div><span class="tick">✓</span><span>想统一音色就切 <code>edge</code>（微软）或自建 <code>kokoro</code> / <code>qwen3</code>。</span></div>
+              <div><span class="tick">✓</span><span><b>独立评审卡 + 汇总对照表</b>：各引擎卡片实时展示状态、模型、工具次数、token 与花费，跑完自动汇总共识与边界风险。</span></div>
+              <div><span class="tick">✓</span><span><b>新会话多引擎 PK</b>：点亮「多引擎 PK」任选 2 个以上引擎同题作答，一屏横向比对思路。</span></div>
+              <div><span class="tick">✓</span><span><b>只读隔离无残留</b>：临时验证会话跑完自动清理，不修改代码。</span></div>
             </div>
           </div>
+          <div class="shot"><img src="assets/zh/cross-verify.webp" width="1650" height="1031" alt="多引擎交叉验证界面：@codex 与 @claude 并行只读评审卡片及汇总对比表格" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-fork">
+          <h3>② 灵活分叉：随意从中间分叉、自由挑轮次、跨引擎交接</h3>
+          <p>每条历史回复底部都能一键<b>从中间分叉</b>，另开分支探索替代方案而不动原会话。点开<b>挑选轮次分叉</b>，逐轮勾选保留或剔除跑偏试错对话（内置 <code>第 N 轮 → 往后 / 往前 / 剔除 / 仅选</code> 快捷工具条）。</p>
+          <p class="mini">弹窗顶部直接切换目标引擎，在 <b>Pi / Codex / DeepSeek / Opencode / Claude Code</b> 之间带着干净上下文无缝交接。</p>
+          <div class="shot"><img src="assets/zh/selective-fork.webp" width="1650" height="1031" alt="挑选轮次分叉弹窗：顶部切换目标引擎，中间逐轮勾选保留或剔除轮次并实时统计字数" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-canvas">
+          <h3>③ 无限画布：12 种视图，把复杂方案画成可交互的图</h3>
+          <p>说一件多步骤任务（或开「先画方案」），agent 在右侧无限画布画出<b>带类型节点 + 依赖连线</b>（任务 / 里程碑 / 风险 / 决策 / 资料），工具栏一键切换 <b>12 种视图</b>：流程图 / 卡片 / 架构图 / 放射图 / 思维导图 / 泳道 / 甘特图 / 时间轴 / 看板 / 矩阵 / 分组 / 清单。</p>
+          <p class="mini">进度直接标在图上（待办 / 正在做 / 已完成），支持子计划钻取、平移缩放框选、一键整理排版与 50 步 <code>⌘Z</code> 撤回。</p>
+          <div class="shot"><img src="assets/zh/canvas.webp" width="1650" height="1031" alt="右侧无限画布：8 个带类型节点与依赖连线的流程图视图，含 12 种布局切换与实时状态" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-remote">
+          <h3>④ 远程访问：内置免费公网中继，出门用手机直接连</h3>
+          <p>在「远程」面板一键开启<b>公网中继</b>，立刻获得专属 HTTPS 访问网址（<code>https://agent.xs25.cn/h/&lt;hostId&gt;/</code>）—— <b>免费使用、无需公网 IP、不用配端口映射或内网穿透</b>；自动就近接入机房并显示实时延迟，也支持切换自建中继地址。</p>
+          <p class="mini">密码<b>只允许在本机设</b>，可选 6 位动态验证码（TOTP）、每台已登录浏览器与手机 App 均可单端「踢下线」，叠加防爆破锁定与真手机布局。</p>
+          <div class="shot"><img src="assets/zh/remote.webp" width="1650" height="1031" alt="远程面板：免费官方公网中继在线、地区机房与延迟胶囊、公网 HTTPS 网址、已登录设备踢下线与手机配对" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-share">
+          <h3>⑤ 分享会话：公网短链、内网链接与离线单文件 HTML</h3>
+          <p>全引擎通用，一键把整场对话连同<b>右侧无限画布</b>分享给同事：支持发布公网短链、零配置生成同 Wi-Fi 内网只读链接，或直接下载自包含单文件 HTML 离线阅读。</p>
+          <p class="mini">按需勾选是否包含画布、思考过程与工具调用详情，支持 1 / 3 / 7 天自动过期、原地覆盖更新旧短链、查看访问次数并随时一键撤销。</p>
+          <div class="shot"><img src="assets/zh/share-session.webp" width="1650" height="1031" alt="分享会话弹窗：公网短链、同 Wi-Fi 内网只读链接、离线 HTML 下载及画布与隐私开关" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-voice">
+          <h3>⑥ 实时语音：说一句，它边听边写；答完自己念出来</h3>
+          <p>麦克风气泡一开，<b>文字边说边进输入框</b>。轻按一直听着，长按按住说话、松手就发。它答完自动朗读，语速音色可调，搭配四类可试听的事件提示音。</p>
+          <p class="mini"><b>默认全离线</b>：识别走 macOS 本地（<code>SFSpeechRecognizer</code>），朗读用系统语音 —— 也可按需切换 <code>edge</code> / <code>kokoro</code> / <code>qwen3</code>。</p>
           <div class="shot"><img src="assets/zh/voice.webp" width="1650" height="1031" alt="语音面板：四类事件提示音与本地 TTS 设置" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>② 定时任务：说一句，它每天早上自己跑</h3>
+        <article class="card reveal" id="feat-cron">
+          <h3>⑦ 定时任务：说一句，它每天早上自己跑</h3>
           <p>一个任务 = 提示词 + cron + 时区。文本任务直连模型不碰仓库；Agent 任务在工作区真跑一个回合。在对话里说一句「每天早上 9 点看一下这个仓库」，agent 自己就建好了。</p>
           <p class="mini">无人值守就按无人值守算：<b>默认拒绝写操作</b>，除非显式勾「允许改动文件」；超时中断记成失败，绝不把半截输出当成功。</p>
           <div class="shot"><img src="assets/zh/cron.webp" width="1650" height="1031" alt="定时任务面板：任务列表、cron 表达式与下一次触发" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>③ 电脑控制：让 agent 真的替你操作这台 Mac</h3>
-          <p>不是截图猜坐标：它读 macOS <b>辅助功能（AX）元素树</b>，按编号点击。能点、能输入、能粘贴（用完恢复原剪贴板）、能发快捷键、能按菜单路径执行。</p>
+        <article class="card reveal" id="feat-computer">
+          <h3>⑧ 电脑控制：让 agent 真的替你操作桌面</h3>
+          <p>不是截图猜坐标：它读系统<b>辅助功能（AX / UIA）元素树</b>，按编号点击。能点、能输入、能粘贴（用完恢复原剪贴板）、能发快捷键、能按菜单路径执行。</p>
           <p class="mini">密码框一律不替你填；系统认证与被保护的 App 默认不许动。总开关就是那个技能，所以<b>任何有 bash 的引擎</b>都能用。</p>
           <div class="shot"><img src="assets/zh/computer.webp" width="1650" height="1031" alt="电脑控制面板：helper 状态与系统权限" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>④ 画布：把「接下来做什么」画成一张图</h3>
-          <p>你说一件要多步才能完成的事，agent 把它拆成<b>节点 + 依赖边</b>画到右边。节点有类型 —— 任务 / 里程碑 / 风险 / 决策 / 资料 —— 一眼看出哪一步容易翻车、哪一步要你拍板。</p>
-          <p class="mini">能点：开始干标「进行中」，干完标「完成」，进度直接画在图上。一步里还有小事就钻子计划，主图只留汇总。</p>
-          <div class="shot"><img src="assets/zh/canvas.webp" width="1650" height="1031" alt="对话框里一句「用画布把步骤画出来」，右侧就摊成 7 个节点、7 条依赖：每个节点是一步能做完的动作并自带说明，已经开始的那步挂着待办状态。说明的是「说不清的步骤，能变成看得见的图」。" loading="lazy" data-zoom /></div>
-        </article>
-
-        <article class="card reveal">
-          <h3>⑤ 手机推送：跑完了手机自己响</h3>
+        <article class="card reveal" id="feat-push">
+          <h3>⑨ 手机推送：跑完了手机自己响</h3>
           <p>回合结束推一条：标题是项目、正文是会话，失败加 ❌、中断加 ⏹。Web Push（VAPID），<b>不依赖任何第三方服务</b>，密钥首次启动自己生成。多设备、测试推送、一键清空。</p>
+          <p class="mini">手机加到主屏就是一个 PWA；每台设备独立控制「默认推送」开关，只打扰你勾选的那几台。</p>
           <div class="shot"><img src="assets/zh/push.webp" width="1650" height="1031" alt="推送面板：订阅状态与多设备管理" loading="lazy" data-zoom /></div>
-        </article>
-
-        <article class="card reveal">
-          <h3>⑥ 远程控制：在外面用手机接着干</h3>
-          <p><code>pop -H 0.0.0.0</code> 就能从手机 / 别的电脑打开。密码必须<b>先在本机设</b>（远程不许设，否则谁先扫到端口谁接管）；连续输错 3 次暂停 30 分钟，锁定期内连密码都不比对。</p>
-          <p class="mini">手机上就是真的手机布局：侧栏变抽屉、顶栏只留图标、输入框 18px 防自动放大、右栏变整屏第二页。</p>
-          <div class="shot"><img src="assets/zh/remote.webp" width="1650" height="1031" alt="设置 → 远程：访问密码、登录保护与登录活动" loading="lazy" data-zoom /></div>
         </article>
       </div>
     </div>
@@ -567,8 +593,8 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
         </div>
         <div class="reveal">
           <div class="callout">
-            <h4>远程暴露 = 两件事</h4>
-            <p><code>-H 0.0.0.0</code> 让外面连得上，密码负责拦住人。域名、局域网 IP、外网 IP 一视同仁，不需要额外白名单。</p>
+            <h4>远程访问：局域网直连或免费公网中继</h4>
+            <p>先在本机设好密码，之后既可在局域网 / 自有域名直连，也能一键开启<b>内置免费公网中继</b>，无需端口映射直接拿 HTTPS 公网网址。叠加 TOTP 身份验证器与单端踢下线，每台设备尽在掌控。</p>
           </div>
           <div class="callout" style="margin-top:16px">
             <h4>数据落在哪</h4>
@@ -588,9 +614,9 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
       </div>
       <div class="faq reveal">
         <details><summary>它会把我正在用的 Claude Code / Codex 会话复制走吗？</summary><p>不会。工作台读的是引擎自己的会话文件或 thread，只做展示、改名和删除；不建第二份库，也不改引擎的 prompt 与工具实现。</p></details>
-        <details><summary>代码会不会被传到别的服务器？</summary><p>不会额外上传。只有你自己配置的模型 provider 会收到请求；工作台本身不经过任何中转服务。</p></details>
-        <details><summary>为什么默认只有本机能访问？</summary><p>因为它能直接跑命令、读写文件。默认只听 <code>127.0.0.1</code>，等于「能打开页面的人本来就已经能操作这台机器」。要远程必须显式开 <code>-H</code> 并设密码。</p></details>
-        <details><summary>手机上能用吗？</summary><p>能。窄屏自动切成单栏、侧栏变抽屉、输入框 18px 防缩放。远程访问用 <code>-H 0.0.0.0</code> + 密码；想收推送需要 https（添加到主屏的 PWA 也行）。</p></details>
+        <details><summary>代码会不会被传到别的服务器？</summary><p>默认不会。只有你自己配置的模型 provider 会收到请求，会话始终留在本地磁盘。只有当你主动开启免费公网中继或发布云短链分享时，才会经由中继/分享端点转发对应加密流量或只读快照，且可随时一键断开或撤销。</p></details>
+        <details><summary>为什么默认只有本机能访问？</summary><p>因为它能直接跑命令、读写文件。本机未设密码前所有远程来源一律拦截；设好密码后即可自由选用局域网直连、自有域名或内置免费公网中继。</p></details>
+        <details><summary>手机上能用吗？</summary><p>能。窄屏自动切成单栏、侧栏变抽屉、输入框 18px 防缩放。开启内置免费公网中继（或局域网 + 密码）即可出门随时连回本机；HTTPS 与添加到主屏的 PWA 均支持实时推送。</p></details>
         <details><summary>支持哪些系统？</summary><p>macOS、Linux、Windows 都支持。Linux 的内嵌终端需要就地编译 <code>node-pty</code>：装好 make / g++ / python3，或让一行脚本带 <code>--with-build-tools</code>。</p></details>
         <details><summary>子代理和临时会话有什么区别？</summary><p>临时会话是<b>人</b>开的另一条通道：不落盘、关掉就销毁，可以保存成正式对话。子代理是 <b>agent</b> 派出去的子任务：有自己的上下文与会话文件，跑完把结论带回来。</p></details>
         <details><summary>面板里为什么有些功能是灰的？</summary><p>那是能力矩阵在起作用：当前引擎不支持的语义（比如非 pi 引擎的插队、子代理面板）就不显示按钮，而不是发一条注定失败的命令。</p></details>
@@ -634,7 +660,7 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
     <div class="foot-thanks">
       <div>
         <h5>相关项目</h5>
-        <p>站在这些 node 包上：<code>pi-ai</code> / <code>pi-coding-agent</code> / <code>pi-mcp</code>、<code>express</code>、<code>ws</code>、<code>web-push</code>、<code>node-edge-tts</code>、<code>node-pty</code>、<code>react</code>、<code>react-markdown</code> / <code>remark-gfm</code> / <code>rehype-highlight</code>、<code>highlight.js</code>、<code>mermaid</code>、<code>xterm.js</code>、<code>vite</code>、<code>typescript</code>、<code>electron</code>、<code>playwright</code>、<code>oxlint</code>、<code>prettier</code>、<code>tsx</code>。</p>
+        <p>站在这些开源项目上：<code>pi-ai</code> / <code>pi-coding-agent</code> / <code>pi-mcp</code>、<code>express</code>、<code>ws</code>、<code>web-push</code>、<code>node-edge-tts</code>、<code>node-pty</code>、<code>react</code>、<code>react-markdown</code> / <code>remark-gfm</code> / <code>rehype-highlight</code>、<code>highlight.js</code>、<code>mermaid</code>、<code>xterm.js</code>、<code>vite</code>、<code>typescript</code>、<code>tauri</code>、<code>playwright</code>、<code>oxlint</code>、<code>prettier</code>、<code>tsx</code>。</p>
       </div>
       <div>
         <h5>感谢我的同事们</h5>
@@ -643,7 +669,7 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
     </div>
     <div class="foot-bottom">
       <span>© 2026 PopAgent · MIT</span>
-      <span>截图来自 0.1.2 的真实运行实例（演示工作区），未做拼图。</span>
+      <span>截图来自 v0.4.0 的真实运行实例（演示工作区），未做拼图。</span>
     </div>
   </div>
 </footer>

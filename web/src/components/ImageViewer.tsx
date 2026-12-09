@@ -45,6 +45,7 @@ export function ImageViewer() {
 		if (!open) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
+				event.preventDefault();
 				closeImageViewer();
 				return;
 			}

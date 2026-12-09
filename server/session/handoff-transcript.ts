@@ -19,7 +19,98 @@ const TOOL_ARGS_MAX = 500;
 const SUGGEST_LINE_RE = /^\s*\[\[action:suggest:[^\]]*\]\]\s*$/gm;
 
 export type HandoffSliceError =
-	{ code: "fork.message_not_found"; message: string } | { code: "fork.source_running"; message: string };
+	| { code: "fork.message_not_found"; message: string }
+	| { code: "fork.source_running"; message: string }
+	| { code: "fork.invalid_turns"; message: string };
+
+/** 一轮「问 + 答」（最小选择单位：防止只删/只留单边导致角色交替或 tool_use/tool_result 错配） */
+export type TurnGroup = {
+	/** 0-based 轮次编号 */
+	index: number;
+	/** 这一轮包含的全部界面消息（保序：主提问 + 助手回复 + 紧跟的插队消息） */
+	messages: UiMessage[];
+	/** 本轮主提问（极少数无前置提问的孤立回复为 null） */
+	userMessage: UiMessage | null;
+	/** 本轮是否包含跨引擎/交接带入的历史消息 */
+	hasCarried: boolean;
+	/** 本轮是否正在流式生成中 */
+	live: boolean;
+};
+
+/**
+ * 把消息流按「一问一答」切成轮次数组（前后端同一口径）：
+ *   - 每遇到一条非插队（`!steer`）的用户消息就开新的一轮；
+ *   - 紧跟在后面的助手回复和 `steer: true` 插队消息都归入当前轮次；
+ *   - `running` 为 true 时，包含最后一条助手消息的那一轮标为 `live: true`（正在生成，不能选）。
+ */
+export function groupMessagesIntoTurns(messages: readonly UiMessage[], running = false): TurnGroup[] {
+	const liveId = running ? [...messages].reverse().find((message) => message.role === "assistant")?.id : undefined;
+	const groups: TurnGroup[] = [];
+	for (const message of messages) {
+		if (message.blocks.length === 0) continue;
+		const startsNewTurn = message.role === "user" && !message.steer;
+		if (startsNewTurn || groups.length === 0) {
+			groups.push({
+				index: groups.length,
+				messages: [message],
+				userMessage: startsNewTurn ? message : null,
+				hasCarried: Boolean(message.carriedFrom),
+				live: liveId !== undefined && message.id === liveId,
+			});
+			continue;
+		}
+		const current = groups.at(-1)!;
+		current.messages.push(message);
+		if (message.carriedFrom) current.hasCarried = true;
+		if (liveId !== undefined && message.id === liveId) current.live = true;
+	}
+	return groups;
+}
+
+/**
+ * 按选中的轮次索引（0-based）抽出干净的消息列表（自动去重并按原对话顺序排列）。
+ * 若选中的轮次越界、为空、或包含正在流式生成的轮次，明确拒绝。
+ */
+export function selectTurnsForHandoff(
+	messages: readonly UiMessage[],
+	selectedTurns: readonly number[],
+	running: boolean,
+): { ok: true; messages: UiMessage[]; turns: TurnGroup[] } | ({ ok: false } & HandoffSliceError) {
+	const groups = groupMessagesIntoTurns(messages, running);
+	if (groups.length === 0) {
+		return { ok: false, code: "fork.invalid_turns", message: "这条会话还没有可挑选的问答轮次" };
+	}
+	const unique = [...new Set(selectedTurns)]
+		.filter((n) => Number.isInteger(n))
+		.sort((a, b) => a - b);
+	if (unique.length === 0) {
+		return { ok: false, code: "fork.invalid_turns", message: "请至少选择一轮问答再分叉" };
+	}
+	const picked: TurnGroup[] = [];
+	for (const index of unique) {
+		const group = groups[index];
+		if (!group) {
+			return {
+				ok: false,
+				code: "fork.invalid_turns",
+				message: `找不到第 ${index + 1} 轮对话（会话可能已变化，刷新后再试）`,
+			};
+		}
+		if (group.live) {
+			return {
+				ok: false,
+				code: "fork.source_running",
+				message: `第 ${index + 1} 轮还在生成回复，请等它结束或取消勾选这一轮后再分叉`,
+			};
+		}
+		picked.push(group);
+	}
+	return {
+		ok: true,
+		turns: picked,
+		messages: picked.flatMap((group) => group.messages),
+	};
+}
 
 /**
  * 截到分叉点：`messageId` 不给 = 带到当前末尾。

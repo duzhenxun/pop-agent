@@ -4,7 +4,7 @@ import { setModel, setSettings } from "../ws.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ThinkingPicker } from "./ThinkingPicker.tsx";
 import { useT } from "../use-language.ts";
-import { ModelIcon } from "./ModelIcon.tsx";
+import { PanelIcon } from "./PanelIcon.tsx";
 
 /**
  * 「这一轮怎么跑」的两颗：**模型 + 思考强度**。
@@ -77,8 +77,8 @@ export function ModelChips({
 							: t("还没打开会话，模型列表要等会话就绪", "No conversation yet — the model list appears once one is open")
 					}
 				>
-					<span className="tool-icon" aria-hidden="true">
-						<ModelIcon />
+					<span className="model-trigger-icon" aria-hidden="true">
+						<PanelIcon name="models" />
 					</span>
 					<span>{snapshot?.model ?? t("模型未就绪", "Model not ready")}</span>
 				</span>

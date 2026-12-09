@@ -52,6 +52,7 @@ export function SessionRow({
 	canFork = false,
 	forkTargets,
 	onForkTo,
+	onSelectiveFork,
 	onShare,
 	onCloseMenu,
 	draggable,
@@ -101,6 +102,8 @@ export function SessionRow({
 	forkTargets?: readonly ForkTarget[];
 	/** 把这条会话分叉到另一个引擎（带到当前末尾） */
 	onForkTo?: (engine: string) => void;
+	/** 打开「挑选轮次分叉」弹窗 */
+	onSelectiveFork?: () => void;
 	/** 打开分享弹窗（只读链接 / 单文件 HTML） */
 	onShare?: () => void;
 	onCloseMenu: () => void;
@@ -353,7 +356,6 @@ export function SessionRow({
 					pinned={pinned}
 					onClose={onCloseMenu}
 					onPin={onPin}
-					onRename={() => setEditing(true)}
 					onAiRename={onAiRename ? runAiRename : undefined}
 					aiRenaming={aiRenaming}
 					onOpenInNewTab={onOpenInNewTab}
@@ -367,6 +369,7 @@ export function SessionRow({
 							: undefined
 					}
 					forkTo={onForkTo && forkTargets && forkTargets.length > 0 ? { targets: forkTargets, onForkTo } : undefined}
+					onSelectiveFork={onSelectiveFork}
 					onShare={onShare}
 					onArchive={onArchive}
 					onDelete={onDelete}

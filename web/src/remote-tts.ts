@@ -17,6 +17,24 @@ export type RemoteSpeechHooks = {
 export type NextSpeechText = () => string | undefined;
 
 let audioContext: AudioContext | undefined;
+/**
+ * 远端朗读正处在「用户主动暂停」状态。
+ *
+ * 必须单独记这一位，不能只看 `audioContext.state === "suspended"`：
+ *   1. 页面挂了常驻手势解锁器 `bindAudioUnlock()`，否则暂停后任意一次点击/按键都会把
+ *      挂起的 AudioContext 偷偷 `resume()`，界面还显示暂停图标、声音却又念起来；
+ *   2. 暂停可能发生在 `context.resume()` 尚未落地或首句还在合成期间，此时 `state` 还没
+ *      变成 `"running"`，必须保留暂停意图并在异步回来后停住，而不是跳过本次暂停。
+ */
+let remotePaused = false;
+const pauseWaiters = new Set<() => void>();
+
+function releasePauseWaiters(): void {
+	if (pauseWaiters.size === 0) return;
+	const waiters = Array.from(pauseWaiters);
+	pauseWaiters.clear();
+	for (const wake of waiters) wake();
+}
 
 /**
  * 用**第一次用户手势**把音频解锁。
@@ -32,6 +50,8 @@ function bindAudioUnlock(): void {
 	if (unlockBound || typeof document === "undefined") return;
 	unlockBound = true;
 	const unlock = () => {
+		// 用户主动暂停期间绝不偷偷恢复 AudioContext
+		if (remotePaused) return;
 		try {
 			const Context = contextClass();
 			if (!Context) return;
@@ -113,20 +133,47 @@ export function speakRemote(
 	hooks: RemoteSpeechHooks,
 	next?: NextSpeechText,
 ): () => void {
+	bindAudioUnlock();
+	remotePaused = false;
+	releasePauseWaiters();
 	const controller = new AbortController();
 	let canceled = false;
 	let source: AudioBufferSourceNode | undefined;
 	let releasePlayback: (() => void) | undefined;
+	let releasePauseWait: (() => void) | undefined;
 	const cancel = () => {
 		canceled = true;
 		controller.abort();
 		if (source) {
 			source.onended = null;
-			source.stop();
+			try {
+				source.stop();
+			} catch {
+				// 尚未 start 或已结束时忽略
+			}
 			source.disconnect();
 			source = undefined;
 		}
 		releasePlayback?.();
+		releasePauseWait?.();
+	};
+
+	const waitWhilePaused = async (context: AudioContext): Promise<void> => {
+		while (remotePaused && !canceled) {
+			if (context.state === "running") {
+				await context.suspend().catch(() => undefined);
+			}
+			if (!remotePaused || canceled) return;
+			await new Promise<void>((resolve) => {
+				const wake = () => {
+					pauseWaiters.delete(wake);
+					if (releasePauseWait === wake) releasePauseWait = undefined;
+					resolve();
+				};
+				releasePauseWait = wake;
+				pauseWaiters.add(wake);
+			});
+		}
 	};
 
 	const run = async () => {
@@ -137,7 +184,9 @@ export function speakRemote(
 		// This call must happen synchronously in the user's gesture, before the first await.
 		await context.resume();
 		if (canceled) return;
-		if (context.state !== "running") {
+		if (remotePaused) {
+			if (context.state === "running") await context.suspend().catch(() => undefined);
+		} else if (context.state !== "running") {
 			throw new Error(
 				tNow("浏览器拦截了播放，请在页面上点击后重新朗读", "Playback was blocked; click on the page and try again"),
 			);
@@ -188,7 +237,15 @@ export function speakRemote(
 		};
 		const firstChunk = nextChunk();
 		let buffer = firstChunk === undefined ? undefined : await prepare(firstChunk);
-		for (let first = true; buffer && !canceled; first = false) {
+		let first = true;
+		while (buffer && !canceled) {
+			await waitWhilePaused(context);
+			if (canceled) return;
+			if (context.state === "suspended") {
+				await context.resume().catch(() => undefined);
+				if (canceled) return;
+				if (remotePaused) continue;
+			}
 			const current = context.createBufferSource();
 			source = current;
 			current.buffer = buffer;
@@ -202,7 +259,10 @@ export function speakRemote(
 				};
 			});
 			current.start();
-			if (first) hooks.onStart?.();
+			if (first) {
+				first = false;
+				hooks.onStart?.();
+			}
 			// 预取下一块（跨句时就是下一句的首块），内存里最多压一块。
 			const upcoming = nextChunk();
 			const following = upcoming === undefined ? Promise.resolve(undefined) : prepare(upcoming);
@@ -239,11 +299,20 @@ export function speakRemote(
  * 后面几段按 `currentTime` 排的时间轴照样成立。
  */
 export function pauseRemoteSpeech(): void {
+	remotePaused = true;
 	if (!audioContext || audioContext.state !== "running") return;
-	void audioContext.suspend();
+	void audioContext.suspend().catch(() => undefined);
 }
 
 export function resumeRemoteSpeech(): void {
+	remotePaused = false;
+	releasePauseWaiters();
 	if (!audioContext || audioContext.state !== "suspended") return;
-	void audioContext.resume();
+	void audioContext.resume().catch(() => undefined);
+}
+
+/** 停止朗读或切换引擎时清掉暂停标记（不主动恢复 AudioContext） */
+export function resetRemoteSpeechPause(): void {
+	remotePaused = false;
+	releasePauseWaiters();
 }

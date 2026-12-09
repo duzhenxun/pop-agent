@@ -26,6 +26,7 @@ import { openNativeVoiceCall } from "../native-bridge.ts";
 import { requestOpenPanel } from "../open-panel.ts";
 import { requestStopSpeech, setSpeechPaused, useReading, useSpeechPaused } from "../speech-control.ts";
 import { PET_ENABLED_KEY, usePetAnimal, writePetEnabled } from "../speech-pet-prefs.ts";
+import { SpeechPetAvatar } from "./SpeechPetAvatar.tsx";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { useT } from "../use-language.ts";
 
@@ -317,8 +318,8 @@ export function SpeechPet() {
 				>
 					{/* **一直是设置里选的那只动物**：暂停时不是换一张脸（用户 2026-11-24：
 					 * 「暂停怎么成这个图片了」——换成 😴 就像把它掉包了）。
-					 * 状态改用「有没有声波 + 动不动」说：在念 = 有声波会跳，暂停 = 静态，发呆 = 慢慢呼吸。 */}
-					<span aria-hidden="true">{animal}</span>
+					 * 状态改用「有没有声波 + 动不动」说：在念 = 有声波会跳并轻张嘴，暂停 = 静态，发呆 = 慢慢呼吸。 */}
+					<SpeechPetAvatar animal={animal} speaking={state === "reading"} animated={state !== "paused"} />
 				</button>
 			</div>
 			{menuAt ? (

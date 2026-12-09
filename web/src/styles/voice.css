@@ -286,17 +286,40 @@
 	position: relative;
 	/* 压在声波之上：扩出去的环从表情后面穿过，不糊在脸上 */
 	z-index: 2;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 54px;
+	height: 54px;
 	padding: 0;
 	border: 0;
 	background: none;
-	/* 44px：一只看得清的动物（原来是 30px 塞在 64px 的白圆里，显得小白圆更抢眼） */
-	font-size: 44px;
 	line-height: 1;
 	/* 阴影也收一档（22% → 16% 且更柔）：正是这层黑边把底下的字弄脏的 */
 	filter: drop-shadow(0 2px 6px color-mix(in srgb, #000 16%, transparent));
 	/* 它既是「点一下暂停」的按钮、也是拖动的抓手：光标给抓手 */
 	cursor: grab;
 	touch-action: none;
+}
+
+.speech-pet-face .speech-pet-svg {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+/* 悬浮宠物偶发眨眼（每 4.6 秒眨一下，选择器里不加 .is-animated 保持静态） */
+.speech-pet-svg.is-animated .pet-eyes {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: speech-pet-blink 4600ms ease-in-out infinite;
+}
+
+/* 朗读时小嘴轻快开合 */
+.speech-pet-svg.is-speaking .pet-mouth-talk {
+	transform-box: fill-box;
+	transform-origin: top center;
+	animation: speech-pet-mouth 310ms ease-in-out infinite;
 }
 
 .speech-pet-face:active {
@@ -410,11 +433,34 @@
 	}
 }
 
+@keyframes speech-pet-blink {
+	0%,
+	92%,
+	100% {
+		transform: scaleY(1);
+	}
+	96% {
+		transform: scaleY(0.12);
+	}
+}
+
+@keyframes speech-pet-mouth {
+	0%,
+	100% {
+		transform: scaleY(0.62);
+	}
+	50% {
+		transform: scaleY(1.06);
+	}
+}
+
 /* 关了动效（前庭敏感 / 省电）：宠物静着、声波也不扩散 —— 在不在念靠「有没有环」仍然看得出 */
 @media (prefers-reduced-motion: reduce) {
 	.speech-pet.is-reading .speech-pet-face,
 	.speech-pet.is-idle .speech-pet-face,
-	.speech-pet-ping i {
+	.speech-pet-ping i,
+	.speech-pet-svg.is-animated .pet-eyes,
+	.speech-pet-svg.is-speaking .pet-mouth-talk {
 		animation: none;
 	}
 
@@ -432,35 +478,48 @@
 	top: max(calc(var(--vvtop, 0px) + var(--appbar-h, 46px) + 8px), calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - 240px));
 }
 
-/* 设置里选形象的那排按钮（🐱🦊🐰🐧）：选中那颗描一圈主色 + 底色稍实 */
+/* 设置里选形象的那排按钮（自绘小宠物）：选中那颗描一圈主色 + 底色稍实 */
 .speech-pet-picker {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
+	flex-wrap: wrap;
+	gap: 6px;
 }
 
 .speech-pet-pick {
-	width: 30px;
-	height: 30px;
-	padding: 0;
-	border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-	border-radius: 8px;
-	background: color-mix(in srgb, var(--bg-elev-2, var(--bg)) 40%, transparent);
-	font-size: 16px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 38px;
+	height: 38px;
+	padding: 2px;
+	border: 1.5px solid color-mix(in srgb, var(--border) 75%, transparent);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--bg-elev-2, var(--bg)) 50%, transparent);
 	line-height: 1;
 	cursor: pointer;
 	transition:
-		border-color 120ms ease,
-		background 120ms ease;
+		border-color 140ms ease,
+		background 140ms ease,
+		transform 140ms ease,
+		box-shadow 140ms ease;
+}
+
+.speech-pet-pick .speech-pet-svg {
+	width: 32px;
+	height: 32px;
+	display: block;
 }
 
 .speech-pet-pick:hover {
 	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	transform: translateY(-1px);
 }
 
 .speech-pet-pick.is-on {
 	border-color: var(--accent);
 	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 /* ---- 语音输入浮条（Phase 1）----

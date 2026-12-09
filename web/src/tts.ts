@@ -9,7 +9,13 @@
  * 状态类事件现在全交给 `sound.ts` 的提示音。
  */
 import { tNow } from "./use-language.ts";
-import { isRemoteSpeechAvailable, pauseRemoteSpeech, resumeRemoteSpeech, speakRemote } from "./remote-tts.ts";
+import {
+	isRemoteSpeechAvailable,
+	pauseRemoteSpeech,
+	resetRemoteSpeechPause,
+	resumeRemoteSpeech,
+	speakRemote,
+} from "./remote-tts.ts";
 
 import type { RemoteTtsProvider } from "./remote-tts.ts";
 
@@ -408,7 +414,7 @@ export function wakeSpeechService(done: () => void, gapMs = RETRY_GAP_MS): void 
 		// 队列里真有东西卡着才清（见 cancelIfBusy：空队列上 cancel 会连坐掉接下来那句），
 		// 并解开 paused（macOS 上 cancel 之后常停在 paused，不解就永远不出声）
 		cancelIfBusy(synth);
-		synth.resume();
+		if (!speechPaused) synth.resume();
 		wake = new SpeechSynthesisUtterance(" ");
 	} catch {
 		window.setTimeout(done, gapMs);
@@ -433,7 +439,7 @@ export function wakeSpeechService(done: () => void, gapMs = RETRY_GAP_MS): void 
 		liveUtterances.delete(wake);
 		try {
 			if (reason !== "end") cancelIfBusy(synth);
-			synth.resume();
+			if (!speechPaused) synth.resume();
 		} catch {
 			// 忽略：唤醒失败不额外上报
 		}
@@ -531,6 +537,7 @@ export function speak(text: string, settings: TtsSettings = loadTtsSettings(), h
 	// 不解的话浏览器那段一直冻在 paused 里，这句会被排到它后面，永远等不到出声。
 	if (speechPaused) {
 		setSpeechPausedFlag(false);
+		resetRemoteSpeechPause();
 		if (isTtsAvailable()) window.speechSynthesis.resume();
 	}
 	if (settings.provider === "browser" || !settings.provider) {
@@ -761,7 +768,7 @@ function speakBrowser(text: string, settings: TtsSettings, hooks: SpeakHooks): v
 			 */
 			watchdog = window.setTimeout(
 				() => {
-					if (settled || stale() || anyStarted) return;
+					if (settled || stale() || anyStarted || speechPaused) return;
 					// 队列里确实在出声（只是 onstart 没回来）：这一记 cancel 会把正在念的那句掐成两截，
 					// 后面再排一句——就是用户听到的「播了两遍」。在念就等于成功，放着别动。
 					if (synth.speaking) return;
@@ -799,6 +806,10 @@ function speakBrowser(text: string, settings: TtsSettings, hooks: SpeakHooks): v
 			 */
 			const speakWhenIdle = (attempt: number): void => {
 				if (settled || stale()) return;
+				if (speechPaused) {
+					window.setTimeout(() => speakWhenIdle(attempt), 120);
+					return;
+				}
 				if (!synth.speaking && !synth.pending) {
 					synth.resume();
 					synth.speak(utter);
@@ -808,7 +819,7 @@ function speakBrowser(text: string, settings: TtsSettings, hooks: SpeakHooks): v
 					settled = true;
 					stopWatchdog();
 					cancelIfBusy(synth);
-					synth.resume();
+					if (!speechPaused) synth.resume();
 					console.warn("[tts] 上一句没退干净，队列清不掉", { stage });
 					hooks.onIssue?.(
 						tNow(
@@ -823,6 +834,10 @@ function speakBrowser(text: string, settings: TtsSettings, hooks: SpeakHooks): v
 			};
 
 			// ① 有上一句在队列里：掐掉（两句排队会糊成一团），等真清了再排（见上面的坑 1）
+			if (speechPaused) {
+				speakWhenIdle(0);
+				return;
+			}
 			if (synth.speaking || synth.pending) {
 				cancelIfBusy(synth);
 				synth.resume(); // ② cancel 之后可能停在 paused
@@ -934,6 +949,7 @@ export function stopSpeaking(): void {
 		setSpeechPausedFlag(false);
 		if (isTtsAvailable()) window.speechSynthesis.resume();
 	}
+	resetRemoteSpeechPause();
 
 	stopped = true;
 	speakSeq++;

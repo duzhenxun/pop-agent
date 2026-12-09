@@ -158,7 +158,7 @@ export function createServerState(
 			defaultModels: {},
 			enabledEngines: [...DEFAULT_ENABLED_ENGINES],
 			thinkCount: 5,
-			thinkTimeoutSec: 20,
+			thinkTimeoutSec: 10,
 			appearance: null,
 		},
 		actionsByConversation: {},
@@ -247,14 +247,21 @@ export function createConversation(input: {
  *   多标签时，「我正在看的那条会话明明在跑，界面却看不到思考与工具卡」（用户 2026-10-30）。
  */
 function runningForClient(state: ServerState, activeId: string | null, override?: string | null) {
-	if (override === undefined || override === state.running.conversationId) {
+	const globalConv = state.running.conversationId;
+	// `runningByConversation` 才是「这轮还在不在跑」的权威标记：
+	// 若全局 `state.running` 指向的会话已不在 `runningByConversation` 里，绝不把残留的 streaming 推给前端。
+	const globalLive = globalConv === null || state.runningByConversation[globalConv] !== undefined;
+	const own = activeId ? state.runningByConversation[activeId] : undefined;
+	if (
+		globalLive &&
+		(override === undefined ? globalConv === activeId || (globalConv === null && !own) : override === globalConv)
+	) {
 		return {
 			...state.running,
 			activeTool: state.running.activeTool ? { ...state.running.activeTool } : null,
 			retrying: state.running.retrying ? { ...state.running.retrying } : null,
 		};
 	}
-	const own = activeId ? state.runningByConversation[activeId] : undefined;
 	return {
 		status: own?.status ?? "idle",
 		conversationId: activeId,

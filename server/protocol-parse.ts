@@ -177,7 +177,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 
 	if (type === "fork_session") {
 		if (!isRecord(raw.payload)) return null;
-		const { conversationId, messageId, startMessageId, targetEngine } = raw.payload;
+		const { conversationId, messageId, startMessageId, targetEngine, selectedTurns } = raw.payload;
 		if (!nonEmptyString(conversationId)) return null;
 		// messageId / startMessageId / targetEngine 均可缺省；给了就必须是非空串
 		if (messageId !== undefined && !nonEmptyString(messageId)) return null;
@@ -185,6 +185,17 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		// targetEngine 是引擎注册名：先去空白再判空（`nonEmptyString` 不拦纯空白，"   " 会变成空引擎名）
 		const engineName = typeof targetEngine === "string" ? targetEngine.trim() : targetEngine;
 		if (engineName !== undefined && !nonEmptyString(engineName)) return null;
+		// selectedTurns（可选）：非空的非负整数数组，自动去重并升序排列
+		let parsedTurns: number[] | undefined;
+		if (selectedTurns !== undefined) {
+			if (!Array.isArray(selectedTurns) || selectedTurns.length === 0) return null;
+			const set = new Set<number>();
+			for (const item of selectedTurns) {
+				if (typeof item !== "number" || !Number.isInteger(item) || item < 0) return null;
+				set.add(item);
+			}
+			parsedTurns = [...set].sort((a, b) => a - b);
+		}
 		return {
 			id,
 			type: "fork_session",
@@ -193,6 +204,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 				...(messageId === undefined ? {} : { messageId }),
 				...(startMessageId === undefined ? {} : { startMessageId }),
 				...(engineName === undefined ? {} : { targetEngine: engineName }),
+				...(parsedTurns === undefined ? {} : { selectedTurns: parsedTurns }),
 			},
 		};
 	}

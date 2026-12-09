@@ -13,7 +13,7 @@
  */
 import type { ProtocolError } from "../protocol.js";
 import { prepareCarriedMessages } from "./handoff-store.js";
-import { buildHandoffTranscript, sliceForHandoff } from "./handoff-transcript.js";
+import { buildHandoffTranscript, selectTurnsForHandoff, sliceForHandoff } from "./handoff-transcript.js";
 import type { Result, Runtime } from "./runtime-types.js";
 
 export type CrossEngineForkPayload = {
@@ -21,6 +21,8 @@ export type CrossEngineForkPayload = {
 	messageId?: string;
 	startMessageId?: string;
 	targetEngine: string;
+	/** 挑选轮次分叉（0-based 轮次索引列表）；给了时允许同引擎交接新建干净会话 */
+	selectedTurns?: number[];
 };
 
 export type CrossEngineForkResult =
@@ -47,7 +49,8 @@ const fail = (code: string, message: string): CrossEngineForkResult => ({ ok: fa
 
 export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 	return async (payload: CrossEngineForkPayload, clientId?: string): Promise<CrossEngineForkResult> => {
-		if (payload.startMessageId) {
+		const isSelective = Array.isArray(payload.selectedTurns) && payload.selectedTurns.length > 0;
+		if (payload.startMessageId && !isSelective) {
 			return fail("fork.unsupported", "分叉到其它引擎暂不支持「从某条消息开始」，请从某条回复或会话菜单分叉");
 		}
 		const target = deps.engineInfo(payload.targetEngine);
@@ -57,11 +60,12 @@ export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 		if (!source) return fail("session.not_found", `会话不存在：${payload.conversationId}`);
 		const sourceState = source.state();
 		const sourceEngine = sourceState.engine;
-		if (target.name === sourceEngine) {
+		const sameEngine = target.name === sourceEngine;
+		if (sameEngine && !isSelective) {
 			return fail("fork.same_engine", "这条会话本来就在这个引擎里，请用「在当前引擎分叉」");
 		}
 		const enabled = sourceState.settings.enabledEngines ?? [];
-		if (enabled.length > 0 && !enabled.includes(target.name)) {
+		if (!sameEngine && enabled.length > 0 && !enabled.includes(target.name)) {
 			return fail("fork.engine_disabled", `${target.label} 没有启用，先在设置里启用它`);
 		}
 
@@ -74,10 +78,12 @@ export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 		const messages = await source.readMessagesForHandoff(payload.conversationId);
 		if (messages === null) return fail("session.open_failed", "打不开源会话，无法分叉");
 		const running = (sourceState.runningByConversation[payload.conversationId]?.status ?? "idle") !== "idle";
-		const sliced = sliceForHandoff(messages, payload.messageId, running);
+		const sliced = isSelective
+			? selectTurnsForHandoff(messages, payload.selectedTurns!, running)
+			: sliceForHandoff(messages, payload.messageId, running);
 		if (!sliced.ok) return fail(sliced.code, sliced.message);
 		const { transcript, turns } = buildHandoffTranscript(sliced.messages);
-		if (transcript.trim() === "") return fail("fork.empty", "这条会话还没有可带过去的内容");
+		if (transcript.trim() === "") return fail("fork.empty", "选中的轮次里没有可带过去的内容");
 
 		let targetRuntime: TargetRuntime;
 		try {
@@ -89,8 +95,8 @@ export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 			);
 		}
 
-		// 先切视图、再建会话：切视图会重置这个标签页在目标引擎里的「正在看」，建会话再把它指到新会话上
-		if (clientId) {
+		// 跨引擎时先切视图、再建会话；同引擎挑选轮次分叉已在当前引擎，不需要切引擎视图
+		if (clientId && !sameEngine) {
 			const switched = await deps.switchClient(clientId, target.name);
 			if (!switched.ok) return switched;
 		}
@@ -107,10 +113,15 @@ export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 			turns,
 			transcript,
 			messages: carriedMessages,
+			...(sameEngine ? { sameEngine: true } : {}),
 			createdAt: deps.now(),
 		});
 		targetRuntime.notify(
-			`🌱 已从 ${sourceLabel} 分叉到 ${target.label}：原对话「${info.title}」的 ${turns} 轮完整记录已展示在上方，发第一条消息时会同步上下文给 ${target.label}（原会话不变）`,
+			sameEngine
+				? `🌱 已挑选 ${turns} 轮对话新建干净会话（原会话不变）：上方已展示保留的记录，发第一条消息时会同步上下文给 ${target.label}`
+				: isSelective
+					? `🌱 已挑选 ${turns} 轮对话从 ${sourceLabel} 分叉到 ${target.label}（原会话不变）：发第一条消息时会同步上下文给 ${target.label}`
+					: `🌱 已从 ${sourceLabel} 分叉到 ${target.label}：原对话「${info.title}」的 ${turns} 轮完整记录已展示在上方，发第一条消息时会同步上下文给 ${target.label}（原会话不变）`,
 			"info",
 		);
 		return { ok: true, conversationId: created.conversationId, workspace: info.workspace, engine: target.name };

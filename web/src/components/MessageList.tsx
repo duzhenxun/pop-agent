@@ -471,7 +471,9 @@ function MessageViewInner({
 	onFork,
 	forkTargets,
 	onForkTo,
+	onSelectiveFork,
 	speechOn = true,
+	questionIndex,
 }: {
 	message: UiMessage;
 	modelLabel: string;
@@ -493,11 +495,15 @@ function MessageViewInner({
 	forkTargets?: readonly ForkTarget[];
 	/** 从这条消息分叉到另一个引擎（带上到这里为止的全部文字记录） */
 	onForkTo?: (messageId: string, engine: string) => void;
+	/** 从这条消息打开「挑选轮次分叉」弹窗 */
+	onSelectiveFork?: (messageId: string) => void;
 	/**
 	 * 语音播报**启用着**才画朗读控件（「🔊 朗读」+「暂停 / 停止」）。
 	 * 由 `MessageList` 读一次设置后传下来：每条消息各订阅一次 tts 事件没必要。
 	 */
 	speechOn?: boolean;
+	/** 第几问（1 起，与挑选轮次分叉一致：仅非插队的用户提问计数） */
+	questionIndex?: number;
 }) {
 	const t = useT();
 	/**
@@ -973,12 +979,13 @@ function MessageViewInner({
 							<span>{t("分叉", "Fork")}</span>
 						</button>
 					)}
-					{/* 分叉到其它引擎：原生分叉在时只是旁边一颗 ▾；不在时（引擎不支持 / 临时对话 / 带入的历史消息）自带「分叉到」三个字 */}
-					{live || !onForkTo || !forkTargets || forkTargets.length === 0 ? null : (
+					{/* 更多分叉选项（挑选轮次分叉 + 分叉到其它引擎）：原生分叉在时只是旁边一颗 ▾；不在时自带「分叉」字样 */}
+					{live || (!onSelectiveFork && (!onForkTo || !forkTargets || forkTargets.length === 0)) ? null : (
 						<ForkToButton
-							targets={forkTargets}
+							targets={onForkTo ? (forkTargets ?? []) : []}
 							withLabel={!onFork || Boolean(message.carriedFrom)}
-							onPick={(engine) => onForkTo(message.id, engine)}
+							onPick={(engine) => onForkTo?.(message.id, engine)}
+							onSelectiveFork={onSelectiveFork ? () => onSelectiveFork(message.id) : undefined}
 						/>
 					)}
 					<span className="topbar-spacer" />
@@ -994,7 +1001,7 @@ function MessageViewInner({
 				</footer>
 			) : null}
 			{message.role === "user" ? (
-				// 气泡下面那一行：默认只露时间；复制/编辑鼠标悬浮在气泡上才出现（靠右、排在时间前面）
+				// 气泡下面那一行：编辑/复制 + 时间 + 序号，整体靠右、弱对比不抢正文
 				<footer className="msg-user-foot">
 					{/* 顺序（用户 2026-10-30）：「从此处编辑」在前、「复制」在后，两个都常显（不再等悬浮）。
 					 * 插队消息的「移回输入框」在气泡抬头里（和待发条一致），这里不再重复一个。 */}
@@ -1010,6 +1017,11 @@ function MessageViewInner({
 					)}
 					<CopyButton text={userText} title={t("复制这条消息", "Copy this message")} />
 					<FootStamp ts={message.ts} title={t("这条消息的时间", "When this message was sent")} />
+					{questionIndex !== undefined ? (
+						<span className="msg-user-index" title={t(`第 ${questionIndex} 问`, `Question #${questionIndex}`)}>
+							#{questionIndex}
+						</span>
+					) : null}
 				</footer>
 			) : null}
 			{message.role === "assistant" ? (
@@ -1141,6 +1153,7 @@ export function MessageList({
 	onFork,
 	forkTargets,
 	onForkTo,
+	onSelectiveFork,
 	currentEngineLabel = null,
 	onAddSelectionToSession,
 	onAskSelectionInSideChat,
@@ -1179,6 +1192,8 @@ export function MessageList({
 	forkTargets?: readonly ForkTarget[];
 	/** 从某条消息分叉到另一个引擎 */
 	onForkTo?: (messageId: string, engine: string) => void;
+	/** 从某条消息打开「挑选轮次分叉」弹窗 */
+	onSelectiveFork?: (messageId: string) => void;
 	/** 当前会话所在引擎显示名（用于带入历史与新对话之间的交接分界线） */
 	currentEngineLabel?: string | null;
 	/** 选中文字后点「添加到会话」：把它交给上层收进这条会话（引用 + 编号，见 annotations.ts） */
@@ -1224,6 +1239,18 @@ export function MessageList({
 	 * **必须在下面那个早退之前调**（hooks 不能有条件地调用）。
 	 */
 	const shown = useMemo(() => liftSteeredMessages(messages), [messages]);
+	// 用户提问序号（1 起）：仅非插队的用户消息计入，与「挑选轮次分叉」弹窗里的 #N 保持一致
+	const questionIndexById = useMemo(() => {
+		const map = new Map<string, number>();
+		let count = 0;
+		for (const item of shown) {
+			if (item.role === "user" && !item.steer) {
+				count += 1;
+				map.set(item.id, count);
+			}
+		}
+		return map;
+	}, [shown]);
 	/**
 	 * 朗读控件（「🔊 朗读」+「暂停 / 停止」）**只在语音播报启用时出现**
 	 * （用户 2026-11-24：「语音设置中没有启动的话，就默认不需要显示这个」）。
@@ -1297,6 +1324,8 @@ export function MessageList({
 							onFork={onFork}
 							forkTargets={forkTargets}
 							onForkTo={onForkTo}
+							onSelectiveFork={onSelectiveFork}
+							questionIndex={questionIndexById.get(message.id)}
 						/>
 						{showHandoffDivider && message.carriedFrom ? (
 							<div className="handoff-divider" role="separator">
@@ -1308,15 +1337,20 @@ export function MessageList({
 													`以上来自 ${message.carriedFrom.label} · 以下来自 ${next.carriedFrom.label}`,
 													`Above from ${message.carriedFrom.label} · Below from ${next.carriedFrom.label}`,
 												)
-											: nextLabel
+											: nextLabel && nextLabel === message.carriedFrom.label
 												? t(
-														`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下由 ${nextLabel} 继续`,
-														`Carried from ${message.carriedFrom.label} · Continued by ${nextLabel}`,
+														`以上为挑选保留的对话（${message.carriedFrom.label}） · 以下在新会话继续`,
+														`Selected turns kept (${message.carriedFrom.label}) · Continuing below`,
 													)
-												: t(
-														`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下为当前 Agent 继续`,
-														`Carried from ${message.carriedFrom.label} · Continued here`,
-													)}
+												: nextLabel
+													? t(
+															`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下由 ${nextLabel} 继续`,
+															`Carried from ${message.carriedFrom.label} · Continued by ${nextLabel}`,
+														)
+													: t(
+															`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下为当前 Agent 继续`,
+															`Carried from ${message.carriedFrom.label} · Continued here`,
+														)}
 									</span>
 								</span>
 							</div>

@@ -93,6 +93,7 @@ function SidebarInner({
 	canFork,
 	forkTargets,
 	onForkTo,
+	onSelectiveFork,
 	onShare,
 	onOpenFiles,
 	/** 「＋ 新建项目」：对话框由 App 画（快捷键也要能开它，而侧栏收起时整个 Sidebar 是不挂载的） */
@@ -117,6 +118,8 @@ function SidebarInner({
 	forkTargets?: readonly ForkTarget[];
 	/** 侧栏会话右键「分叉到 X」：把这条会话的全部文字记录带到另一个引擎的新会话 */
 	onForkTo?: (conversationId: string, engine: string) => void;
+	/** 侧栏会话右键「挑选轮次分叉…」 */
+	onSelectiveFork?: (conversationId: string, title: string) => void;
 	/** 侧栏会话右键「分享」：打开只读链接 / 单文件 HTML 分享弹窗 */
 	onShare?: (conversationId: string, title: string) => void;
 	/**
@@ -138,6 +141,7 @@ function SidebarInner({
 	 */
 	const projectPrefsFromStore = useAppSelector((state) => state.snapshot?.settings.projectPrefs ?? null);
 	const sessionPrefsFromStore = useAppSelector((state) => state.snapshot?.settings.sessionPrefs ?? null);
+	const currentEngine = useAppSelector((state) => state.snapshot?.engine ?? "");
 	// 每个项目默认展示几条会话：设置 → 界面 → 侧栏能改（默认 10），改完立刻生效
 	const [sessionsPerProject] = useStoredNumber(
 		SESSIONS_PER_PROJECT_KEY,
@@ -312,10 +316,69 @@ function SidebarInner({
 	const archivedGroups = groupArchived(piProjects, sessionPrefs);
 	/** 归档总数（标题栏那个 🗄 入口的显示条件与提示） */
 	const archivedTotal = archivedGroups.reduce((sum, group) => sum + group.items.length, 0);
-	// 侧栏会话搜索（点标题栏放大镜展开；Escape 或点清空关闭）
+	// 侧栏会话搜索（点标题栏放大镜展开；支持标题/项目名 0ms 本地筛选 + 后端全文与模糊检索）
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [searchQuery, setSearchQuery] = useState("");
 	const searchInputRef = useRef<HTMLInputElement | null>(null);
+	type RemoteSearchHit = {
+		id: string;
+		cwd: string;
+		title: string;
+		projectName: string;
+		updatedAt: number;
+		matchSource: "title" | "project" | "content";
+		fuzzy: boolean;
+		role?: "user" | "assistant";
+		snippet?: string;
+		matchTerms: string[];
+		score: number;
+	};
+	const [remoteSearch, setRemoteSearch] = useState<{
+		query: string;
+		loading: boolean;
+		results: RemoteSearchHit[];
+		truncated: boolean;
+	}>({ query: "", loading: false, results: [], truncated: false });
+	useEffect(() => {
+		const trimmed = searchQuery.trim();
+		if (!searchOpen || trimmed === "") {
+			setRemoteSearch({ query: "", loading: false, results: [], truncated: false });
+			return;
+		}
+		const controller = new AbortController();
+		setRemoteSearch((prev) => ({
+			query: trimmed,
+			loading: true,
+			results: prev.query === trimmed ? prev.results : [],
+			truncated: false,
+		}));
+		const timer = window.setTimeout(() => {
+			void fetch(`/api/sessions/search?q=${encodeURIComponent(trimmed)}&limit=60`, {
+				signal: controller.signal,
+			})
+				.then(async (res) => {
+					if (!res.ok) return null;
+					return (await res.json()) as { results?: RemoteSearchHit[]; truncated?: boolean };
+				})
+				.then((data) => {
+					if (controller.signal.aborted) return;
+					setRemoteSearch({
+						query: trimmed,
+						loading: false,
+						results: Array.isArray(data?.results) ? data.results : [],
+						truncated: data?.truncated === true,
+					});
+				})
+				.catch(() => {
+					if (controller.signal.aborted) return;
+					setRemoteSearch((prev) => (prev.query === trimmed ? { ...prev, loading: false } : prev));
+				});
+		}, 180);
+		return () => {
+			window.clearTimeout(timer);
+			controller.abort();
+		};
+	}, [searchOpen, searchQuery, currentEngine]);
 	// 「还有 N 个…」点开后就显示全部（每个项目各自记）
 	const [showAll, setShowAll] = useState<Record<string, boolean>>({});
 	// 项目显示名（别名）：只改展示，不动 pi 的会话目录（ADR-0028：身份是 cwd）
@@ -746,6 +809,9 @@ function SidebarInner({
 			canFork={canFork}
 			forkTargets={forkTargets}
 			onForkTo={onForkTo ? (engine: string) => onForkTo(session.id, engine) : undefined}
+			onSelectiveFork={
+				onSelectiveFork ? () => onSelectiveFork(session.id, titleOf(session) || session.id) : undefined
+			}
 			onShare={onShare ? () => onShare(session.id, titleOf(session) || session.id) : undefined}
 			onDelete={() => deleteSession(session.id, titleOf(session) || session.id)}
 			onCloseMenu={() => setSessionMenu(null)}
@@ -1047,7 +1113,7 @@ function SidebarInner({
 									setSearchOpen(false);
 								}
 							}}
-							placeholder={t("搜索会话标题或项目名…", "Search sessions or projects…")}
+							placeholder={t("搜索标题、项目或会话内容…", "Search titles, projects, or content…")}
 							aria-label={t("搜索会话", "Search sessions")}
 							autoFocus
 						/>
@@ -1068,26 +1134,86 @@ function SidebarInner({
 					</div>
 				) : null}
 				{(() => {
-					const trimmedQuery = searchQuery.trim().toLowerCase();
+					const rawTrimmed = searchQuery.trim();
+					const trimmedQuery = rawTrimmed.toLowerCase();
 					if (!searchOpen || !trimmedQuery) return null;
 					const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
-					const matches = allGroups
-						.flatMap((project) => {
-							const projLabel = aliases[project.cwd] || project.name || t("未分组", "Ungrouped");
-							return project.sessions
-								.filter((session) => !sessionPrefs.archived.includes(session.id))
-								.filter((session) => {
-									const title = titleOf(session) || "";
-									const hay = `${title} ${projLabel}`.toLowerCase();
-									return tokens.every((tok) => hay.includes(tok));
-								})
-								.map((session) => ({ session, projLabel, displayTitle: titleOf(session) }));
-						})
-						.sort((a, b) => (b.session.updatedAt ?? 0) - (a.session.updatedAt ?? 0));
+
+					// 建一张本地会话索引，方便把后端命中的会话补全成完整标题/别名
+					const localIndex = new Map<
+						string,
+						{ session: PiSessionSummary; projLabel: string; displayTitle: string }
+					>();
+					for (const project of allGroups) {
+						const projLabel = aliases[project.cwd] || project.name || t("未分组", "Ungrouped");
+						for (const session of project.sessions) {
+							if (sessionPrefs.archived.includes(session.id)) continue;
+							localIndex.set(session.id, { session, projLabel, displayTitle: titleOf(session) });
+						}
+					}
+
+					type MergedSearchItem = {
+						id: string;
+						projLabel: string;
+						displayTitle: string;
+						updatedAt: number;
+						snippet?: string;
+						role?: "user" | "assistant";
+						fuzzy: boolean;
+						matchTerms: string[];
+						score: number;
+					};
+
+					const mergedById = new Map<string, MergedSearchItem>();
+
+					// 1) 后端全文 + 模糊匹配结果（带正文命中片段与相关性得分）
+					const remoteReady = remoteSearch.query === rawTrimmed;
+					if (remoteReady) {
+						for (const hit of remoteSearch.results) {
+							if (sessionPrefs.archived.includes(hit.id)) continue;
+							const local = localIndex.get(hit.id);
+							mergedById.set(hit.id, {
+								id: hit.id,
+								projLabel: local?.projLabel || hit.projectName || t("未分组", "Ungrouped"),
+								displayTitle: local?.displayTitle || hit.title,
+								updatedAt: Math.max(hit.updatedAt || 0, local?.session.updatedAt || 0),
+								...(hit.snippet ? { snippet: hit.snippet } : {}),
+								...(hit.role ? { role: hit.role } : {}),
+								fuzzy: hit.fuzzy,
+								matchTerms: hit.matchTerms.length > 0 ? hit.matchTerms : tokens,
+								score: hit.score,
+							});
+						}
+					}
+
+					// 2) 本地标题/项目名 0ms 秒出兜底（后端还在检索或刚建会话尚未落盘时立刻可见）
+					for (const { session, projLabel, displayTitle } of localIndex.values()) {
+						if (mergedById.has(session.id)) continue;
+						const title = displayTitle || "";
+						const hay = `${title} ${projLabel}`.toLowerCase();
+						if (!tokens.every((tok) => hay.includes(tok))) continue;
+						mergedById.set(session.id, {
+							id: session.id,
+							projLabel,
+							displayTitle,
+							updatedAt: session.updatedAt ?? 0,
+							fuzzy: false,
+							matchTerms: tokens,
+							score: 3200,
+						});
+					}
+
+					const matches = [...mergedById.values()].sort(
+						(a, b) => b.score - a.score || b.updatedAt - a.updatedAt,
+					);
+					const searchingContent = remoteSearch.loading && remoteSearch.query === rawTrimmed;
+
 					if (matches.length === 0) {
 						return (
 							<div className="sidebar-empty">
-								{t("没有匹配的会话。", "No matching sessions.")}
+								{searchingContent
+									? t("正在搜索会话内容…", "Searching session content…")
+									: t("没有匹配的会话。", "No matching sessions.")}
 							</div>
 						);
 					}
@@ -1095,47 +1221,71 @@ function SidebarInner({
 					return (
 						<div className="sidebar-search-results">
 							<div className="sidebar-search-summary">
-								{matches.length > shown.length
-									? t(`显示前 ${shown.length} / 共 ${matches.length} 条`, `Showing ${shown.length} of ${matches.length}`)
-									: t(`找到 ${matches.length} 条会话`, `${matches.length} matching sessions`)}
+								<span>
+									{matches.length > shown.length
+										? t(`显示前 ${shown.length} / 共 ${matches.length} 条`, `Showing ${shown.length} of ${matches.length}`)
+										: t(`找到 ${matches.length} 条会话`, `${matches.length} matching sessions`)}
+								</span>
+								{searchingContent ? (
+									<span className="sidebar-search-loading">
+										{t(" · 正在搜正文…", " · Searching content…")}
+									</span>
+								) : null}
 							</div>
 							<div className="sidebar-search-list" role="list">
-								{shown.map(({ session, projLabel, displayTitle }) => {
-									const isActive = session.id === activeId;
-									const isRunning = runningIds.includes(session.id);
-									const titleText = displayTitle || t("未命名会话", "Untitled");
-									const timeText = formatSearchTime(session.updatedAt);
+								{shown.map((item) => {
+									const isActive = item.id === activeId;
+									const isRunning = runningIds.includes(item.id);
+									const titleText = item.displayTitle || t("未命名会话", "Untitled");
+									const timeText = formatSearchTime(item.updatedAt);
+									const highlightTerms = item.matchTerms.length > 0 ? item.matchTerms : tokens;
 									return (
 										<button
 											type="button"
-											key={`search-${session.id}`}
+											key={`search-${item.id}`}
 											role="listitem"
 											className={`sidebar-search-item${isActive ? " sidebar-search-item-active" : ""}`}
 											title={[
 												titleText,
+												item.snippet ? item.snippet : "",
 												timeText ? `${t("最后修改：", "Last modified: ")}${timeText}` : "",
-												projLabel,
+												item.projLabel,
 											]
 												.filter(Boolean)
 												.join("\n")}
 											onClick={() => {
-												clearUnseen(session.id);
-												void switchConversation(session.id);
+												clearUnseen(item.id);
+												void switchConversation(item.id);
 											}}
 										>
 											<div className="sidebar-search-title-row">
 												{isRunning ? <span className="sidebar-search-run-dot" aria-hidden="true" /> : null}
-												<span className="sidebar-search-title">{highlightSearchTokens(titleText, tokens)}</span>
+												<span className="sidebar-search-title">{highlightSearchTokens(titleText, highlightTerms)}</span>
 											</div>
+											{item.snippet ? (
+												<div className="sidebar-search-snippet">
+													{item.role ? (
+														<span className={`sidebar-search-role sidebar-search-role-${item.role}`}>
+															{item.role === "user" ? t("你", "You") : "AI"}
+														</span>
+													) : null}
+													<span>{highlightSearchTokens(item.snippet, highlightTerms)}</span>
+												</div>
+											) : null}
 											<div className="sidebar-search-meta">
-												<span className="sidebar-search-proj" title={projLabel}>
-													{highlightSearchTokens(projLabel, tokens)}
+												<span className="sidebar-search-proj" title={item.projLabel}>
+													{highlightSearchTokens(item.projLabel, highlightTerms)}
 												</span>
-												{isRunning ? (
-													<span className="sidebar-search-running">{t("运行中", "Running")}</span>
-												) : timeText ? (
-													<span className="sidebar-search-time">{timeText}</span>
-												) : null}
+												<span className="sidebar-search-meta-right">
+													{item.fuzzy ? (
+														<span className="sidebar-search-fuzzy">{t("模糊", "Fuzzy")}</span>
+													) : null}
+													{isRunning ? (
+														<span className="sidebar-search-running">{t("运行中", "Running")}</span>
+													) : timeText ? (
+														<span className="sidebar-search-time">{timeText}</span>
+													) : null}
+												</span>
 											</div>
 										</button>
 									);

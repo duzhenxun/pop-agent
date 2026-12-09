@@ -53,6 +53,10 @@ export function registerAuxRoutes(
 		sessionSystemPrompt?: (
 			id: string,
 		) => Promise<{ ok: true; prompt: string } | { ok: false; code: string; message: string }>;
+		searchSessions?: (
+			query: string,
+			options?: { limit?: number },
+		) => Promise<import("../session/session-search.js").SessionSearchResponse>;
 		pushStore: PushStore;
 		mobilePushStore?: MobilePushStore;
 		/** 订阅服务（OAuth）：引擎不实现就不传，界面上那一块自然不出现 */
@@ -102,6 +106,7 @@ export function registerAuxRoutes(
 } {
 	registerSessionRoutes(app, {
 		deleteSession: options.deleteSession,
+		...(options.searchSessions ? { searchSessions: options.searchSessions } : {}),
 		...(options.sessionHistory
 			? {
 					sessionHistory: async (id: string) => {

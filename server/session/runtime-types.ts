@@ -110,6 +110,7 @@ export type Runtime = {
 		messageId?: string,
 		clientId?: string,
 		startMessageId?: string,
+		selectedTurns?: number[],
 	): Promise<
 		{ ok: true; conversationId: string; workspace: string; engine: string } | { ok: false; error: ProtocolError }
 	>;
@@ -275,6 +276,8 @@ export type Runtime = {
 	completeWithEngine(conversationId: string, prompt: string, system: string): Promise<string | null>;
 	/** 同步其它引擎改动后的共享设置（只更新内存与推送，不重复写盘） */
 	syncSettings(next: ServerState["settings"]): void;
+	/** 搜索当前引擎会话（含标题、项目名与历史正文模糊检索） */
+	searchSessions(query: string, options?: { limit?: number }): Promise<import("./session-search.js").SessionSearchResponse>;
 	setEngine(name: string): Promise<Result>;
 	isBusy(): boolean;
 };
@@ -321,7 +324,7 @@ export type RuntimeOptions = {
 	rules: RuleStore;
 	/** 回合看门狗超时（ADR-0023）；不给就用默认 20 分钟 */
 	turnTimeoutMs?: number;
-	/** 「下一步」要建议的超时（默认 20 秒：超时就中断，不让隐藏回合一直挂着） */
+	/** 「下一步」要建议的超时（默认 10 秒：超时就中断，不让隐藏回合一直挂着） */
 	actionsTimeoutMs?: number;
 	/** 附件上传存储（ADR-0020 §P3）：读回上传的文件；不给则附件一律失效 */
 	uploadStore?: {

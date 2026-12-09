@@ -14,7 +14,7 @@ const GUARD_SLACK_SEC = 5;
  * 混在一排里容易误点；挪到工具行最左边后，建议行只剩真正可点的建议。
  * 服务端用隐藏回合生成，不污染对话；手机上只给 3 条（屏幕放不下更多）。
  *
- * **点一下立刻置灰**：服务端这一下是跑一个隐藏回合（默认最多 20 秒才回包，
+ * **点一下立刻置灰**：服务端这一下是跑一个隐藏回合（默认最多 10 秒才回包，
  * 手机网络更慢），不回包前按钮要是照常亮着，看起来就是「点了没反应」。
  * 所以点击后马上本地进 `busy`（disabled + 变灰），等 `refreshActions` 的 promise
  * 在回包时 resolve 再亮回来；另外挂一个比服务端超时多一些的兜底定时器。
@@ -62,7 +62,7 @@ export function ThinkButton({ conversationId, running }: { conversationId: strin
 				if (disabled) return;
 				// 先置灰：这一行必须在发请求**之前**，手机上点完才能立刻看到反应
 				setBusy(true);
-				const timeoutSec = snapshot?.settings.thinkTimeoutSec ?? 20;
+				const timeoutSec = snapshot?.settings.thinkTimeoutSec ?? 10;
 				if (guard.current !== null) clearTimeout(guard.current);
 				guard.current = setTimeout(stopBusy, (timeoutSec + GUARD_SLACK_SEC) * 1000);
 				void refreshActions(conversationId ?? undefined, count).finally(stopBusy);

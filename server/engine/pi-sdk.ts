@@ -311,6 +311,98 @@ export function writeSlicedSessionFile(manager: SessionHandle["sessionManager"],
 }
 
 /**
+ * 「挑选轮次分叉」的原生 Pi 会话拼装：只保留 `selectedUserIds` 对应的用户段（每段包含该 user 条目
+ * 及紧随其后的全部 assistant / toolResult 等消息条目），把未选中的轮次彻底剔除并重连 `parentId` 链。
+ *
+ * 刻意处理的边界：
+ *   1. **保留全局状态变更**：第一条用户消息前的初始化条目，以及被跳过轮次中发生的 `model_change` /
+ *      `thinking_level_change` 会保留下来，保证续聊时的模型与思考档位不漂移；
+ *   2. **剔除失效指针**：`label`、`compaction`、`session_info` 一律不带，指向被删条目的 `context_edit` 同步丢掉；
+ *   3. **完整保留每轮工具链**：按 `user` 边界整段切分，确保 `toolCall` 与 `toolResult` 永不拆散。
+ */
+export function writeSelectedTurnsSessionFile(
+	manager: SessionHandle["sessionManager"],
+	sourcePath: string,
+	selectedUserIds: readonly string[],
+	cwd: string,
+): string {
+	const branch = manager.getBranch();
+	if (branch.length === 0) throw new Error("源会话里没有可分叉的历史条目");
+	const selectedSet = new Set(selectedUserIds);
+	if (selectedSet.size === 0) throw new Error("请至少选择一轮问答再分叉");
+
+	const keptRaw: Array<Record<string, unknown>> = [];
+	const keptIds = new Set<string>();
+	let seenFirstUser = false;
+	let keepCurrentSegment = false;
+	let keptUsers = 0;
+
+	for (const entry of branch) {
+		const record = entry as unknown as Record<string, unknown>;
+		const entryType = typeof record.type === "string" ? record.type : "";
+		if (entryType === "label" || entryType === "compaction" || entryType === "session_info") continue;
+
+		if (isUserMessageEntry(record)) {
+			seenFirstUser = true;
+			keepCurrentSegment = selectedSet.has(String(record.id ?? ""));
+			if (keepCurrentSegment) {
+				keptUsers += 1;
+				keptRaw.push(record);
+				keptIds.add(String(record.id));
+			}
+			continue;
+		}
+
+		if (!seenFirstUser) {
+			keptRaw.push(record);
+			if (typeof record.id === "string") keptIds.add(record.id);
+			continue;
+		}
+
+		if (keepCurrentSegment) {
+			if (entryType === "context_edit") {
+				const targetId = typeof record.targetId === "string" ? record.targetId : "";
+				if (targetId && !keptIds.has(targetId)) continue;
+			}
+			keptRaw.push(record);
+			if (typeof record.id === "string") keptIds.add(record.id);
+			continue;
+		}
+
+		// 被跳过的轮次中若切过模型或思考强度，保留该状态变更以免后续轮次模型漂移
+		if (entryType === "model_change" || entryType === "thinking_level_change") {
+			keptRaw.push(record);
+			if (typeof record.id === "string") keptIds.add(record.id);
+		}
+	}
+
+	if (keptUsers === 0) {
+		throw new Error("找不到所选轮次对应的持久化消息，无法原生分叉");
+	}
+
+	const chained: Array<Record<string, unknown>> = [];
+	let parentId: string | null = null;
+	for (const record of keptRaw) {
+		chained.push({ ...record, parentId });
+		parentId = String(record.id);
+	}
+
+	const sessionId = randomUUID();
+	const timestamp = new Date().toISOString();
+	const file = join(dirname(sourcePath), `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`);
+	const header = {
+		type: "session",
+		version: CURRENT_SESSION_VERSION,
+		id: sessionId,
+		timestamp,
+		cwd,
+		parentSession: sourcePath,
+	};
+	writeFileSync(file, [header, ...chained].map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
+	return file;
+}
+
+/**
  * pi 的「已经在跑了」那句拒绝（`Agent is already processing. Specify streamingBehavior…`）。
  * 宿主拿它判断「这条其实该插队」—— 见 sendMessage 里的兜底。
  */
@@ -953,6 +1045,19 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					throw new Error("这条会话还没存过盘（临时对话），不能从它派生分支");
 				}
 				source.sessionPath = sourcePath;
+				// ── 挑选轮次分叉：按用户勾选的多轮 user entry id 原生拼装新会话文件 ──
+				if (fork.selectedUserIds && fork.selectedUserIds.length > 0) {
+					const selectedPath = writeSelectedTurnsSessionFile(
+						source.sessionManager,
+						sourcePath,
+						fork.selectedUserIds,
+						workspace,
+					);
+					const selectedManager = SessionManager.open(selectedPath, sessionDirFor(workspace), workspace);
+					const selectedId = selectedManager.getSessionId();
+					await startSession(selectedId, workspace, selectedManager, selectedPath);
+					return { sessionPath: selectedPath, sessionId: selectedId };
+				}
 				// ── 从某条消息起（用户 2026-11-24：「只把某一条消息作为开头开新会话」）──
 				// 与下面的「整段复制」方向相反：这里把**起点之前的历史丢掉**，不是把后面的截掉。
 				// 两个入口靠这一个字段分：消息气泡下面的分叉传 `leafId`（保留从根到此处），

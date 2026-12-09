@@ -3,7 +3,7 @@
  *
  * 要做的事按顺序：
  *   1. 从 turns 里摘掉这个会话的回合（并行时别的会话不受影响）
- *   2. state.running 只复位"当前会话"（ADR-0030 §2）
+ *   2. state.running 在"当前会话或正指向该会话"时都必须复位（避免切走后结束残留假 running，ADR-0030 §2）
  *   3. 排空该会话的排队消息（ADR-0030 的「排队」）
  *   4. 审批状态收尾（ADR-0006：悬着的审批按拒绝处理）
  *   5. 助手消息整条落盘 + 建议标记解析（ADR-0022）
@@ -48,8 +48,10 @@ function createTurnFinisher(deps: {
 		deps.turns.delete(conversationId);
 		const { [conversationId]: _gone, ...rest } = deps.state.runningByConversation;
 		deps.state.runningByConversation = rest;
-		if (conversationId === deps.state.activeId) {
-			const keepError = reason === "error" || deps.state.running.status === "error";
+		if (conversationId === deps.state.activeId || conversationId === deps.state.running.conversationId) {
+			const keepError =
+				conversationId === deps.state.activeId &&
+				(reason === "error" || deps.state.running.status === "error");
 			deps.state.running = { ...emptyRunning(), status: keepError ? "error" : "idle" };
 		}
 		deps.refreshStats(conversationId);

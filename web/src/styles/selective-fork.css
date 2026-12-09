@@ -1,0 +1,504 @@
+/* 「挑选轮次分叉」对话框（紧凑顶底布局，把空间最大化留给中间轮次列表） */
+.modal-backdrop.selective-fork-backdrop {
+	z-index: 72;
+}
+
+.modal.selective-fork-dialog {
+	position: relative;
+	width: min(820px, calc(100vw - 28px));
+	height: min(86vh, 840px);
+	max-height: calc(100vh - 24px);
+	min-width: min(440px, calc(100vw - 24px));
+	min-height: 360px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 16px;
+	will-change: transform;
+}
+
+.selective-fork-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+}
+
+.selective-fork-head:active {
+	cursor: grabbing;
+}
+
+.selective-fork-head .btn {
+	cursor: pointer;
+}
+
+.selective-fork-title-wrap {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.selective-fork-title {
+	font-size: 14px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.selective-fork-subtitle {
+	font-size: 12px;
+	color: var(--text-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.selective-fork-close {
+	flex: none;
+	height: 24px;
+	min-width: 24px;
+	padding: 0 6px;
+	font-size: 12px;
+	line-height: 1;
+}
+
+.selective-fork-engines {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.selective-fork-label {
+	font-size: 11.5px;
+	color: var(--text-dim);
+	white-space: nowrap;
+}
+
+.selective-fork-engine-pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+}
+
+.selective-fork-engine-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 23px;
+	padding: 0 7px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--bg);
+	color: var(--text);
+	font: inherit;
+	font-size: 11.5px;
+	cursor: pointer;
+	transition: border-color 0.12s, background 0.12s;
+}
+
+.selective-fork-engine-pill:hover {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.selective-fork-engine-pill.active {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	color: var(--text);
+	font-weight: 500;
+}
+
+.selective-fork-current-tag {
+	font-size: 10px;
+	color: var(--text-dim);
+}
+
+.selective-fork-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding-bottom: 5px;
+	border-bottom: 1px solid var(--border);
+}
+
+.selective-fork-quick {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 3px;
+}
+
+.selective-fork-quick .btn {
+	height: 22px;
+	padding: 0 6px;
+	font-size: 11.5px;
+	border-radius: 5px;
+	line-height: 1;
+}
+
+.selective-fork-pivot {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 11.5px;
+	color: var(--text-dim);
+	margin-right: 1px;
+}
+
+.selective-fork-pivot-input {
+	width: 42px;
+	height: 22px;
+	box-sizing: border-box;
+	padding: 0 4px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--bg);
+	color: var(--text);
+	font-size: 11.5px;
+	text-align: center;
+}
+
+.selective-fork-pivot-input:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+.selective-fork-sep {
+	width: 1px;
+	height: 13px;
+	background: var(--border);
+	margin: 0 2px;
+}
+
+.selective-fork-count {
+	font-size: 11.5px;
+	color: var(--text-dim);
+	white-space: nowrap;
+}
+
+.selective-fork-list {
+	flex: 1 1 auto;
+	min-height: 160px;
+	overflow-y: auto;
+	overflow-x: hidden;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	/* 把滚动条推到卡片外侧的右留白槽里，避免 macOS 悬浮滚动条盖住「展开 ▾」按钮和行尾文字 */
+	margin: -2px -14px -2px -2px;
+	padding: 2px 14px 2px 2px;
+}
+
+.selective-fork-empty {
+	padding: 28px 12px;
+	text-align: center;
+	font-size: 12.5px;
+	color: var(--text-dim);
+}
+
+.selective-fork-row {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 7px 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	cursor: pointer;
+	transition: border-color 0.12s, background 0.12s, opacity 0.12s;
+}
+
+.selective-fork-row:hover:not(.disabled) {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.selective-fork-row.checked {
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+	background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+}
+
+.selective-fork-row:not(.checked) {
+	opacity: 0.62;
+}
+
+.selective-fork-row.focused {
+	box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.selective-fork-row.disabled {
+	cursor: not-allowed;
+	opacity: 0.55;
+}
+
+.selective-fork-check {
+	margin: 3px 0 0;
+	flex: none;
+	accent-color: var(--accent);
+	cursor: inherit;
+}
+
+.selective-fork-row-top {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	min-width: 0;
+}
+
+.selective-fork-num {
+	flex: none;
+	margin-top: 2px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.selective-fork-user {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 12.5px;
+	font-weight: 500;
+	line-height: 1.45;
+	color: var(--text);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.selective-fork-user.expanded {
+	display: block;
+	white-space: pre-wrap;
+	overflow: visible;
+}
+
+.selective-fork-badges {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 4px;
+}
+
+.selective-fork-expand-btn {
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 10.5px;
+	line-height: 1.35;
+	padding: 1px 6px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.selective-fork-expand-btn:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+.selective-fork-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--text-dim) 13%, transparent);
+	color: var(--text-dim);
+	font-size: 10px;
+	line-height: 1.35;
+	white-space: nowrap;
+}
+
+.selective-fork-badge.badge-error {
+	background: color-mix(in srgb, #e5484d 16%, transparent);
+	color: #d93036;
+}
+
+.selective-fork-badge.badge-warn {
+	background: color-mix(in srgb, #f59e0b 16%, transparent);
+	color: #b45309;
+}
+
+.selective-fork-badge.badge-live {
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+	color: var(--accent);
+}
+
+.selective-fork-badge.badge-carried {
+	background: color-mix(in srgb, var(--accent) 11%, transparent);
+	color: color-mix(in srgb, var(--accent) 82%, var(--text));
+}
+
+.selective-fork-tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	max-height: 76px;
+	overflow: auto;
+	cursor: default;
+}
+
+.selective-fork-tool-chip {
+	display: inline-block;
+	max-width: 260px;
+	padding: 1px 6px;
+	border-radius: 5px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev);
+	font-size: 10.5px;
+	line-height: 1.45;
+	color: var(--text-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 回答区域：顶头从卡片左侧开始，去掉竖线保持列表清爽 */
+.selective-fork-assistant {
+	font-size: 12px;
+	line-height: 1.48;
+	color: var(--text-dim);
+	white-space: pre-wrap;
+	word-break: break-word;
+	display: -webkit-box;
+	-webkit-line-clamp: 4;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.selective-fork-assistant.expanded {
+	display: block;
+	overflow: auto;
+	max-height: 360px;
+	margin-top: 4px;
+	padding: 2px 4px 2px 0;
+	color: var(--text);
+	cursor: text;
+	user-select: text;
+}
+
+.selective-fork-assistant-empty {
+	font-style: italic;
+	color: var(--text-dim);
+}
+
+/* 展开态 Markdown 紧凑排版（与主对话一致但字号更契合弹窗列表） */
+.md.selective-fork-md {
+	font-size: 12.5px;
+	line-height: 1.55;
+}
+
+.md.selective-fork-md > :first-child {
+	margin-top: 0;
+}
+
+.md.selective-fork-md > :last-child {
+	margin-bottom: 0;
+}
+
+.md.selective-fork-md p,
+.md.selective-fork-md ul,
+.md.selective-fork-md ol,
+.md.selective-fork-md pre,
+.md.selective-fork-md blockquote {
+	margin: 4px 0;
+}
+
+.md.selective-fork-md h1,
+.md.selective-fork-md h2,
+.md.selective-fork-md h3,
+.md.selective-fork-md h4 {
+	margin: 6px 0 3px;
+	font-size: 13px;
+}
+
+.selective-fork-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+}
+
+.selective-fork-mode-inline {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 11.5px;
+	color: var(--text-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.selective-fork-foot-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.selective-fork-foot-actions .btn {
+	height: 28px;
+	padding: 0 11px;
+	font-size: 12px;
+	border-radius: 7px;
+	line-height: 1;
+}
+
+/* 右边 / 底边 / 右下角缩放热区与可视化斜纹手柄 */
+.selective-fork-resize-right {
+	position: absolute;
+	top: 12px;
+	right: 0;
+	bottom: 16px;
+	width: 6px;
+	cursor: ew-resize;
+	touch-action: none;
+}
+
+.selective-fork-resize-bottom {
+	position: absolute;
+	left: 12px;
+	right: 16px;
+	bottom: 0;
+	height: 6px;
+	cursor: ns-resize;
+	touch-action: none;
+}
+
+.selective-fork-resize-corner {
+	position: absolute;
+	right: 2px;
+	bottom: 2px;
+	width: 16px;
+	height: 16px;
+	cursor: nwse-resize;
+	touch-action: none;
+	border-bottom-right-radius: 10px;
+	background:
+		linear-gradient(
+			135deg,
+			transparent 42%,
+			color-mix(in srgb, var(--text-dim) 42%, transparent) 42%,
+			color-mix(in srgb, var(--text-dim) 42%, transparent) 52%,
+			transparent 52%,
+			transparent 66%,
+			color-mix(in srgb, var(--text-dim) 42%, transparent) 66%,
+			color-mix(in srgb, var(--text-dim) 42%, transparent) 76%,
+			transparent 76%
+		);
+	opacity: 0.7;
+	transition: opacity 0.12s;
+}
+
+.selective-fork-resize-corner:hover {
+	opacity: 1;
+}

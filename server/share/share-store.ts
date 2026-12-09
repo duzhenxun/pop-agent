@@ -29,8 +29,10 @@ export type ShareOptions = {
 
 export type ShareSnapshot = {
 	title: string;
+	sessionTitle?: string;
 	engine: string;
 	engineLabel: string;
+	workspace?: string;
 	workspaceName?: string;
 	createdAt: number;
 	expiresAt: number | null;
@@ -51,8 +53,11 @@ export type ShareMeta = {
 	token: string;
 	conversationId: string;
 	title: string;
+	sessionTitle?: string;
 	engine: string;
 	engineLabel: string;
+	workspace?: string;
+	workspaceName?: string;
 	createdAt: number;
 	expiresAt: number | null;
 	expired: boolean;
@@ -91,8 +96,11 @@ export function toShareMeta(record: ShareRecord, now = Date.now()): ShareMeta {
 		token: record.token,
 		conversationId: record.conversationId,
 		title: record.title,
+		...(record.sessionTitle ? { sessionTitle: record.sessionTitle } : {}),
 		engine: record.engine,
 		engineLabel: record.engineLabel,
+		...(record.workspace ? { workspace: record.workspace } : {}),
+		...(record.workspaceName ? { workspaceName: record.workspaceName } : {}),
 		createdAt: record.createdAt,
 		expiresAt: record.expiresAt,
 		expired: record.expiresAt !== null && now >= record.expiresAt,

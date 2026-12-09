@@ -185,7 +185,7 @@ jobs:
             --out latest.json
           gh release upload "$TAG" latest.json --clobber
 
-      - name: 同步更新包与加速清单到 Cloudflare R2（可选，配好 Secret 即自动启用）
+      - name: 同步更新包与加速清单到 Cloudflare R2（优先源，仅保留最近 2 个版本）
         env:
           TAG: ${{ needs.prepare.outputs.release_tag }}
           R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
@@ -193,6 +193,7 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'pop-agent-releases' }}
           R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://dl.xs25.cn' }}
+          R2_KEEP_VERSIONS: "2"
         run: |
           if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ] || [ -z "$R2_ENDPOINT" ]; then
             echo "未配置 Cloudflare R2 Secrets，跳过 R2 同步"
@@ -206,7 +207,7 @@ jobs:
           export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
           export AWS_DEFAULT_REGION="auto"
 
-          # 1. 生成指向 R2 加速域名的 latest.json（清单与包体全走 dl.xs25.cn，不再回源 GitHub）
+          # 1. 生成指向 R2 备用域名的 latest.json（GitHub 不通时作为兜底源）
           node scripts/build-latest-json.mjs \
             --version "$ver" \
             --tag "$TAG" \
@@ -229,3 +230,62 @@ jobs:
             --endpoint-url "$R2_ENDPOINT" \
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=60"
+
+          # 4. 自动清理 R2 旧版本目录：按语义化版本倒序只保留最近 N 个版本（且始终保留本次 $TAG）
+          prefixes_json="$(aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" \
+            --prefix "releases/" \
+            --delimiter "/" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --output json 2>/dev/null || echo '{}')"
+
+          old_prefixes="$(
+            PREFIXES_JSON="$prefixes_json" CURRENT_TAG="$TAG" KEEP_N="$R2_KEEP_VERSIONS" node -e '
+              const data = JSON.parse(process.env.PREFIXES_JSON || "{}");
+              const keepN = Math.max(1, Number(process.env.KEEP_N || 2));
+              const currentPrefix = `releases/${process.env.CURRENT_TAG}/`;
+              const prefixes = (data.CommonPrefixes || [])
+                .map((item) => item && item.Prefix)
+                .filter((p) => typeof p === "string" && /^releases\/[^/]+\/$/.test(p));
+              const parseVer = (prefix) => {
+                const tag = prefix.slice("releases/".length, -1).replace(/^v/i, "");
+                const m = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(tag);
+                if (!m) return null;
+                return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] || ""];
+              };
+              const cmpDesc = (a, b) => {
+                if (a === currentPrefix && b !== currentPrefix) return -1;
+                if (b === currentPrefix && a !== currentPrefix) return 1;
+                const va = parseVer(a);
+                const vb = parseVer(b);
+                if (va && vb) {
+                  for (let i = 0; i < 3; i += 1) {
+                    if (va[i] !== vb[i]) return vb[i] - va[i];
+                  }
+                  if (va[3] === vb[3]) return 0;
+                  if (!va[3]) return -1;
+                  if (!vb[3]) return 1;
+                  return vb[3].localeCompare(va[3]);
+                }
+                if (va) return -1;
+                if (vb) return 1;
+                return b.localeCompare(a);
+              };
+              const sorted = [...new Set(prefixes)].sort(cmpDesc);
+              const toDelete = sorted.slice(keepN).filter((p) => p !== currentPrefix);
+              if (toDelete.length > 0) console.log(toDelete.join("\n"));
+            '
+          )"
+
+          if [ -n "$old_prefixes" ]; then
+            echo "清理 R2 历史版本（仅保留最近 ${R2_KEEP_VERSIONS} 版）："
+            printf '%s\n' "$old_prefixes" | while IFS= read -r prefix; do
+              [ -z "$prefix" ] && continue
+              echo "  删除 s3://${R2_BUCKET}/${prefix}"
+              aws s3 rm "s3://${R2_BUCKET}/${prefix}" \
+                --recursive \
+                --endpoint-url "$R2_ENDPOINT" || echo "  警告：删除 ${prefix} 失败（不影响本次发布）"
+            done
+          else
+            echo "R2 历史版本未超过 ${R2_KEEP_VERSIONS} 版，无需清理"
+          fi

@@ -30,6 +30,7 @@
 @import "./styles/chat.css";
 @import "./styles/ephemeral.css";
 @import "./styles/handoff.css";
+@import "./styles/selective-fork.css";
 @import "./styles/share-dialog.css";
 @import "./styles/action-suggestions.css";
 @import "./styles/newchat.css";
@@ -71,6 +72,8 @@
 @import "./styles/cron.css";
 @import "./styles/bug-report.css";
 @import "./styles/computer.css";
+@import "./styles/uploads.css";
+@import "./styles/shares-panel.css";
 @import "./styles/toast.css";
 @import "./styles/error-boundary.css"; /* 界面崩溃时那一屏（白屏的最后一道防线） */
 @import "./styles/image-viewer.css"; /* 点图片原地弹大图（不再开新标签页） */

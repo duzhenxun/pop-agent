@@ -558,6 +558,8 @@ export type PendingHandoffView = {
 	turns: number;
 	/** 交接正文字数（让人心里有数：全量带入，不截断） */
 	chars: number;
+	/** true = 同引擎「挑选轮次分叉」新建的干净会话（文案与跨引擎区分，不写“另一个 AI Agent”） */
+	sameEngine?: boolean;
 };
 
 /** 可选引擎（顶栏切换面板的列表项）；当前是谁由 `Snapshot.engine` 说，不重复表达 */
@@ -1162,6 +1164,13 @@ type ForkSessionRequest = {
 		startMessageId?: string;
 		/** 分叉到哪个引擎（引擎注册名，如 `claude` / `codex`）；不传或等于源引擎 = 原生分叉 */
 		targetEngine?: string;
+		/**
+		 * 挑选轮次分叉（0-based 轮次索引，按「一问一答」分组）：
+		 *   - 给了它时只保留选中的那几轮问答（自动去重、升序排列）；
+		 *   - Pi 支持原生多轮 JSONL 拼装；连续前缀在原生支持分叉的引擎上走原生分叉；
+		 *   - 其余情况（同引擎掐头/挖空、跨引擎、临时会话、含带入历史）统一走交接新建干净会话。
+		 */
+		selectedTurns?: number[];
 	};
 };
 

@@ -6,6 +6,7 @@
  */
 import { isKnownRequestType, parseClientRequest } from "../protocol-parse.js";
 import type { AttachmentRef, ProtocolError, Snapshot } from "../protocol.js";
+import { groupMessagesIntoTurns, selectTurnsForHandoff } from "../session/handoff-transcript.js";
 import type { Logger } from "../util/log.js";
 import type { Runtime } from "../session/runtime-types.js";
 
@@ -43,7 +44,13 @@ type HandleDeps = {
 	 * 不传 = 宿主还没接上跨引擎分叉：请求会被明确拒绝，而不是悄悄退回同引擎分叉。
 	 */
 	forkToEngine?: (
-		payload: { conversationId: string; messageId?: string; startMessageId?: string; targetEngine: string },
+		payload: {
+			conversationId: string;
+			messageId?: string;
+			startMessageId?: string;
+			targetEngine: string;
+			selectedTurns?: number[];
+		},
 		clientId?: string,
 	) => Promise<
 		{ ok: true; conversationId: string; workspace: string; engine: string } | { ok: false; error: ProtocolError }
@@ -173,9 +180,11 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				deps.reply(socket, request.id, deps.runtime.closeEphemeral(request.payload.conversationId));
 				return;
 			case "fork_session": {
-				const { targetEngine } = request.payload;
-				// 指向另一个引擎 → 跨引擎分叉；不传或等于源引擎 → 原生分叉（下面的老路径，行为不变）
-				if (targetEngine && targetEngine !== deps.runtime.state().engine) {
+				const { conversationId, targetEngine, selectedTurns } = request.payload;
+				const currentState = deps.runtime.state();
+				const currentEngine = currentState.engine;
+				// 指向另一个引擎 → 跨引擎分叉（支持整段 / 到某条消息 / 挑选轮次）
+				if (targetEngine && targetEngine !== currentEngine) {
 					if (!deps.forkToEngine) {
 						deps.reply(socket, request.id, {
 							ok: false,
@@ -187,8 +196,83 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 					deps.reply(socket, request.id, handed.ok ? { ok: true, result: handed } : handed);
 					return;
 				}
+				// 同引擎「挑选轮次分叉」：按能力自动路由到最优实现
+				if (selectedTurns && selectedTurns.length > 0) {
+					const messages = await deps.runtime.readMessagesForHandoff(conversationId);
+					if (messages === null) {
+						deps.reply(socket, request.id, {
+							ok: false,
+							error: { code: "session.open_failed", message: "打不开源会话，无法派生分支" },
+						});
+						return;
+					}
+					const running = (currentState.runningByConversation[conversationId]?.status ?? "idle") !== "idle";
+					const selected = selectTurnsForHandoff(messages, selectedTurns, running);
+					if (!selected.ok) {
+						deps.reply(socket, request.id, { ok: false, error: { code: selected.code, message: selected.message } });
+						return;
+					}
+					const allTurns = groupMessagesIntoTurns(messages, running);
+					const info = deps.runtime.conversationInfoOf(conversationId);
+					const canNativeBase =
+						info !== null &&
+						!info.ephemeral &&
+						currentState.engineCapabilities.forkChat === true &&
+						!selected.turns.some((turn) => turn.hasCarried);
+					const isPrefix =
+						selectedTurns[0] === 0 && selectedTurns.every((turnIndex, pos) => turnIndex === pos);
+					const lastPickedTurn = selected.turns.at(-1);
+					const lastPickedAssistant = lastPickedTurn
+						? [...lastPickedTurn.messages].reverse().find((msg) => msg.role === "assistant")
+						: undefined;
+
+					// 1) 连续前缀且末尾轮次完整：AGY 仅全选走原生，其余引擎任意前缀都走零损耗原生分叉
+					if (
+						canNativeBase &&
+						isPrefix &&
+						lastPickedAssistant &&
+						(currentEngine !== "agy" || selectedTurns.length === allTurns.length)
+					) {
+						const forked = await deps.runtime.forkSession(
+							conversationId,
+							selectedTurns.length === allTurns.length && currentEngine === "agy" ? undefined : lastPickedAssistant.id,
+							deps.clientId,
+						);
+						deps.reply(socket, request.id, forked.ok ? { ok: true, result: forked } : forked);
+						return;
+					}
+
+					// 2) Pi 引擎支持原生任意轮次 JSONL 拼装（保留原工具调用与模型状态）
+					if (canNativeBase && currentEngine === "pi") {
+						const forked = await deps.runtime.forkSession(
+							conversationId,
+							undefined,
+							deps.clientId,
+							undefined,
+							selectedTurns,
+						);
+						deps.reply(socket, request.id, forked.ok ? { ok: true, result: forked } : forked);
+						return;
+					}
+
+					// 3) 其余引擎（Codex / Claude / AGY / OpenCode / DSH 掐头或挖空，或临时会话 / 含带入历史）：
+					//    走同引擎上下文交接新建干净会话，确保模型上下文完全不含未选中轮次
+					if (!deps.forkToEngine) {
+						deps.reply(socket, request.id, {
+							ok: false,
+							error: { code: "fork.selective_unavailable", message: "当前环境暂不支持挑选轮次分叉" },
+						});
+						return;
+					}
+					const handed = await deps.forkToEngine(
+						{ conversationId, selectedTurns, targetEngine: currentEngine },
+						deps.clientId,
+					);
+					deps.reply(socket, request.id, handed.ok ? { ok: true, result: handed } : handed);
+					return;
+				}
 				const forked = await deps.runtime.forkSession(
-					request.payload.conversationId,
+					conversationId,
 					request.payload.messageId,
 					deps.clientId,
 					request.payload.startMessageId,

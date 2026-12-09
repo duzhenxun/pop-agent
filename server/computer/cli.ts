@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { HelperClient, HelperError, type HelperSession } from "./helper-client.js";
 import { startHelper } from "./install-helper.js";
 import { helperBinaryPath, helperTransport, socketPath } from "./paths.js";
+import { normalizeShortcutForPlatform, resolveHelperCapabilities } from "./protocol.js";
 
 type Flags = Record<string, string | true>;
 
@@ -127,6 +128,9 @@ function stableSessionId(): string {
 
 /** 祖先进程 pid（helper 据此认出「宿主应用」并保护它不被误操作） */
 function ancestorPids(): number[] {
+	if (process.platform === "win32") {
+		return process.ppid > 0 ? [process.ppid] : [];
+	}
 	const pids: number[] = [];
 	let pid = process.ppid;
 	for (let depth = 0; depth < 12 && pid > 1; depth += 1) {
@@ -154,7 +158,14 @@ function buildSession(): HelperSession {
 async function run(command: string, positionals: string[], flags: Flags, client: HelperClient): Promise<unknown> {
 	if (command === "status") {
 		const hello = await client.connect();
-		return { running: true, helperVersion: hello.helperVersion ?? null, permissions: hello.permissions ?? {} };
+		const capabilities = resolveHelperCapabilities(hello);
+		return {
+			running: true,
+			platform: hello.platform ?? process.platform,
+			helperVersion: hello.helperVersion ?? null,
+			permissions: hello.permissions ?? {},
+			...(capabilities ? { capabilities } : {}),
+		};
 	}
 	await client.connect();
 
@@ -180,7 +191,8 @@ async function run(command: string, positionals: string[], flags: Flags, client:
 		}
 		case "keys": {
 			const app = requireText(positionals[0], "应用名");
-			return act(client, app, { type: "sendKeys", key: requireText(positionals[1], "组合键") });
+			const key = normalizeShortcutForPlatform(requireText(positionals[1], "组合键"));
+			return act(client, app, { type: "sendKeys", key });
 		}
 		case "fill": {
 			const app = requireText(positionals[0], "应用名");
@@ -300,7 +312,17 @@ function act(client: HelperClient, app: string, step: Record<string, unknown>): 
  * 所以 socket 成了唯一路径，这条自愈就必须有，否则 Agent 的第一条命令直接 ENOENT。
  */
 async function ensureHelperRunning(): Promise<void> {
-	if (helperTransport(process.env, helperBinaryPath()) !== "socket") return;
+	const binary = helperBinaryPath();
+	if (process.platform === "win32") {
+		if (!binary) {
+			throw new HelperError(
+				"helperMissing",
+				"未找到 Windows 驱动 agent-computer.exe；请在「电脑控制」面板一键安装，或设置 AGENT_COMPUTER_BINARY 指向该文件",
+			);
+		}
+		return;
+	}
+	if (helperTransport(process.env, binary) !== "socket") return;
 	if (existsSync(socketPath())) return;
 	const started = await startHelper();
 	if (!started.ok) throw new HelperError("helperMissing", started.message);

@@ -238,7 +238,7 @@ function GeneralSettings() {
 
 	// ---- 想想 ----
 	const thinkCount = snapshot?.settings.thinkCount ?? 5;
-	const thinkTimeoutSec = snapshot?.settings.thinkTimeoutSec ?? 20;
+	const thinkTimeoutSec = snapshot?.settings.thinkTimeoutSec ?? 10;
 	const [thinkDraft, setThinkDraft] = useState({ count: thinkCount, timeoutSec: thinkTimeoutSec });
 	const [thinkDirty, setThinkDirty] = useState(false);
 

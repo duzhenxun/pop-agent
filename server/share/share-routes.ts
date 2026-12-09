@@ -27,6 +27,15 @@ export type CaptureShareResult =
 	| { ok: true; snapshot: ShareSnapshot }
 	| { ok: false; status: number; code: string; message: string };
 
+export type ResolvedConversationMeta = {
+	sessionTitle?: string;
+	workspace?: string;
+	workspaceName?: string;
+	engine?: string;
+	engineLabel?: string;
+	exists?: boolean;
+};
+
 export type SharePublicOrigin = {
 	/** 对外可访问的前缀（不含末尾 `/`）；都不可用时为 null */
 	baseUrl: string | null;
@@ -81,6 +90,41 @@ function formatShareItem(meta: ShareMeta, origin: SharePublicOrigin) {
 	};
 }
 
+function enrichShareItem<
+	T extends {
+		conversationId: string;
+		title: string;
+		engine?: string;
+		engineLabel?: string;
+		workspace?: string;
+		workspaceName?: string;
+		sessionTitle?: string;
+	},
+>(
+	item: T,
+	resolve?: (conversationId: string) => ResolvedConversationMeta | null,
+): T & {
+	sessionTitle: string;
+	workspace?: string;
+	workspaceName?: string;
+	engineLabel: string;
+	sessionExists: boolean;
+} {
+	const resolved = resolve?.(item.conversationId) ?? null;
+	const workspace = item.workspace || resolved?.workspace;
+	const workspaceName = item.workspaceName || resolved?.workspaceName;
+	const sessionTitle = item.sessionTitle || resolved?.sessionTitle || item.title;
+	const engineLabel = item.engineLabel || resolved?.engineLabel || item.engine || "";
+	return {
+		...item,
+		sessionTitle,
+		engineLabel,
+		...(workspace ? { workspace } : {}),
+		...(workspaceName ? { workspaceName } : {}),
+		sessionExists: resolved?.exists === true,
+	};
+}
+
 /** 公开免密只读路由：必须挂在 `authMiddleware` 之前 */
 export function registerPublicShareRoutes(
 	app: Express,
@@ -125,6 +169,7 @@ export function registerShareApiRoutes(
 			titleOverride?: string;
 		}) => Promise<CaptureShareResult>;
 		publicOrigin: (req: Request) => SharePublicOrigin;
+		resolveConversationMeta?: (conversationId: string) => ResolvedConversationMeta | null;
 		now?: () => number;
 	},
 ): void {
@@ -132,18 +177,22 @@ export function registerShareApiRoutes(
 
 	app.get("/api/shares/cloud-config", async (_req: Request, res: Response) => {
 		if (!deps.cloud) {
-			res.json({ ok: true, config: { enabled: false, baseUrl: "", hasApiKey: false, apiKeyPreview: null }, account: null });
+			res.json({ ok: true, config: { enabled: false, baseUrl: "", email: "", hasApiKey: false, apiKeyPreview: null }, account: null });
 			return;
 		}
 		const view = deps.cloud.getView();
 		let account = null;
 		let accountError: string | null = null;
+		let accountErrorCode: string | null = null;
 		if (deps.cloud.isReady()) {
 			const acc = await deps.cloud.fetchAccount();
 			if (acc.ok) account = acc.account;
-			else accountError = acc.message;
+			else {
+				accountError = acc.message;
+				accountErrorCode = acc.code;
+			}
 		}
-		res.json({ ok: true, config: view, account, accountError });
+		res.json({ ok: true, config: deps.cloud.getView() ?? view, account, accountError, accountErrorCode });
 	});
 
 	app.put("/api/shares/cloud-config", async (req: Request, res: Response) => {
@@ -152,12 +201,15 @@ export function registerShareApiRoutes(
 			return;
 		}
 		const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-		let view;
+		const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+		const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : undefined;
+
 		try {
-			view = deps.cloud.updateConfig({
+			deps.cloud.updateConfig({
 				...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
-				...(typeof body.baseUrl === "string" ? { baseUrl: body.baseUrl } : {}),
-				...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+				...(typeof body.baseUrl === "string" && body.baseUrl.trim() !== "" ? { baseUrl: body.baseUrl } : {}),
+				...(rawKey ? { apiKey: rawKey } : {}),
+				...(rawEmail !== undefined ? { email: rawEmail } : {}),
 				...(body.clearApiKey === true ? { clearApiKey: true } : {}),
 			});
 		} catch (error) {
@@ -169,12 +221,19 @@ export function registerShareApiRoutes(
 		}
 		let account = null;
 		let accountError: string | null = null;
+		let accountErrorCode: string | null = null;
+		let activated = false;
 		if (deps.cloud.isReady()) {
-			const acc = await deps.cloud.fetchAccount();
-			if (acc.ok) account = acc.account;
-			else accountError = acc.message;
+			const acc = await deps.cloud.fetchAccount({ verify: true, ...(rawEmail !== undefined ? { email: rawEmail } : {}) });
+			if (acc.ok) {
+				account = acc.account;
+				activated = acc.activated === true;
+			} else {
+				accountError = acc.message;
+				accountErrorCode = acc.code;
+			}
 		}
-		res.json({ ok: true, config: view, account, accountError });
+		res.json({ ok: true, config: deps.cloud.getView(), account, accountError, accountErrorCode, activated });
 	});
 
 	app.get("/api/shares", async (req: Request, res: Response) => {
@@ -183,7 +242,9 @@ export function registerShareApiRoutes(
 				? req.query.conversationId.trim()
 				: undefined;
 		const origin = deps.publicOrigin(req);
-		const localItems = deps.store.list(conversationId, now()).map((meta) => formatShareItem(meta, origin));
+		const localItems = deps.store
+			.list(conversationId, now())
+			.map((meta) => enrichShareItem(formatShareItem(meta, origin), deps.resolveConversationMeta));
 
 		let cloudItems: Array<Record<string, unknown>> = [];
 		let cloudAccount = null;
@@ -192,11 +253,16 @@ export function registerShareApiRoutes(
 			const remote = await deps.cloud.list(conversationId);
 			if (remote.ok) {
 				cloudAccount = remote.account ?? null;
-				cloudItems = remote.items.map((item) => ({
-					...item,
-					conversationId: item.sessionId,
-					scope: "cloud" as const,
-				}));
+				cloudItems = remote.items.map((item) =>
+					enrichShareItem(
+						{
+							...item,
+							conversationId: item.sessionId,
+							scope: "cloud" as const,
+						},
+						deps.resolveConversationMeta,
+					),
+				);
 			} else {
 				cloudError = remote.message;
 			}
@@ -261,7 +327,17 @@ export function registerShareApiRoutes(
 			res.status(published.replaced ? 200 : 201).json({
 				ok: true,
 				replaced: published.replaced,
-				share: { ...published.share, conversationId, scope: "cloud" as const },
+				share: enrichShareItem(
+					{
+						...published.share,
+						conversationId,
+						scope: "cloud" as const,
+						...(captured.snapshot.workspace ? { workspace: captured.snapshot.workspace } : {}),
+						...(captured.snapshot.workspaceName ? { workspaceName: captured.snapshot.workspaceName } : {}),
+						...(captured.snapshot.sessionTitle ? { sessionTitle: captured.snapshot.sessionTitle } : {}),
+					},
+					deps.resolveConversationMeta,
+				),
 				account: published.account ?? null,
 			});
 			return;
@@ -269,7 +345,7 @@ export function registerShareApiRoutes(
 
 		const record = deps.store.create({ conversationId, snapshot: captured.snapshot });
 		const origin = deps.publicOrigin(req);
-		const share = formatShareItem(toShareMeta(record, now()), origin);
+		const share = enrichShareItem(formatShareItem(toShareMeta(record, now()), origin), deps.resolveConversationMeta);
 		res.status(201).json({
 			ok: true,
 			share,
@@ -305,6 +381,15 @@ export function registerShareApiRoutes(
 			return;
 		}
 		res.json({ ok: true, revoked: true });
+	});
+
+	app.post("/api/shares/cleanup-expired", (_req: Request, res: Response) => {
+		const expired = deps.store.list(undefined, now()).filter((item) => item.expired);
+		let removed = 0;
+		for (const item of expired) {
+			if (deps.store.revoke(item.token)) removed += 1;
+		}
+		res.json({ ok: true, removed });
 	});
 
 	app.post("/api/shares/export-html", async (req: Request, res: Response) => {

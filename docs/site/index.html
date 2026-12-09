@@ -65,11 +65,12 @@
   ],
   "featureList": [
     "Works with pi, Codex, Claude Code, opencode and DSH, each on its native loop",
-    "Thinking blocks, tool calls, changed files and cost in one transcript",
-    "Cut in with a correction while a turn is still running",
-    "Lay out a multi-step plan as a canvas of nodes and dependencies",
-    "Voice input, scheduled tasks, computer control and phone push in the same process",
-    "Loopback only by default; remote access needs a password set on the machine"
+    "Multi-engine cross-verification (@codex / @claude) and head-to-head PK mode",
+    "Fork from any historical turn, cherry-pick specific turns, or hand off across engines",
+    "Infinite canvas with 12 switchable layouts (flowchart, card, swimlane, kanban, gantt and more)",
+    "Remote access with free built-in public relay, local-only password, TOTP and per-device revoke",
+    "Share any session and its canvas via cloud short links, LAN read-only links or offline HTML",
+    "Live voice input, scheduled tasks, computer control and phone push in the same process"
   ]
 }
 </script>
@@ -150,13 +151,16 @@ var _hmt = _hmt || [];
           <li>Its plan is plain text — picking one means typing.</li>
           <li>“Continue”, “OK”, “deploy” — typed all day.</li>
         </ul>
-        <div class="hero-feats" aria-label="Six things beyond chat">
-          <a href="#specials"><i>①</i><b>Live voice</b></a>
-          <a href="#specials"><i>②</i><b>Scheduled runs</b></a>
-          <a href="#specials"><i>③</i><b>Computer control</b></a>
-          <a href="#specials"><i>④</i><b>Canvas</b></a>
-          <a href="#specials"><i>⑤</i><b>Phone push</b></a>
-          <a href="#specials"><i>⑥</i><b>Remote access</b></a>
+        <div class="hero-feats" aria-label="Nine things beyond chat">
+          <a href="#feat-verify"><i>①</i><b>Cross-verify</b></a>
+          <a href="#feat-fork"><i>②</i><b>Selective fork</b></a>
+          <a href="#feat-canvas"><i>③</i><b>Infinite canvas</b></a>
+          <a href="#feat-remote"><i>④</i><b>Free relay</b></a>
+          <a href="#feat-share"><i>⑤</i><b>Session share</b></a>
+          <a href="#feat-voice"><i>⑥</i><b>Live voice</b></a>
+          <a href="#feat-cron"><i>⑦</i><b>Scheduled runs</b></a>
+          <a href="#feat-computer"><i>⑧</i><b>Computer control</b></a>
+          <a href="#feat-push"><i>⑨</i><b>Phone push</b></a>
         </div>
         <div class="hero-actions">
           <!-- Link directly to GitHub Releases for macOS / iOS / Android packages -->
@@ -176,10 +180,7 @@ var _hmt = _hmt || [];
       <div class="hero-shot">
         <div class="frame">
           <div class="frame-bar"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="frame-url">127.0.0.1:9090 · pop-agent</span></div>
-          <!-- 英文站暂时仍用中文界面的主截图：仓库里没有一张英文界面的全图。
-               别拿 docs/brand/hero-en.png 顶：那是带标题文案的营销合成图，
-               套进这个浏览器框里会变成「截图的截图」。 -->
-          <img src="assets/zh/hero.webp" width="2400" height="1291" alt="PopAgent at 127.0.0.1:9090: the session list on the left, one real turn in the middle streaming its thinking blocks, finished commands and the files it read, and the same work laid out as a task canvas on the right where finished steps read “done”. Same agent as before — the process just lives in a web page now." data-zoom />
+          <img src="assets/en/hero.webp" width="2160" height="1350" alt="PopAgent at 127.0.0.1:9090: the session list on the left, one real turn in the middle with tokens and cost, and the same plan laid out on the infinite canvas on the right with typed nodes and live Done / Doing / To do statuses." data-zoom />
         </div>
         <p class="caption">A real session: the conversation and its tools in the middle, the task canvas on the right — finished steps turn “done” right on the graph.</p>
       </div>
@@ -304,56 +305,78 @@ var _hmt = _hmt || [];
     <div class="wrap">
       <div class="sec-head reveal">
         <div class="kicker">Beyond chat</div>
-        <h2>Six things most agent front-ends<br />never bother with</h2>
-        <p>Voice, scheduling, computer control, canvas, push and remote access all live in the same process — not six bolted-on tools. They share the same sessions, the same workspace and the same approval rules.</p>
+        <h2>Nine things most agent front-ends<br />never bother with</h2>
+        <p>Cross-engine verification, selective forking, infinite canvas, free-relay remote access, session sharing, voice, scheduling, computer control and push all live in the same process — sharing the same sessions, workspace and approval rules.</p>
       </div>
 
       <div class="cards">
-        <article class="card wide reveal">
+        <article class="card wide reveal" id="feat-verify">
           <div class="copy">
-            <h3>① Live voice: speak and it types along; it reads its answer back</h3>
-            <p>Not "wait for the whole blob": open the mic bubble and <b>text lands in the box word by word</b>. Tap to keep listening; hold to talk and release to send. When it answers it reads the reply out loud — adjustable speed and voice, pause / resume / stop.</p>
+            <h3>① Multi-engine cross-verification &amp; PK: let Codex and Claude Code audit each other</h3>
+            <p>Type <code>@codex</code>, <code>@claude</code>, <code>@opencode</code>, <code>@dsh</code> or <code>@pi</code> right in chat to launch parallel, <b>read-only, ephemeral</b> audits against the previous answer — nothing pollutes their session lists and write tools stay locked out.</p>
             <div class="list">
-              <div><span class="tick">✓</span><span><b>Offline by default</b>: speech-to-text prefers macOS local recognition (<code>SFSpeechRecognizer</code>), speech uses the system voice — nothing leaves the machine, no cost.</span></div>
-              <div><span class="tick">✓</span><span><b>Four event cues</b> — start / end / error / waiting for approval — each previewable, each with its own volume.</span></div>
-              <div><span class="tick">✓</span><span>Want one consistent voice? Switch to <code>edge</code> (Microsoft) or your own <code>kokoro</code> / <code>qwen3</code>.</span></div>
+              <div><span class="tick">✓</span><span><b>Side-by-side cards + synthesized verdict</b>: each engine streams status, model, tool calls, tokens and cost in its own card, followed by a comparison table.</span></div>
+              <div><span class="tick">✓</span><span><b>Multi-engine PK on new chats</b>: pick two or more engines in the new-chat bar to answer the same prompt head-to-head.</span></div>
+              <div><span class="tick">✓</span><span><b>Hard read-only isolation</b>: temporary verification sessions are cleaned up automatically with writes blocked.</span></div>
             </div>
           </div>
+          <div class="shot"><img src="assets/en/cross-verify.webp" width="1650" height="1031" alt="Multi-engine cross-verification: @codex and @claude read-only review cards side by side with model, tools, tokens, cost and a synthesized comparison table" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-fork">
+          <h3>② Flexible forking: any turn, cherry-picked turns, or cross-engine</h3>
+          <p>Click <b>Fork</b> on any historical reply to branch from the middle of a conversation without touching the original thread. Open <b>Select turns to fork</b> to check or uncheck individual turns and drop dead-ends with one click (<code>#N → From / Up to / Drop / Only</code>).</p>
+          <p class="mini">Switch target engines right inside the dialog — hand off selected turns cleanly between <b>Pi, Codex, DeepSeek, Opencode and Claude Code</b>.</p>
+          <div class="shot"><img src="assets/en/selective-fork.webp" width="1650" height="1031" alt="Select turns to fork dialog: target engine selector, turn checkboxes, quick range buttons and live size estimate" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-canvas">
+          <h3>③ Infinite canvas: 12 layouts for complex plans</h3>
+          <p>Describe a multi-step job (or toggle <b>Plan first</b>) and the agent lays out <b>typed nodes + dependency edges</b> (task / milestone / risk / decision / doc) on an infinite zoom-and-pan canvas, switchable across <b>12 layouts</b> — Flowchart, Card, Arch, Radial, Mindmap, Swimlane, Gantt, Timeline, Kanban, Matrix, Grouped and Checklist.</p>
+          <p class="mini">Interactive progress on the graph (To do / Doing / Done), sub-plan drill-down, marquee select, one-click tidy and 50-step <code>⌘Z</code> undo.</p>
+          <div class="shot"><img src="assets/en/canvas.webp" width="1650" height="1031" alt="Infinite canvas on the right pane: 8 typed nodes and dependency edges in Flowchart view with 12-layout switcher and live status badges" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-remote">
+          <h3>④ Remote access with free built-in public relay</h3>
+          <p>Turn on <b>Public Relay</b> to get an instant HTTPS web URL (<code>https://agent.xs25.cn/h/&lt;hostId&gt;/</code>) — <b>free to use, no public IP, no port forwarding, no FRP or domain needed</b>. Auto geo-routing shows your edge POP and live latency, or point it at a self-hosted relay anytime.</p>
+          <p class="mini">Zero-trust local-first: password is <b>set locally only</b>, optional 6-digit TOTP authenticator, per-device one-click <b>Revoke</b>, brute-force lockout, plus a true single-column mobile layout.</p>
+          <div class="shot"><img src="assets/en/remote.webp" width="1650" height="1031" alt="Remote panel: free official Public Relay online with geo-routing, latency pill, instant HTTPS web URL, signed-in browser revoke and mobile app pairing" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-share">
+          <h3>⑤ Session sharing: cloud short links, LAN links &amp; offline HTML</h3>
+          <p>Share any engine's conversation — <b>along with its infinite canvas</b> — via a public short link, a zero-config same-Wi-Fi LAN link, or a self-contained offline single-file HTML download.</p>
+          <p class="mini">Toggle canvas, thinking blocks and tool call details per share, set 1 / 3 / 7-day expiry, update existing links in place, check view counts and <b>revoke</b> anytime.</p>
+          <div class="shot"><img src="assets/en/share-session.webp" width="1650" height="1031" alt="Share session dialog: cloud short link, LAN read-only link, offline HTML export, content toggles and link management" loading="lazy" data-zoom /></div>
+        </article>
+
+        <article class="card reveal" id="feat-voice">
+          <h3>⑥ Live voice: speak and it types along; it reads its answer back</h3>
+          <p>Open the mic bubble and <b>text lands in the box word by word</b>. Tap to keep listening; hold to talk and release to send. TTS reads the final reply with adjustable speed and voice, plus four previewable event cues.</p>
+          <p class="mini"><b>Offline by default</b> via macOS local recognition (<code>SFSpeechRecognizer</code>) and system voice — or switch to <code>edge</code>, <code>kokoro</code> or <code>qwen3</code>.</p>
           <div class="shot"><img src="assets/en/voice.webp" width="1650" height="1016" alt="Voice panel: four event cues and local TTS settings" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>② Scheduled tasks: say it once, it runs every morning</h3>
+        <article class="card reveal" id="feat-cron">
+          <h3>⑦ Scheduled tasks: say it once, it runs every morning</h3>
           <p>A task = a prompt + a cron expression + a timezone. Text tasks go straight to the model with no repo access; agent tasks run a real turn in the workspace. Say "check this repo every morning at 9" in chat and the agent creates it for you.</p>
           <p class="mini">Unattended means unattended: <b>writes are denied by default</b> unless you tick "allow file changes"; a turn that times out is recorded as failed — a half answer is never reported as success.</p>
           <div class="shot"><img src="assets/en/cron.webp" width="1650" height="1016" alt="Scheduled tasks panel: task list, cron expression and next run" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>③ Computer control: the agent actually drives your Mac</h3>
-          <p>Not screenshot-and-guess: it reads the macOS <b>accessibility (AX) element tree</b> and clicks by element id. It can click, type, paste (restoring your previous clipboard afterwards), send shortcuts and run menu paths.</p>
+        <article class="card reveal" id="feat-computer">
+          <h3>⑧ Computer control: the agent actually drives your desktop</h3>
+          <p>Not screenshot-and-guess: it reads the OS <b>accessibility element tree</b> and clicks by element id. It can click, type, paste (restoring your previous clipboard afterwards), send shortcuts and run menu paths.</p>
           <p class="mini">Password fields are never filled in for you; system authentication and protected apps stay off-limits. The master switch is the skill itself, so <b>any engine with bash</b> can use it.</p>
           <div class="shot"><img src="assets/en/computer.webp" width="1650" height="1016" alt="Computer control panel: helper status and system permissions" loading="lazy" data-zoom /></div>
         </article>
 
-        <article class="card reveal">
-          <h3>④ Canvas: draw "what happens next" as a graph</h3>
-          <p>Describe something that takes many steps and the agent lays it out as <b>nodes plus dependency edges</b> on the right. Nodes carry kinds — task / milestone / risk / decision / doc — so it is obvious which step may blow up and which one needs your call.</p>
-          <p class="mini">It is interactive: mark a step running when you start it and done when you finish. Sub-plans absorb the detail so the main graph stays readable.</p>
-          <div class="shot"><img src="assets/en/canvas.webp" width="1650" height="1031" alt="Ask for a plan in chat and the right pane lays it out as 7 nodes and 7 dependencies, each node one concrete action with its own note and its own status. The point: steps that are hard to say in prose become a graph you can check." loading="lazy" data-zoom /></div>
-        </article>
-
-        <article class="card reveal">
-          <h3>⑤ Push to your phone: it buzzes when a turn ends</h3>
+        <article class="card reveal" id="feat-push">
+          <h3>⑨ Push to your phone: it buzzes when a turn ends</h3>
           <p>One push per finished turn: the title is the project, the body is the session, failures get ❌ and interruptions ⏹. Web Push (VAPID) with <b>no third-party service</b>; keys are generated on first start. Multiple devices, test push, clear all.</p>
+          <p class="mini">Add to your phone's home screen as a PWA; each device has its own “Default push” toggle so only checked devices receive automatic turn alerts.</p>
           <div class="shot"><img src="assets/en/push.webp" width="1650" height="1016" alt="Push panel: subscription state and multiple devices" loading="lazy" data-zoom /></div>
-        </article>
-
-        <article class="card reveal">
-          <h3>⑥ Remote access: keep working from your phone, elsewhere</h3>
-          <p><code>pop -H 0.0.0.0</code> and you can open it from a phone or another computer. The password must be <b>set on the machine itself</b> (remote clients may not create one — otherwise whoever finds the port first takes over); three wrong passwords pause login for 30 minutes.</p>
-          <p class="mini">The phone gets a real phone layout: sidebar becomes a drawer, icons only up top, an 18px composer so iOS does not zoom, the right pane becomes a full-screen second page.</p>
-          <div class="shot"><img src="assets/en/remote.webp" width="1650" height="1016" alt="Settings → Remote: access password, login protection and login activity" loading="lazy" data-zoom /></div>
         </article>
       </div>
     </div>
@@ -574,8 +597,8 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
         </div>
         <div class="reveal">
           <div class="callout">
-            <h4>Remote access = two things</h4>
-            <p><code>-H 0.0.0.0</code> lets the outside in; the password keeps people out. Domains, LAN IPs and public IPs are treated the same — no extra allow-list.</p>
+            <h4>Remote access: LAN or free public relay</h4>
+            <p>Set a password on the machine itself, then either connect directly on LAN / your own domain, or turn on the <b>free built-in Public Relay</b> for an instant HTTPS URL without port forwarding. Optional TOTP 2FA and per-device one-click revoke keep every session under your control.</p>
           </div>
           <div class="callout" style="margin-top:16px">
             <h4>Where data lives</h4>
@@ -595,9 +618,9 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
       </div>
       <div class="faq reveal">
         <details><summary>Does it copy my Claude Code / Codex sessions somewhere?</summary><p>No. It reads the engine's own session files or threads, and only displays, renames or deletes them. It keeps no second database and doesn't touch the engine's prompt or tools.</p></details>
-        <details><summary>Is my code uploaded anywhere?</summary><p>Not by the workbench. Only the model providers you configure receive requests; there is no relay service in between.</p></details>
-        <details><summary>Why is it local-only by default?</summary><p>Because it can run commands and read/write files. Listening on <code>127.0.0.1</code> means “anyone who can open this page could already operate this machine”. Remote access is an explicit <code>-H</code> plus a password.</p></details>
-        <details><summary>Does it work on a phone?</summary><p>Yes. Narrow screens become a single column, the sidebar turns into a drawer, and the composer is 18px so iOS doesn't zoom. For remote use: <code>-H 0.0.0.0</code> plus a password; push notifications need https (an installed PWA works).</p></details>
+        <details><summary>Is my code uploaded anywhere?</summary><p>Not by default. Only the model providers you configure receive requests, and sessions never leave your disk. If you explicitly turn on the free Public Relay or publish a cloud share link, only that opt-in traffic or static snapshot goes through the relay/share endpoint — and you can disconnect or revoke it anytime.</p></details>
+        <details><summary>Why is it local-only by default?</summary><p>Because it can run commands and read/write files. Remote clients are blocked until you set a password locally on the machine — after that you can use LAN, a custom domain, or the free built-in Public Relay.</p></details>
+        <details><summary>Does it work on a phone?</summary><p>Yes. Narrow screens become a single column, the sidebar turns into a drawer, and the composer is 18px so iOS doesn't zoom. Turn on the free Public Relay (or use LAN + password) to open it from anywhere; push notifications work over HTTPS and installed PWAs.</p></details>
         <details><summary>Which platforms are supported?</summary><p>macOS, Linux and Windows. On Linux the embedded terminal needs <code>node-pty</code> compiled in place — install make / g++ / python3, or let the one-line script pass <code>--with-build-tools</code>.</p></details>
         <details><summary>Subagents versus temp chats — what's the difference?</summary><p>A temp chat is a channel a <b>person</b> opens: nothing is saved, it disappears when closed, and it can be saved as a real conversation. A subagent is a task the <b>agent</b> delegates: it has its own context and session file and reports back.</p></details>
         <details><summary>Why are some panel buttons greyed out?</summary><p>That's the capability matrix: semantics the current engine doesn't support (say, steering on non-pi engines, or the subagent panel) simply aren't drawn, instead of sending a command that is bound to fail.</p></details>
@@ -641,7 +664,7 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
     <div class="foot-thanks">
       <div>
         <h5>Upstream projects</h5>
-        <p>Standing on these node packages: <code>pi-ai</code> / <code>pi-coding-agent</code> / <code>pi-mcp</code>, <code>express</code>, <code>ws</code>, <code>web-push</code>, <code>node-edge-tts</code>, <code>node-pty</code>, <code>react</code>, <code>react-markdown</code> / <code>remark-gfm</code> / <code>rehype-highlight</code>, <code>highlight.js</code>, <code>mermaid</code>, <code>xterm.js</code>, <code>vite</code>, <code>typescript</code>, <code>electron</code>, <code>playwright</code>, <code>oxlint</code>, <code>prettier</code>, <code>tsx</code>.</p>
+        <p>Standing on these packages: <code>pi-ai</code> / <code>pi-coding-agent</code> / <code>pi-mcp</code>, <code>express</code>, <code>ws</code>, <code>web-push</code>, <code>node-edge-tts</code>, <code>node-pty</code>, <code>react</code>, <code>react-markdown</code> / <code>remark-gfm</code> / <code>rehype-highlight</code>, <code>highlight.js</code>, <code>mermaid</code>, <code>xterm.js</code>, <code>vite</code>, <code>typescript</code>, <code>tauri</code>, <code>playwright</code>, <code>oxlint</code>, <code>prettier</code>, <code>tsx</code>.</p>
       </div>
       <div>
         <h5>Thanks to my colleagues</h5>
@@ -650,7 +673,7 @@ POP_AGENT_CWD=~/code/my-proj pop</pre>
     </div>
     <div class="foot-bottom">
       <span>© 2026 PopAgent · MIT</span>
-      <span>Screenshots come from a real 0.1.2 instance (demo workspace) — no composites.</span>
+      <span>Screenshots come from a real v0.4.0 instance (demo workspace) — no composites.</span>
     </div>
   </div>
 </footer>

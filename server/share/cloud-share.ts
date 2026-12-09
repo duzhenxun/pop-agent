@@ -15,11 +15,13 @@ export type CloudShareConfig = {
 	enabled: boolean;
 	baseUrl: string;
 	apiKey: string;
+	email: string;
 };
 
 export type CloudShareConfigView = {
 	enabled: boolean;
 	baseUrl: string;
+	email: string;
 	hasApiKey: boolean;
 	apiKeyPreview: string | null;
 };
@@ -27,13 +29,22 @@ export type CloudShareConfigView = {
 export type CloudAccountStatus = {
 	licenseId: string;
 	keyPrefix: string;
+	email?: string;
 	label: string;
+	hostId?: string;
 	plan: string;
 	maxShares: number;
 	activeShares: number;
 	maxBytesPerShare: number;
 	expiresAt: number | null;
 	createdAt: number;
+};
+
+export type CloudShareClientOptions = {
+	/** 读取本机公网中继的 hostId，让激活 / 发布分享自动关联当前设备 */
+	hostIdOf?: () => string | null | undefined;
+	/** 设备显示名（如本机 hostname） */
+	defaultLabel?: string;
 };
 
 export type CloudShareItem = {
@@ -64,9 +75,16 @@ export type CloudShareClient = {
 		enabled?: boolean;
 		baseUrl?: string;
 		apiKey?: string;
+		email?: string;
 		clearApiKey?: boolean;
 	}): CloudShareConfigView;
-	fetchAccount(): Promise<{ ok: true; account: CloudAccountStatus } | { ok: false; status: number; code: string; message: string }>;
+	fetchAccount(opts?: {
+		verify?: boolean;
+		email?: string;
+	}): Promise<
+		| { ok: true; account: CloudAccountStatus; activated?: boolean }
+		| { ok: false; status: number; code: string; message: string }
+	>;
 	publish(input: {
 		sessionId: string;
 		snapshot: ShareSnapshot;
@@ -104,15 +122,39 @@ function previewKey(key: string): string | null {
 	return t.length <= 12 ? `${t.slice(0, 4)}***` : `${t.slice(0, 14)}…${t.slice(-4)}`;
 }
 
+function formatCloudFetchError(error: unknown): string {
+	if (error instanceof Error && error.name === "AbortError") {
+		return "连接云分享服务超时";
+	}
+	const cause = (error as { cause?: { code?: string; hostname?: string; message?: string } } | null)?.cause;
+	if (cause?.code === "ENOTFOUND") {
+		const host = cause.hostname ? ` ${cause.hostname}` : "";
+		return `域名${host} 暂无法解析（DNS ENOTFOUND），请稍后重试或检查网络 DNS`;
+	}
+	if (cause?.code === "ECONNREFUSED") {
+		return "云分享服务拒绝连接（ECONNREFUSED）";
+	}
+	if (cause?.code === "ETIMEDOUT" || cause?.code === "UND_ERR_CONNECT_TIMEOUT") {
+		return "连接云分享服务超时（ETIMEDOUT）";
+	}
+	const detail = cause?.message || (error instanceof Error ? error.message : String(error));
+	const codeSuffix = cause?.code && !detail.includes(cause.code) ? ` (${cause.code})` : "";
+	return `无法连接云分享服务：${detail}${codeSuffix}`;
+}
+
 export function createCloudShareClient(
 	dataDir: string | null,
 	log?: (message: string, ctx?: Record<string, unknown>) => void,
+	options?: CloudShareClientOptions,
 ): CloudShareClient {
 	const file = dataDir ? join(dataDir, "share-cloud.json") : null;
+	const currentHostId = (): string => (options?.hostIdOf?.() ?? "").trim();
+	const currentDevice = (): string => (options?.defaultLabel ?? "").trim();
 	let config: CloudShareConfig = {
 		enabled: false,
 		baseUrl: DEFAULT_CLOUD_SHARE_URL,
 		apiKey: "",
+		email: "",
 	};
 
 	if (file && existsSync(file)) {
@@ -122,6 +164,7 @@ export function createCloudShareClient(
 				enabled: parsed.enabled === true,
 				baseUrl: typeof parsed.baseUrl === "string" && parsed.baseUrl.trim() ? normalizeCloudBaseUrl(parsed.baseUrl) : DEFAULT_CLOUD_SHARE_URL,
 				apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "",
+				email: typeof parsed.email === "string" ? parsed.email.trim().toLowerCase() : "",
 			};
 		} catch (error) {
 			log?.("读取 share-cloud.json 失败，使用默认配置", { error: String(error) });
@@ -144,6 +187,7 @@ export function createCloudShareClient(
 	const getView = (): CloudShareConfigView => ({
 		enabled: config.enabled,
 		baseUrl: config.baseUrl,
+		email: config.email,
 		hasApiKey: config.apiKey !== "",
 		apiKeyPreview: previewKey(config.apiKey),
 	});
@@ -154,11 +198,15 @@ export function createCloudShareClient(
 		method: string,
 		path: string,
 		body?: unknown,
+		extraHeaders?: Record<string, string>,
 	): Promise<{ ok: true; data: T } | { ok: false; status: number; code: string; message: string }> {
 		if (!config.apiKey) {
-			return { ok: false, status: 401, code: "cloud.no_key", message: "尚未配置云分享 License Key" };
+			return { ok: false, status: 401, code: "cloud.no_key", message: "尚未配置云分享 Key" };
 		}
 		const url = `${config.baseUrl.replace(/\/+$/, "")}${path}`;
+		const hostId = currentHostId();
+		const device = currentDevice();
+		const email = (extraHeaders?.["x-pop-email"] ?? config.email ?? "").trim().toLowerCase();
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
 		try {
@@ -166,7 +214,11 @@ export function createCloudShareClient(
 				method,
 				headers: {
 					Authorization: `Bearer ${config.apiKey}`,
+					...(hostId ? { "x-pop-host-id": hostId } : {}),
+					...(device ? { "x-pop-device": encodeURIComponent(device) } : {}),
+					...(email ? { "x-pop-email": email } : {}),
 					...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+					...extraHeaders,
 				},
 				...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 				signal: controller.signal,
@@ -189,11 +241,7 @@ export function createCloudShareClient(
 			}
 			return { ok: true, data: parsed as T };
 		} catch (error) {
-			const msg =
-				error instanceof Error && error.name === "AbortError"
-					? "连接云分享服务超时"
-					: `无法连接云分享服务：${error instanceof Error ? error.message : String(error)}`;
-			return { ok: false, status: 502, code: "cloud.unreachable", message: msg };
+			return { ok: false, status: 502, code: "cloud.unreachable", message: formatCloudFetchError(error) };
 		} finally {
 			clearTimeout(timer);
 		}
@@ -211,24 +259,42 @@ export function createCloudShareClient(
 				: patch.apiKey !== undefined && patch.apiKey.trim() !== ""
 					? patch.apiKey.trim()
 					: config.apiKey;
+			const nextEmail = patch.clearApiKey
+				? ""
+				: patch.email !== undefined
+					? patch.email.trim().toLowerCase()
+					: config.email;
 			const nextEnabled =
 				patch.enabled !== undefined
 					? patch.enabled && nextKey !== ""
 					: nextKey !== ""
 						? config.enabled || Boolean(patch.apiKey?.trim())
 						: false;
-			config = { enabled: nextEnabled, baseUrl: nextBase, apiKey: nextKey };
+			config = { enabled: nextEnabled, baseUrl: nextBase, apiKey: nextKey, email: nextEmail };
 			save();
 			return getView();
 		},
 
-		async fetchAccount() {
-			const res = await callApi<{ ok: true; account: CloudAccountStatus }>("GET", "/api/v1/account");
+		async fetchAccount(opts) {
+			const qs = opts?.verify ? "?verify=1" : "";
+			const emailOverride = opts?.email !== undefined ? opts.email.trim().toLowerCase() : undefined;
+			const res = await callApi<{ ok: true; activated?: boolean; account: CloudAccountStatus }>(
+				"GET",
+				`/api/v1/account${qs}`,
+				undefined,
+				emailOverride !== undefined ? { "x-pop-email": emailOverride } : undefined,
+			);
 			if (!res.ok) return res;
-			return { ok: true, account: res.data.account };
+			const boundEmail = (res.data.account.email ?? "").trim().toLowerCase();
+			if (boundEmail && boundEmail !== config.email) {
+				config = { ...config, email: boundEmail };
+				save();
+			}
+			return { ok: true, account: res.data.account, activated: res.data.activated === true };
 		},
 
 		async publish({ sessionId, snapshot, expiresInHours, replaceExisting }) {
+			const hostId = currentHostId();
 			const res = await callApi<{
 				ok: true;
 				replaced?: boolean;
@@ -239,6 +305,7 @@ export function createCloudShareClient(
 				snapshot,
 				expiresInHours,
 				replaceExisting: replaceExisting === true,
+				...(hostId ? { hostId } : {}),
 			});
 			if (!res.ok) return res;
 			return {

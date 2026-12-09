@@ -197,7 +197,20 @@ export function ComputerPanel() {
 	};
 
 	const enabled = status?.skill.enabled ?? false;
-	const permissionsOk = status?.permissions?.accessibility === true && status?.permissions?.screenRecording === true;
+	const isWin = status?.platform === "win32";
+	const isMac = status?.platform === "darwin";
+	const requiresPrivacyGrants = status?.requiresPrivacyGrants ?? isMac;
+	const permissionsOk =
+		!requiresPrivacyGrants ||
+		(status?.permissions?.accessibility === true && status?.permissions?.screenRecording === true);
+	const capabilityLabels: string[] = [];
+	if (status?.capabilities) {
+		if (status.capabilities.uia) capabilityLabels.push(t("UIA 元素树", "UIA tree"));
+		if (status.capabilities.accessibility) capabilityLabels.push(t("Accessibility 元素树", "Accessibility tree"));
+		if (status.capabilities.ocr) capabilityLabels.push(t("离线 OCR", "Offline OCR"));
+		if (status.capabilities.visionFallback) capabilityLabels.push(t("截图视觉兜底", "Vision fallback"));
+		if (status.capabilities.overlay) capabilityLabels.push(t("屏幕指示器", "On-screen cues"));
+	}
 
 	return (
 		<div className="settings-stack computer-panel">
@@ -210,15 +223,15 @@ export function ComputerPanel() {
 			{status && status.comingSoon ? (
 				<div className="computer-notice" role="status">
 					{t(
-						"Windows 版的电脑控制敬请期待：macOS 上已经可用，Windows 还在做。",
-						"Computer control on Windows is coming soon — it already works on macOS.",
+						"当前平台的电脑控制即将上线。",
+						"Computer control for this platform is coming soon.",
 					)}
 				</div>
-			) : status && !status.supported && status.platform !== "darwin" ? (
+			) : status && !status.supported && status.platform !== "darwin" && status.platform !== "win32" ? (
 				<div className="computer-error" role="alert">
 					{t(
-						"这台机器上电脑控制不可用：目前只支持 macOS。",
-						"Computer control is unavailable on this machine: macOS only for now.",
+						"这台机器上电脑控制不可用：目前支持 macOS 与 Windows。",
+						"Computer control is unavailable on this machine: macOS and Windows only for now.",
 					)}
 				</div>
 			) : null}
@@ -226,17 +239,28 @@ export function ComputerPanel() {
 			<section className="settings-panel" aria-label={t("总开关", "Master switch")}>
 				<div className="settings-head">
 					<span>{t("启用与技能", "Enable & skill")}</span>
-					<span className="settings-sub">{t("macOS 桌面自动化总开关", "macOS desktop automation switch")}</span>
+					<span className="settings-sub">
+						{isWin
+							? t("Windows 桌面自动化总开关", "Windows desktop automation switch")
+							: isMac
+								? t("macOS 桌面自动化总开关", "macOS desktop automation switch")
+								: t("桌面自动化总开关", "Desktop automation switch")}
+					</span>
 					<span className="topbar-spacer" />
 					<button type="button" className="btn btn-tiny" onClick={() => void run(load)} disabled={busy}>
 						{t("刷新", "Refresh")}
 					</button>
 				</div>
 				<div className="settings-hint">
-					{t(
-						"让 agent 在你的电脑上操作真实应用：读取界面、点击、输入、按快捷键。需要单独安装的 macOS 小工具 Agent Computer.app 在跑（还要授权辅助功能与屏幕录制）。",
-						"Lets the agent operate real apps on your computer: read the UI, click, type, press keys. Needs the separately installed macOS helper Agent Computer.app (plus Accessibility and Screen Recording grants).",
-					)}
+					{isWin
+						? t(
+								"让 agent 在你的电脑上操作真实应用：优先通过 UIA 读取编号元素树，自绘界面自动用截图视觉兜底。Windows 使用单文件驱动 agent-computer.exe，无需 macOS 那样的隐私权限勾选。",
+								"Lets the agent operate real Windows apps: UIA element tree first, with screenshot vision fallback for custom-drawn UIs. Uses single-file agent-computer.exe with no macOS-style privacy grants.",
+							)
+						: t(
+								"让 agent 在你的电脑上操作真实应用：读取界面、点击、输入、按快捷键。需要单独安装的 macOS 小工具 Agent Computer.app 在跑（还要授权辅助功能与屏幕录制）。",
+								"Lets the agent operate real apps on your computer: read the UI, click, type, press keys. Needs the separately installed macOS helper Agent Computer.app (plus Accessibility and Screen Recording grants).",
+							)}
 				</div>
 				<label className="computer-row">
 					<span className="computer-row-label">
@@ -290,14 +314,21 @@ export function ComputerPanel() {
 			{status?.install ? (
 				<section className="settings-panel" aria-label={t("安装 Agent Computer", "Install Agent Computer")}>
 					<div className="settings-head">
-						<span>{t("安装本机小工具", "Install local helper")}</span>
-						<span className="settings-sub">{t("Agent Computer.app", "Agent Computer.app")}</span>
+						<span>{isWin ? t("安装 Windows 驱动", "Install Windows driver") : t("安装本机小工具", "Install local helper")}</span>
+						<span className="settings-sub">
+							{status.install.artifactName ?? (isWin ? "agent-computer.exe" : "Agent Computer.app")}
+						</span>
 					</div>
 					<div className="settings-hint">
-						{t(
-							"操作桌面应用需要一个独立的 macOS 小工具。它不在 npm 包里（要单独分发），装好之后回到这一页就能看到「已连接」。",
-							"This needs a small macOS helper. It ships separately from the npm package; once installed, come back and this page shows Connected.",
-						)}
+						{isWin
+							? t(
+									"Windows 电脑控制通过轻量单文件驱动 agent-computer.exe 工作（桌面安装包内置后可开箱即用）；当前本机未找到该文件，可先一键安装或指定本地路径。",
+									"Windows computer control runs via the single-file agent-computer.exe driver (bundled in desktop builds). It was not found on this machine yet — install it below or point to a local binary.",
+								)
+							: t(
+									"操作桌面应用需要一个独立的 macOS 小工具。它不在 npm 包里（要单独分发），装好之后回到这一页就能看到「已连接」。",
+									"This needs a small macOS helper. It ships separately from the npm package; once installed, come back and this page shows Connected.",
+								)}
 					</div>
 					<ol className="computer-install-steps">
 						{status.install.steps.map((step) => (
@@ -316,10 +347,15 @@ export function ComputerPanel() {
 						</button>
 					</div>
 					<div className="settings-hint">
-						{t(
-							"已经装到别的位置？启动工作台时设置 AGENT_COMPUTER_APP=/路径/Agent Computer.app 即可。",
-							"Installed somewhere else? Start the workbench with AGENT_COMPUTER_APP=/path/to/Agent Computer.app",
-						)}
+						{isWin
+							? t(
+									"已经放在别的位置？启动工作台时设置 AGENT_COMPUTER_BINARY=C:\\路径\\agent-computer.exe 即可。",
+									"Placed somewhere else? Set AGENT_COMPUTER_BINARY=C:\\path\\to\\agent-computer.exe before starting.",
+								)
+							: t(
+									"已经装到别的位置？启动工作台时设置 AGENT_COMPUTER_APP=/路径/Agent Computer.app 即可。",
+									"Installed somewhere else? Start the workbench with AGENT_COMPUTER_APP=/path/to/Agent Computer.app",
+								)}
 					</div>
 				</section>
 			) : null}
@@ -327,15 +363,19 @@ export function ComputerPanel() {
 			<section className="settings-panel" aria-label={t("Agent Computer 状态", "Agent Computer status")}>
 				<div className="settings-head">
 					<span>{t("Agent Computer 状态", "Agent Computer status")}</span>
-					<span className="settings-sub">{t("运行状态与系统权限", "Runtime & macOS permissions")}</span>
+					<span className="settings-sub">
+						{isWin ? t("驱动状态与系统边界", "Driver status & Windows capabilities") : t("运行状态与系统权限", "Runtime & macOS permissions")}
+					</span>
 				</div>
 				<ul className="computer-status">
 					<li>
-						<span>{t("安装", "Installed")}</span>
+						<span>{isWin ? t("驱动", "Driver") : t("安装", "Installed")}</span>
 						<span className={status?.helper.installed ? "computer-ok" : "computer-bad"}>
 							{status?.helper.installed
 								? status.helper.path
-								: t("未安装（先下载 Agent Computer.app）", "Not installed (download Agent Computer.app first)")}
+								: isWin
+									? t("未找到 agent-computer.exe（等待内置或一键安装）", "agent-computer.exe not found (bundle or install above)")
+									: t("未安装（先下载 Agent Computer.app）", "Not installed (download Agent Computer.app first)")}
 						</span>
 					</li>
 					<li>
@@ -343,7 +383,7 @@ export function ComputerPanel() {
 						<span className={status?.running ? "computer-ok" : "computer-bad"}>
 							<span>
 								{status?.running
-									? `${t("已连接", "Connected")}${status.helperVersion ? ` · ${status.helperVersion}` : ""}`
+									? `${t("已连接", "Connected")}${status.helperVersion ? ` · ${status.helperVersion}` : ""}${status.transport ? ` (${status.transport})` : ""}`
 									: (status?.error ?? t("未连接", "Not connected"))}
 							</span>
 							{!status?.running && status?.helper.installed ? (
@@ -351,28 +391,55 @@ export function ComputerPanel() {
 									type="button"
 									className="btn btn-tiny"
 									disabled={busy}
-									title={t("打开 Agent Computer 并等它连上来", "Open Agent Computer and wait for it to connect")}
+									title={
+										isWin
+											? t("探测 agent-computer.exe 握手状态", "Probe agent-computer.exe handshake")
+											: t("打开 Agent Computer 并等它连上来", "Open Agent Computer and wait for it to connect")
+									}
 									onClick={() => void run(startHelper)}
 								>
-									{busy ? t("正在启动…", "Starting…") : t("启动 Agent Computer", "Start Agent Computer")}
+									{busy
+										? t("正在处理…", "Working…")
+										: isWin
+											? t("检测驱动", "Test driver")
+											: t("启动 Agent Computer", "Start Agent Computer")}
 								</button>
 							) : null}
 						</span>
 					</li>
-					<li>
-						<span>{t("辅助功能权限", "Accessibility")}</span>
-						<span className={status?.permissions?.accessibility ? "computer-ok" : "computer-bad"}>
-							{status?.permissions?.accessibility ? t("已授予", "Granted") : t("未授予", "Not granted")}
-						</span>
-					</li>
-					<li>
-						<span>{t("屏幕录制权限", "Screen recording")}</span>
-						<span className={status?.permissions?.screenRecording ? "computer-ok" : "computer-bad"}>
-							{status?.permissions?.screenRecording ? t("已授予", "Granted") : t("未授予", "Not granted")}
-						</span>
-					</li>
+					{requiresPrivacyGrants ? (
+						<>
+							<li>
+								<span>{t("辅助功能权限", "Accessibility")}</span>
+								<span className={status?.permissions?.accessibility ? "computer-ok" : "computer-bad"}>
+									{status?.permissions?.accessibility ? t("已授予", "Granted") : t("未授予", "Not granted")}
+								</span>
+							</li>
+							<li>
+								<span>{t("屏幕录制权限", "Screen recording")}</span>
+								<span className={status?.permissions?.screenRecording ? "computer-ok" : "computer-bad"}>
+									{status?.permissions?.screenRecording ? t("已授予", "Granted") : t("未授予", "Not granted")}
+								</span>
+							</li>
+						</>
+					) : isWin ? (
+						<>
+							<li>
+								<span>{t("系统权限", "System access")}</span>
+								<span className={status?.running ? "computer-ok" : ""}>
+									{t("免手动隐私授权（管理员窗口受 UIPI 保护）", "No privacy grant needed (admin windows protected by UIPI)")}
+								</span>
+							</li>
+							{capabilityLabels.length > 0 ? (
+								<li>
+									<span>{t("支持能力", "Capabilities")}</span>
+									<span className="computer-ok">{capabilityLabels.join(" · ")}</span>
+								</li>
+							) : null}
+						</>
+					) : null}
 				</ul>
-				{status && status.running && !permissionsOk ? (
+				{requiresPrivacyGrants && status && status.running && !permissionsOk ? (
 					<>
 						<div className="settings-hint">
 							{t(
@@ -544,7 +611,11 @@ export function ComputerPanel() {
 					<section className="settings-panel" aria-label={t("解除保护的应用", "Unprotected apps")}>
 						<div className="settings-head">
 							<span>{t("解除保护的应用", "Unprotected apps")}</span>
-							<span className="settings-sub">{t("bundle id，一行一个", "Bundle IDs, one per line")}</span>
+							<span className="settings-sub">
+								{isWin
+									? t("进程名或应用标识，一行一个", "Process names or app IDs, one per line")
+									: t("bundle id，一行一个", "Bundle IDs, one per line")}
+							</span>
 							<span className="topbar-spacer" />
 							<button type="button" className="btn btn-tiny btn-primary" disabled={busy} onClick={commitApps}>
 								{t("保存名单", "Save list")}
@@ -556,66 +627,68 @@ export function ComputerPanel() {
 								"System authentication and System Settings stay protected by default. Apps listed here become allowed. Password managers still need your confirmation in the helper.",
 							)}
 						</div>
-						<div className="computer-app-search">
-							<input
-								type="text"
-								className="computer-app-input"
-								value={appQuery}
-								disabled={busy}
-								placeholder={t("搜索应用名，比如「微信」，点候选直接加进去", 'Search an app, e.g. "WeChat"')}
-								onChange={(e) => {
-									setAppQuery(e.target.value);
-									setAppMenuOpen(true);
-								}}
-								onFocus={() => setAppMenuOpen(true)}
-								onBlur={() => setTimeout(() => setAppMenuOpen(false), 150)}
-								onKeyDown={(e) => {
-									if (e.key === "ArrowDown") {
-										e.preventDefault();
+						{!isWin ? (
+							<div className="computer-app-search">
+								<input
+									type="text"
+									className="computer-app-input"
+									value={appQuery}
+									disabled={busy}
+									placeholder={t("搜索应用名，比如「微信」，点候选直接加进去", 'Search an app, e.g. "WeChat"')}
+									onChange={(e) => {
+										setAppQuery(e.target.value);
 										setAppMenuOpen(true);
-										setAppActive((index) => Math.min(index + 1, appOptions.length - 1));
-									} else if (e.key === "ArrowUp") {
-										e.preventDefault();
-										setAppActive((index) => Math.max(index - 1, 0));
-									} else if (e.key === "Enter") {
-										const option = appOptions[appActive];
-										if (option) {
+									}}
+									onFocus={() => setAppMenuOpen(true)}
+									onBlur={() => setTimeout(() => setAppMenuOpen(false), 150)}
+									onKeyDown={(e) => {
+										if (e.key === "ArrowDown") {
 											e.preventDefault();
-											addApp(option.bundleId);
+											setAppMenuOpen(true);
+											setAppActive((index) => Math.min(index + 1, appOptions.length - 1));
+										} else if (e.key === "ArrowUp") {
+											e.preventDefault();
+											setAppActive((index) => Math.max(index - 1, 0));
+										} else if (e.key === "Enter") {
+											const option = appOptions[appActive];
+											if (option) {
+												e.preventDefault();
+												addApp(option.bundleId);
+											}
+										} else if (e.key === "Escape") {
+											setAppMenuOpen(false);
 										}
-									} else if (e.key === "Escape") {
-										setAppMenuOpen(false);
-									}
-								}}
-							/>
-							{appMenuOpen && appOptions.length > 0 ? (
-								<ul className="computer-app-options" role="listbox">
-									{appOptions.map((option, index) => (
-										<li key={option.bundleId}>
-											<button
-												type="button"
-												className={`computer-app-option${index === appActive ? " is-active" : ""}`}
-												role="option"
-												aria-selected={index === appActive}
-												onMouseDown={(e) => {
-													e.preventDefault();
-													addApp(option.bundleId);
-												}}
-											>
-												<span className="computer-app-name">{option.name}</span>
-												<small>{option.bundleId}</small>
-											</button>
-										</li>
-									))}
-								</ul>
-							) : null}
-						</div>
+									}}
+								/>
+								{appMenuOpen && appOptions.length > 0 ? (
+									<ul className="computer-app-options" role="listbox">
+										{appOptions.map((option, index) => (
+											<li key={option.bundleId}>
+												<button
+													type="button"
+													className={`computer-app-option${index === appActive ? " is-active" : ""}`}
+													role="option"
+													aria-selected={index === appActive}
+													onMouseDown={(e) => {
+														e.preventDefault();
+														addApp(option.bundleId);
+													}}
+												>
+													<span className="computer-app-name">{option.name}</span>
+													<small>{option.bundleId}</small>
+												</button>
+											</li>
+										))}
+									</ul>
+								) : null}
+							</div>
+						) : null}
 						<textarea
 							className="settings-input computer-apps"
 							rows={4}
 							value={appsDraft}
 							disabled={busy}
-							placeholder="com.apple.Notes"
+							placeholder={isWin ? "notepad.exe" : "com.apple.Notes"}
 							onChange={(e) => setAppsDraft(e.target.value)}
 						/>
 					</section>

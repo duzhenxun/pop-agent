@@ -116,6 +116,8 @@ export const APPBAR_ITEMS = [
 	"plugins",
 	"mcp",
 	"agents",
+	"uploads",
+	"shares",
 	"remote",
 	/* 「提 Bug」也是面板（见 components/BugPanel.tsx）：默认不在顶栏，但可以在设置里勾出来；
 	   不勾的时候还能从 设置 → 对话 → 反馈 进去，不会因为没勾就找不到 */
@@ -179,6 +181,8 @@ export const APPBAR_ITEM_LABEL: Record<AppbarToggle, string> = {
 	mcp: "MCP",
 	agents: "子代理",
 	cron: "定时任务",
+	uploads: "附件",
+	shares: "分享",
 	remote: "远程",
 	bug: "提 Bug",
 	settings: "设置",
@@ -195,6 +199,8 @@ export const APPBAR_ITEM_LABEL_EN: Record<AppbarToggle, string> = {
 	mcp: "MCP",
 	agents: "Subagents",
 	cron: "Cron",
+	uploads: "Attachments",
+	shares: "Shares",
 	remote: "Remote",
 	bug: "Report a bug",
 	settings: "Settings",

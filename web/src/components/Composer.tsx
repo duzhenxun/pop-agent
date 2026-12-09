@@ -343,8 +343,6 @@ export function Composer({
 	 * 贴着输入框比在底部状态栏更顺手，也不会跟状态栏那些「会话级 / 全局」的开关混在一起。
 	 */
 	const chipsHere = true;
-	/** 这一排左边已经有没有东西（决定分隔标要不要画，免得最左边飘一根竖线） */
-	const leading = Boolean(chipsHere || newSession || projectChips);
 	// 「模板 / 想想 / 快捷指令」三块要不要显示：默认都显示，开关在设置 → 界面 → 对话窗口。
 	// 纯本机偏好（localStorage）：手机和桌面各一份，一边关掉不会带走另一边。
 	// 默认值交给 `composerItemDefault`（「快捷指令」默认关，其余默认开）
@@ -1395,97 +1393,6 @@ export function Composer({
 				</div>
 			) : null}
 
-			{/*
-			 * 「上下文带」：项目 / 分支 / 模型 / 强度 / 想想 / 提示词 + 快捷短语。
-			 * 2026-12-08 用户：「输入框上面的按钮背景看着还是有些大……你可以设计一个有特色好看的布局」——
-			 * 于是把它从**输入框内部**搬到了框上面：框里只剩「麦克风 + 文字 + 发送」，
-			 * 这一排改成无底色的细文字 + 点状分隔（`.tool-spine`），悬停才浮出一层淡底。
-			 */}
-			<div
-				className="composer-topbar"
-				onWheel={(event) => {
-					const el = event.currentTarget;
-					if (el.scrollWidth <= el.clientWidth) return;
-					if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-					el.scrollLeft += event.deltaY;
-					event.preventDefault();
-				}}
-			>
-				{/* 输入框最上面一行：项目 / 分支 / 模型 / 强度 · 想想 · 提示词 + 快捷短语 */}
-				<div className="composer-tools">
-					{newSession ? (
-						<>
-							<NewSessionScope
-								workspace={newSession.workspace}
-								ephemeral={newSession.ephemeral}
-								onChange={newSession.onWorkspaceChange}
-								onEphemeralChange={newSession.onEphemeralChange}
-							/>
-							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
-						</>
-					) : projectChips ? (
-						<>
-							<ProjectBranchChips projectRoot={projectChips} />
-							{chipsHere ? <span className="tool-sep" aria-hidden="true" /> : null}
-						</>
-					) : null}
-					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
-					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
-					{showBlocks.think ? (
-						<>
-							{leading ? <span className="tool-sep" aria-hidden="true" /> : null}
-							<ThinkButton conversationId={conversationId} running={running} />
-						</>
-					) : null}
-					{showBlocks.templates && !tempChat ? (
-						<>
-							{leading || showBlocks.think ? <span className="tool-sep" aria-hidden="true" /> : null}
-							<button
-								type="button"
-								className="tool-chip composer-template-btn"
-								onClick={() => requestOpenPanel("prompts")}
-								title={t("提示词模板库（含快捷指令）", "Prompt templates (with quick commands)")}
-							>
-								<span className="composer-template-icon" aria-hidden="true">
-									<PanelIcon name="prompts" />
-								</span>
-								<span>{t("提示词", "Prompts")}</span>
-							</button>
-						</>
-					) : null}
-				</div>
-				{quickPhrases.length > 0 ? (
-					<div className="quick-row">
-						<span className="tool-sep" aria-hidden="true" />
-						{quickPhrases.map((phrase, index) => (
-							<button
-								type="button"
-								key={`${phrase}-${index}`}
-								className="quick-chip"
-								disabled={running}
-								title={t(
-									`${phrase}（点击直接发送 · Shift+点击只填入）`,
-									`${phrase} (click to send · Shift+click to fill in)`,
-								)}
-								onClick={(event) => {
-									if (event.shiftKey) {
-										setDraft(phrase);
-										inputRef.current?.focus();
-										return;
-									}
-									if (running) return;
-									const now = Date.now();
-									if (now - lastQuickSend.current < QUICK_SEND_GUARD_MS) return; // 连点第二下：忽略
-									lastQuickSend.current = now;
-									deliver(phrase);
-								}}
-							>
-								{phrase}
-							</button>
-						))}
-					</div>
-				) : null}
-			</div>
 			<div className={`composer${multiActions ? " composer-has-multi-actions" : ""}`} ref={composerRef}>
 				{slashOpen && mention === null ? (
 					<SlashPalette
@@ -1753,6 +1660,76 @@ export function Composer({
 					)}
 					</div>
 				</div>
+			</div>
+			{/* 输入框正下方一行：项目 / 分支 / 模型 / 强度 / 想想 / 提示词 + 快捷短语 */}
+			<div
+				className="composer-topbar"
+				onWheel={(event) => {
+					const el = event.currentTarget;
+					if (el.scrollWidth <= el.clientWidth) return;
+					if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+					el.scrollLeft += event.deltaY;
+					event.preventDefault();
+				}}
+			>
+				<div className="composer-tools">
+					{newSession ? (
+						<NewSessionScope
+							workspace={newSession.workspace}
+							ephemeral={newSession.ephemeral}
+							onChange={newSession.onWorkspaceChange}
+							onEphemeralChange={newSession.onEphemeralChange}
+						/>
+					) : projectChips ? (
+						<ProjectBranchChips projectRoot={projectChips} />
+					) : null}
+					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
+					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
+					{showBlocks.think ? <ThinkButton conversationId={conversationId} running={running} /> : null}
+					{showBlocks.templates && !tempChat ? (
+						<button
+							type="button"
+							className="tool-chip composer-template-btn"
+							onClick={() => requestOpenPanel("prompts")}
+							title={t("提示词模板库（含快捷指令）", "Prompt templates (with quick commands)")}
+						>
+							<span className="composer-template-icon" aria-hidden="true">
+								<PanelIcon name="prompts" />
+							</span>
+							<span>{t("提示词", "Prompts")}</span>
+						</button>
+					) : null}
+				</div>
+				{quickPhrases.length > 0 ? (
+					<div className="quick-row">
+						{quickPhrases.map((phrase, index) => (
+							<button
+								type="button"
+								key={`${phrase}-${index}`}
+								className="quick-chip"
+								disabled={running}
+								title={t(
+									`${phrase}（点击直接发送 · Shift+点击只填入）`,
+									`${phrase} (click to send · Shift+click to fill in)`,
+								)}
+								onClick={(event) => {
+									if (event.shiftKey) {
+										setDraft(phrase);
+										inputRef.current?.focus();
+										return;
+									}
+									if (running) return;
+									const now = Date.now();
+									if (now - lastQuickSend.current < QUICK_SEND_GUARD_MS) return; // 连点第二下：忽略
+									lastQuickSend.current = now;
+									deliver(phrase);
+								}}
+							>
+								{phrase}
+							</button>
+						))}
+					</div>
+				) : null}
 			</div>
 		</div>
 	);

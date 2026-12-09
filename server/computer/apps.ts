@@ -98,6 +98,8 @@ async function describeApp(bundle: string): Promise<InstalledApp | null> {
 }
 
 export async function listInstalledApps(options: { home?: string; force?: boolean } = {}): Promise<InstalledApp[]> {
+	// 当前目录扫描与 plutil 仅适用于 macOS .app；Windows 用户可直接输入进程名（如 notepad.exe）
+	if (process.platform !== "darwin") return [];
 	const now = Date.now();
 	if (!options.force && cache && now - cache.at < CACHE_TTL_MS) return cache.apps;
 

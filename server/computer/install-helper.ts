@@ -11,11 +11,18 @@
  * 这件事本身就构成那次确认。
  */
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { findHelperApp, helperDownloadUrl, socketPath } from "./paths.js";
+import {
+	findHelperApp,
+	helperBinaryPath,
+	helperDownloadUrl,
+	installedWinHelperPath,
+	socketPath,
+} from "./paths.js";
+import { probeHelper } from "./status.js";
 
 const run = promisify(execFile);
 
@@ -55,14 +62,46 @@ async function downloadTo(url: string, dest: string): Promise<number> {
 	return buffer.length;
 }
 
+async function installWinHelper(log?: Logger): Promise<InstallHelperResult> {
+	const dest = installedWinHelperPath();
+	const url = helperDownloadUrl(process.env, "win32");
+	const tmp = `${dest}.download`;
+	try {
+		mkdirSync(dirname(dest), { recursive: true });
+		const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+		if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}（${url}）`);
+		const buffer = Buffer.from(await response.arrayBuffer());
+		if (buffer.length < MIN_ARCHIVE_BYTES || buffer[0] !== 0x4d || buffer[1] !== 0x5a) {
+			throw new Error("下载到的内容不是合法的 Windows 可执行文件（agent-computer.exe 可能尚未发布或被代理拦截）");
+		}
+		writeFileSync(tmp, buffer);
+		renameSync(tmp, dest);
+		const probe = await probeHelper(3_000, { platform: "win32" });
+		log?.warn("Windows helper 已安装", { appPath: dest, bytes: buffer.length, running: probe.running });
+		return {
+			ok: true,
+			appPath: dest,
+			message: probe.running
+				? `已安装到 ${dest} 并验证握手通过`
+				: `已下载到 ${dest}，但握手探测未通过：${probe.error}`,
+		};
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		return { ok: false, message: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 /**
- * 下载并安装 helper，装完直接打开它（首次打开会弹出权限引导窗口）。
- *
- * 不自己猜"要不要覆盖"：用户点安装就是要最新那份，所以先停掉旧进程再整份替换。
+ * 下载并安装 helper：
+ *   - macOS：下载 zip → 解压 → 放进「应用程序」→ 打开（首次弹出权限引导窗口）；
+ *   - Windows：下载单文件 `agent-computer.exe` 到 `%LOCALAPPDATA%\AgentComputer` 并校验握手。
  */
 export async function installHelper(log?: Logger): Promise<InstallHelperResult> {
+	if (process.platform === "win32") {
+		return installWinHelper(log);
+	}
 	if (process.platform !== "darwin") {
-		return { ok: false, message: "电脑控制只有 macOS 版（其余平台没有 Accessibility 这套接口）" };
+		return { ok: false, message: "电脑控制目前只支持 macOS 与 Windows" };
 	}
 
 	const tmp = mkdtempSync(join(tmpdir(), "pop-agent-helper-"));
@@ -113,8 +152,19 @@ export async function installHelper(log?: Logger): Promise<InstallHelperResult> 
  * 让用户自己去 Finder 里翻 app 太蠢，这里给一颗按钮。
  */
 export async function startHelper(log?: Logger): Promise<{ ok: boolean; message: string; appPath?: string }> {
+	if (process.platform === "win32") {
+		const binary = helperBinaryPath(process.env, "win32");
+		if (!binary) {
+			return { ok: false, message: "未找到 Windows 驱动 agent-computer.exe，请先点「一键安装」" };
+		}
+		const probe = await probeHelper(3_000, { platform: "win32" });
+		if (probe.running) {
+			return { ok: true, message: `驱动就绪：${binary}`, appPath: binary };
+		}
+		return { ok: false, message: `驱动探测失败：${probe.error}`, appPath: binary };
+	}
 	if (process.platform !== "darwin") {
-		return { ok: false, message: "电脑控制只有 macOS 版" };
+		return { ok: false, message: "电脑控制目前只支持 macOS 与 Windows" };
 	}
 	const appPath = findHelperApp(process.env);
 	if (!appPath) {

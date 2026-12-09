@@ -56,11 +56,11 @@
 .messages > .action-row {
 	flex: none;
 	/* .messages 已有 max(12px, var(--gap)) 的轮次间距、.msg-assistant 另有 4px 下内边距，
-	   联想词紧随本轮回复收尾，用负上边距抵消多余空隙，底部也不再额外垫高。 */
-	margin: -8px 0 0;
+	   联想词紧随本轮回复收尾，用负上边距抵消多余空隙，底部留出 10px 与下方工具行拉开呼吸感。 */
+	margin: -8px 0 10px;
 }
 
-/* 有联想词在末尾时去掉 .messages 额外的 4px 底部留白，避免与输入框顶部工具行拉开过大空隙 */
+/* 有联想词在末尾时去掉 .messages 额外的 4px 底部留白，由上方 .action-row 的下边距统一控制间距 */
 .messages:has(> .action-row) {
 	padding-bottom: 0;
 }

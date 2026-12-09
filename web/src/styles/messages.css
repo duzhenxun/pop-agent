@@ -184,6 +184,22 @@
 	transition: color 0.12s ease;
 }
 
+/* 用户提问序号（#1）：放在时间后面、纯留白分隔，字号与淡度再轻半档，所有用户气泡右缘纵向对齐 */
+.msg-user-index {
+	font-variant-numeric: tabular-nums;
+	font-size: calc(var(--chat-ui-font-size, 12px) * 0.7931);
+	line-height: 1.6;
+	margin-left: 2px;
+	color: color-mix(in srgb, var(--text-faint) 62%, var(--bg));
+	letter-spacing: 0.01em;
+	user-select: none;
+	transition: color 0.12s ease;
+}
+
+.msg:hover .msg-user-foot > .msg-user-index {
+	color: var(--text-faint);
+}
+
 .msg:hover .msg-user-foot > .msg-action,
 .msg:hover .msg-user-foot > .msg-foot-copy,
 .msg-user-foot:focus-within > .msg-action,
@@ -912,10 +928,11 @@
 		margin-left: auto;
 	}
 
-	/* 用户消息那行（复制 / 从此处编辑 / 时间）：**三样挨着靠右**，
-	   所以这里不能再给时间吸一个 auto 左边距 —— 否则前两颗按钮会被顶到最左边，
+	/* 用户消息那行（序号 / 编辑 / 复制 / 时间）：挨着靠右，
+	   所以这里不能再给时间吸一个 auto 左边距 —— 否则前面的元素会被顶到最左边，
 	   和右下角的时间隔开一大段空白。 */
-	.msg-foot-stamp {
+	.msg-foot-stamp,
+	.msg-user-index {
 		/* 手机上时间独占一行时也别显得比正文大 */
 		font-size: calc(var(--chat-ui-font-size, 12px) * 0.6897);
 	}

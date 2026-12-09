@@ -11,6 +11,7 @@
  */
 import type { Express } from "express";
 import type { DeleteOptions } from "../session/delete-session.js";
+import type { SessionSearchResponse } from "../session/session-search.js";
 
 export type SessionDeleteResult =
 	| { ok: true; mode: "engine" | "file" | "purged" | "gone"; movedTo?: string }
@@ -30,8 +31,29 @@ export function registerSessionRoutes(
 		sessionHistory?: (id: string) => Promise<SessionViewResult<string>>;
 		/** 「系统提示词」：本次运行实际拼出的那段；不传就不挂 */
 		sessionSystemPrompt?: (id: string) => Promise<SessionViewResult<string>>;
+		/** 搜索当前引擎会话（含正文内容与模糊匹配） */
+		searchSessions?: (query: string, options?: { limit?: number }) => Promise<SessionSearchResponse>;
 	},
 ): void {
+	if (options.searchSessions) {
+		app.get("/api/sessions/search", async (request, response) => {
+			const q = typeof request.query.q === "string" ? request.query.q : "";
+			const rawLimit = Number(request.query.limit);
+			const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 60;
+			try {
+				const result = await options.searchSessions!(q, { limit });
+				response.setHeader("cache-control", "no-store");
+				response.json(result);
+			} catch (error) {
+				response.status(500).json({
+					error: {
+						code: "session.search_failed",
+						message: error instanceof Error ? error.message : String(error),
+					},
+				});
+			}
+		});
+	}
 	app.post("/api/sessions/delete", async (request, response) => {
 		const body = request.body as { id?: unknown; purge?: unknown } | undefined;
 		const id = typeof body?.id === "string" ? body.id : "";

@@ -14,6 +14,8 @@ export type PanelIconName =
 	| "agents"
 	| "cron"
 	| "computer"
+	| "uploads"
+	| "shares"
 	| "remote"
 	| "bug"
 	| "settings";
@@ -105,6 +107,22 @@ export function PanelIcon({ name }: { name: PanelIconName }) {
 			<svg {...common}>
 				<rect x="1.8" y="2.6" width="12.4" height="8.6" rx="1.3" />
 				<path d="M5.6 13.6h4.8M8 11.2v2.4" />
+			</svg>
+		);
+	if (name === "uploads")
+		return (
+			<svg {...common}>
+				<rect x="2.1" y="2.6" width="11.8" height="10.8" rx="1.8" />
+				<circle cx="5.8" cy="6.1" r="1.1" fill="currentColor" stroke="none" />
+				<path d="M2.5 11.6 6.1 8.4l2.5 2.2 2-1.8 3 2.8" />
+			</svg>
+		);
+	if (name === "shares")
+		return (
+			<svg {...common}>
+				<path d="M6.7 9.3 9.3 6.7" />
+				<path d="M8.6 10.6 7.3 11.9a2.4 2.4 0 1 1-3.4-3.4l1.3-1.3" />
+				<path d="M7.4 5.4 8.7 4.1a2.4 2.4 0 1 1 3.4 3.4l-1.3 1.3" />
 			</svg>
 		);
 	if (name === "remote")

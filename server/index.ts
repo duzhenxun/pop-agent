@@ -270,8 +270,6 @@ const canvasStore = createCanvasStore(config.dataDir);
 const handoffStore = createHandoffStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
 /** 会话静态只读分享快照存储（`<dataDir>/shares/`） */
 const shareStore = createShareStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
-/** 独立云分享服务客户端（如 `https://s.xs25.cn`，License Key 存在 `<dataDir>/share-cloud.json`） */
-const cloudShareClient = createCloudShareClient(config.dataDir, (message, ctx) => logger.warn(message, ctx));
 const workspaceOfConversation = (conversationId: string): string => {
 	const target = poolRef.current?.findByConversation(conversationId) ?? poolRef.current?.forClient();
 	const state = target?.state();
@@ -453,6 +451,11 @@ const relayClient = createRelayTunnelClient({
 	config: loadOrCreateRelayConfig(relayConfigPath, process.env.POP_AGENT_RELAY_URL),
 	configFile: relayConfigPath,
 	log: (message, meta) => logger.info(message, meta),
+});
+/** 云分享服务客户端（对接 `https://s.xs25.cn`，透传中继 hostId 让邀请码、设备与分享短链打通） */
+const cloudShareClient = createCloudShareClient(config.dataDir, (message, ctx) => logger.warn(message, ctx), {
+	hostIdOf: () => relayClient.status().hostId,
+	defaultLabel: hostname(),
 });
 const mobilePushStore = createMobilePushStore({
 	file: join(config.dataDir, "mobile-push-devices.json"),
@@ -727,7 +730,8 @@ const crossEngineFork = createCrossEngineFork({
 	},
 	switchClient: (requester, engineName) => {
 		if (engineName === "agy") agyUsageFetcher.warm();
-		return runtimePool.setClientEngine(requester, engineName);
+		// 不推空白中间帧：紧接着就会在目标引擎新建分支会话并写入带入消息，由后续快照一次性推到位
+		return runtimePool.setClientEngine(requester, engineName, { push: false });
 	},
 	dirExists: (path) => {
 		try {
@@ -1076,10 +1080,12 @@ app.use(compressText());
 app.use(immutableAssets());
 const uploadStore = createUploadStore({ dataDir: config.dataDir });
 registerUploadRoutes(app, { uploadStore, logger, dataDir: config.dataDir }); // 附件（ADR-0020 §P3）
-// 仅保留最近 7 天上传：服务启动时清理一次，平时由 uploadStore.save() 顺手清理（不额外开定时器）
+// 按「上传附件管理」设置的保留期（默认 7 天，0 = 永久）启动时清理一次，平时由 uploadStore.save() 顺手清理
 void uploadStore.cleanup().then(
 	(removed) => {
-		if (removed > 0) logger.info("已清理超过 7 天的过期上传文件", { removed });
+		if (removed > 0) {
+			logger.info("已清理过期上传文件", { removed, retentionDays: uploadStore.getSettings().retentionDays });
+		}
 	},
 	() => {},
 );
@@ -1101,6 +1107,21 @@ registerShareApiRoutes(app, {
 		}
 		return { baseUrl: `http://127.0.0.1:${config.port}`, isPublicRelay: false, isLan: false };
 	},
+	resolveConversationMeta: (conversationId) => {
+		const rt = runtimePool.findByConversation(conversationId);
+		if (!rt) return null;
+		const state = rt.state();
+		const engineName = state.engine;
+		const engineLabel = engineWiring.catalog.get(engineName)?.descriptor.label ?? engineName;
+		const info = rt.conversationInfoOf(conversationId);
+		return {
+			...(info?.title ? { sessionTitle: info.title } : {}),
+			...(info?.workspace ? { workspace: info.workspace, workspaceName: basename(info.workspace) } : {}),
+			engine: engineName,
+			engineLabel,
+			exists: info !== null,
+		};
+	},
 	captureSnapshot: async ({ conversationId, options, expiresAt, titleOverride }) => {
 		const rt = runtimePool.findByConversation(conversationId) ?? activeRuntime();
 		const state = rt.state();
@@ -1117,13 +1138,17 @@ registerShareApiRoutes(app, {
 		if (messages.length === 0 && !hasCanvas) {
 			return { ok: false, status: 400, code: "share.empty", message: "这条会话还没有可分享的内容" };
 		}
-		const workspaceName = info?.workspace ? basename(info.workspace) : undefined;
+		const workspace = info?.workspace || undefined;
+		const workspaceName = workspace ? basename(workspace) : undefined;
+		const sessionTitle = info?.title || undefined;
 		return {
 			ok: true,
 			snapshot: {
 				title: titleOverride ?? info?.title ?? "会话分享",
+				...(sessionTitle ? { sessionTitle } : {}),
 				engine: engineName,
 				engineLabel,
+				...(workspace ? { workspace } : {}),
 				...(workspaceName ? { workspaceName } : {}),
 				createdAt: Date.now(),
 				expiresAt,
@@ -1228,6 +1253,7 @@ const auxRoutes = registerAuxRoutes(app, {
 	// 「完整历史」（仅 pi）与「系统提示词」（全引擎支持）
 	sessionHistory: (id) => activeRuntime().sessionHistoryHtml(id),
 	sessionSystemPrompt: (id) => activeRuntime().sessionSystemPrompt(id),
+	searchSessions: (query, searchOptions) => activeRuntime().searchSessions(query, searchOptions),
 	pushStore,
 	mobilePushStore,
 	// 订阅服务（OAuth）：引擎没有这个能力时界面上那一块不画

@@ -13,54 +13,79 @@ import { fileURLToPath } from "node:url";
 
 export const HELPER_APP_NAME = "Agent Computer.app";
 
-/** helper 的数据目录：设置文件、允许名单、socket 都在这里 */
-export function supportDir(home: string = homedir()): string {
-	return join(home, "Library", "Application Support", "AgentComputer");
+/** helper 的数据目录：设置文件、允许名单、socket（macOS）或下载的 exe（Windows）都在这里 */
+export function supportDir(
+	home: string = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	if (platform === "win32") {
+		const localAppData = env.LOCALAPPDATA?.trim() || join(home, "AppData", "Local");
+		return join(localAppData, "AgentComputer");
+	}
+	if (platform === "darwin") {
+		return join(home, "Library", "Application Support", "AgentComputer");
+	}
+	const xdg = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
+	return join(xdg, "AgentComputer");
 }
 
-export function socketPath(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
-	return env.CUT_SOCKET_PATH?.trim() || join(supportDir(home), "agent-computer.sock");
+export function socketPath(
+	env: NodeJS.ProcessEnv = process.env,
+	home: string = homedir(),
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return env.CUT_SOCKET_PATH?.trim() || join(supportDir(home, env, platform), "agent-computer.sock");
+}
+
+/** 内嵌/原生 helper 的可执行文件名：Windows 为 `agent-computer.exe`，macOS 为 `agent-computer` */
+export function helperBinaryName(platform: NodeJS.Platform = process.platform): string {
+	return platform === "win32" ? "agent-computer.exe" : "agent-computer";
+}
+
+/** 开发态产物目录名（构建产物，`release/` 与 `release-win/` 都在 .gitignore 里） */
+export function helperReleaseDirName(platform: NodeJS.Platform = process.platform): string {
+	return platform === "win32" ? "release-win" : "release";
+}
+
+/** Windows CLI 一键下载安装后的默认落盘路径（`%LOCALAPPDATA%\AgentComputer\agent-computer.exe`） */
+export function installedWinHelperPath(
+	home: string = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	return join(supportDir(home, env, "win32"), "agent-computer.exe");
 }
 
 /**
- * 内嵌 helper 的文件名。
+ * 内嵌/已安装的原生 helper 裸二进制；找不到返回 null（macOS 会据此回落旧 `.app` + socket）。
  *
- * 目前只有 macOS 实现（Swift），所以只有裸二进制一个名字。
- * Windows 版**还没做**（2026-11-24 用户决定：先不做，界面显示「敬请期待」）——
- * 将来如果加 Windows 实现，`agent-computer.exe` 与 `release-win/` 这套区分要在这里补回来，
- * 别在别处按 `process.platform` 散着判断。
+ * 查找顺序：
+ *   1. `AGENT_COMPUTER_BINARY` 环境变量（调试 / 非标准安装位置）
+ *   2. 桌面壳资源目录 `<POP_AGENT_RESOURCES_DIR>/helper/agent-computer/<name>`（Tauri Windows 内置 exe）
+ *   3. Windows 本地安装目录 `%LOCALAPPDATA%\AgentComputer\agent-computer.exe`（npm CLI 一键下载落盘处）
+ *   4. 仓库/打包相对路径 `helper/agent-computer/<release|release-win>/<name>`
  */
-export function helperBinaryName(): string {
-	return "agent-computer";
-}
-
-/** 开发态产物目录名（构建产物，`release/` 在 .gitignore 里） */
-export function helperReleaseDirName(): string {
-	return "release";
-}
-
-/**
- * 内嵌 helper 裸二进制；找不到返回 null（调用方据此回落旧 socket）。
- *
- * 打包态：壳通过 `POP_AGENT_RESOURCES_DIR` 告诉我们 resources 根，路径是
- * `<resources>/helper/agent-computer/agent-computer`（见 electron-builder.yml 的 extraResources）。
- * 没传时也按代码位置推：编译后在 `<resources>/dist/server/computer`，往上三级正好是 resources 根；
- * 开发态在 `<repo>/server/computer`，往上两级是仓库根（`release/` / `release-win/` 是构建产物）。
- *
- * `AGENT_COMPUTER_BINARY` 留给调试 / 非标准安装位置。
- */
-export function helperBinaryPath(env: NodeJS.ProcessEnv = process.env): string | null {
+export function helperBinaryPath(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+	home: string = homedir(),
+): string | null {
 	const override = env.AGENT_COMPUTER_BINARY?.trim();
 	if (override) return existsSync(override) ? override : null;
 
-	const name = helperBinaryName();
+	const name = helperBinaryName(platform);
 	const resources = env.POP_AGENT_RESOURCES_DIR?.trim();
 	if (resources) {
 		const packaged = join(resources, "helper", "agent-computer", name);
 		if (existsSync(packaged)) return packaged;
 	}
 
-	const releaseDir = helperReleaseDirName();
+	if (platform === "win32") {
+		const localExe = installedWinHelperPath(home, env);
+		if (existsSync(localExe)) return localExe;
+	}
+
+	const releaseDir = helperReleaseDirName(platform);
 	const here = dirname(fileURLToPath(import.meta.url));
 	for (const root of [resolve(here, "..", "..", ".."), resolve(here, "..", "..")]) {
 		const candidate = join(root, "helper", "agent-computer", releaseDir, name);
@@ -72,42 +97,53 @@ export function helperBinaryPath(env: NodeJS.ProcessEnv = process.env): string |
 export type HelperTransport = "stdio" | "socket";
 
 /**
- * 选传输：显式 `AGENT_COMPUTER_TRANSPORT=socket` 优先（旧行为 / 排障），
- * 否则有内嵌二进制就走 stdio，没有才回落 socket。
- *
- * Windows 上没有旧 .app：内嵌 exe 找不到时这条回落路径实际不可用（socket 路径是 macOS 的约定），
- * status.ts 会据此把 `supported` 判成 false。传输层本身不用改 —— 帧协议两端一致。
+ * 选传输：
+ *   - 显式 `AGENT_COMPUTER_TRANSPORT=socket|stdio` 优先（排障 / 强制模式）；
+ *   - Windows 固定走 `stdio`（按需拉起单文件 `agent-computer.exe --stdio`，无 Unix socket）；
+ *   - macOS 有内嵌二进制走 `stdio`，否则回落独立 `Agent Computer.app` 的 Unix socket。
  */
 export function helperTransport(
 	env: NodeJS.ProcessEnv = process.env,
 	binary: string | null = helperBinaryPath(env),
+	platform: NodeJS.Platform = process.platform,
 ): HelperTransport {
 	const explicit = env.AGENT_COMPUTER_TRANSPORT?.trim().toLowerCase();
 	if (explicit === "socket" || explicit === "stdio") return explicit;
+	if (platform === "win32") return "stdio";
 	return binary ? "stdio" : "socket";
 }
 
-export function settingsPath(home: string = homedir()): string {
-	return join(supportDir(home), "settings.json");
+export function settingsPath(
+	home: string = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return join(supportDir(home, env, platform), "settings.json");
 }
 
-export function allowProtectedPath(home: string = homedir()): string {
-	return join(supportDir(home), "allow-protected.txt");
+export function allowProtectedPath(
+	home: string = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return join(supportDir(home, env, platform), "allow-protected.txt");
 }
 
 /**
- * helper 的下载地址：**项目仓库里那份 zip**（不走 npm 包，包体积 + Gatekeeper 都不划算）。
- *
- * 2026-11-24 用户拍定：电脑控制就走「用户自己装 Agent Computer.app」这条路，
- * 不把 helper 内嵌进 PopAgent（那样等于把两件东西的版本、签名、权限捆在一起）。
- * 所以这里保留下载入口，面板据此给「下载 Agent Computer.app」按钮。
- * 可用 `AGENT_COMPUTER_DOWNLOAD_URL` 覆盖（内网镜像 / 自己编译）。
+ * helper 的下载地址：
+ *   - macOS：`Agent Computer.zip`（独立 .app，处理 TCC 授权与离线语音）
+ *   - Windows：`agent-computer.exe`（Rust 单文件零依赖驱动，供独立 npm CLI 一键下载；Tauri 安装包会直接内置）
+ * 可用 `AGENT_COMPUTER_DOWNLOAD_URL` 覆盖（内网镜像 / 自编译地址）。
  */
-export function helperDownloadUrl(env: NodeJS.ProcessEnv = process.env): string {
+export function helperDownloadUrl(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
 	const override = env.AGENT_COMPUTER_DOWNLOAD_URL?.trim();
 	if (override) return override;
-	// .app 的 zip 直接放在仓库里（helper/agent-computer/release/），
-	// 不需要 Releases / CI：改完 helper 跑一次 build-app.sh 就会更新这个文件。
+	if (platform === "win32") {
+		return "https://github.com/duzhenxun/pop-agent/raw/main/helper/agent-computer/release-win/agent-computer.exe";
+	}
 	return "https://github.com/duzhenxun/pop-agent/raw/main/helper/agent-computer/release/Agent%20Computer.zip";
 }
 

@@ -149,10 +149,14 @@ export type EngineSessionOptions = {
 	 * 为什么由引擎做：裁剪得按**引擎自己的会话树**走（entry 的 parentId 关系），
 	 * 宿主手里只有映射好的界面消息，拿不到分叉所需的 entry 结构。
 	 *
+	/**
 	 * `startId`（可选）：**从哪条消息开始算**——给了就以它为起点，之前的历史**丢掉**
 	 * （用户 2026-11-24：「只把某一条消息作为开头开新会话」）；不给就是从根开始。
+	 *
+	 * `selectedUserIds`（可选）：**挑选轮次分叉**——只保留这些持久化 `user` 条目各自对应的整轮对话
+	 * （每条 `user` 到下一条 `user` 之间的全部 assistant/toolResult 条目），用于原生多轮拼装（目前 Pi 实现）。
 	 */
-	fork?: { sourceSessionId: string; leafId?: string; startId?: string };
+	fork?: { sourceSessionId: string; leafId?: string; startId?: string; selectedUserIds?: string[] };
 };
 
 /**

@@ -68,14 +68,24 @@ import {
 export type { Result, Runtime, RuntimeEmit } from "./runtime-types.js";
 import type { Result, Runtime, RuntimeOptions } from "./runtime-types.js";
 import { createHandoffStore, prependCarriedMessages } from "./handoff-store.js";
+import { createSessionSearcher } from "./session-search.js";
 export type { RuntimeOptions } from "./runtime-types.js";
 
 export function createRuntime(options: RuntimeOptions): Runtime {
 	const now = options.now ?? (() => Date.now());
 	const settings = options.settings;
+	const sessionSearcher = createSessionSearcher({
+		getProjects: () => state.piProjects,
+		getConversations: () => state.conversations,
+		getMemoryMessages: (id) => state.messages[id],
+		getAliases: () => state.settings.projectPrefs?.aliases ?? {},
+		getArchivedIds: () => state.settings.sessionPrefs?.archived ?? [],
+		readTranscript: (id) => engine.readTranscript(id),
+		now,
+	});
 	const titleChars = options.titleChars ?? 24;
-	/** 「下一步」生成建议的超时（默认 20s；测试可调小） */
-	const actionsTimeoutMs = options.actionsTimeoutMs ?? 20_000;
+	/** 「下一步」生成建议的超时（默认 10s；测试可调小） */
+	const actionsTimeoutMs = options.actionsTimeoutMs ?? 10_000;
 	/** 跨引擎分叉的待注入上下文：宿主给了就用共享的那份（落盘），否则只存内存 */
 	const handoffStore = options.handoffStore ?? createHandoffStore(null);
 	/** 打开历史会话时，把跨引擎分叉带入的原对话完整消息拼回前面 */
@@ -510,7 +520,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		},
 		nextId: () => nextId("action"),
 		isBusy: (conversationId) => turns.has(conversationId),
-		// 设置里的「最大超时」优先；没有/非法就退回启动参数（默认 20s）
+		// 设置里的「最大超时」优先；没有/非法就退回启动参数（默认 10s）
 		timeoutMs: () => {
 			const seconds = state.settings.thinkTimeoutSec;
 			return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : actionsTimeoutMs;
@@ -573,6 +583,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			state.activeId = state.conversations[0]?.id ?? null;
 			state.running = emptyRunning();
 			delete state.actionsByConversation[conversationId];
+		} else if (state.running.conversationId === conversationId) {
+			state.running = emptyRunning();
 		}
 		// 引擎侧的句柄也放开：否则它继续占着会话（还能被写进那个已改名的文件）
 		Promise.resolve(engine.closeSession?.(conversationId)).catch(() => undefined);
@@ -821,6 +833,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 							fromLabel: handoff.fromLabel,
 							turns: handoff.turns,
 							chars: handoff.transcript.length,
+							...(handoff.sameEngine ? { sameEngine: true } : {}),
 						}
 					: null;
 			},
@@ -1029,8 +1042,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			const result = await switchEngine(name);
 			// 新引擎的子代理能力可能没有：旧记录清掉，面板改订阅它的（没能力就不显示模块）
 			subagentBridge.engineChanged();
+			sessionSearcher.clearCache();
 			return result;
 		},
+
+		searchSessions: (query, searchOptions) => sessionSearcher.search(query, searchOptions),
 
 		// 子代理：面板的四个动作（停运行 / 存模板 / 删模板 / 改开关）+ 外部编排卡片上报
 		interruptSubagent: (runId) => subagentBridge.interrupt(runId),
@@ -1115,8 +1131,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			return info ? { title: info.title, workspace: info.workspace, ephemeral: false } : null;
 		},
 
-		forkSession: async (conversationId, messageId, clientId, startMessageId) => {
-			const result = await forkSession(conversationId, messageId, clientId, startMessageId);
+		forkSession: async (conversationId, messageId, clientId, startMessageId, selectedTurns) => {
+			const result = await forkSession(conversationId, messageId, clientId, startMessageId, selectedTurns);
 			if (!result.ok) return result;
 			if (typeof clientId === "string" && clientId.trim() !== "" && !clientId.startsWith("side-")) {
 				options.onActiveSessionChange?.(result.conversationId);

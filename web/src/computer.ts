@@ -1,21 +1,36 @@
 /** 电脑控制的前端接口（与 server/computer/ 的返回结构保持一致；见 /api/computer） */
 
+export type HelperCapabilities = {
+	accessibility?: boolean;
+	uia?: boolean;
+	visionFallback?: boolean;
+	ocr?: boolean;
+	overlay?: boolean;
+	asr?: boolean;
+};
+
 export type ComputerStatus = {
-	/** 服务进程所在平台：Windows 上 `supported` 是 false，但面板要给「敬请期待」而不是报错 */
+	/** 服务进程所在平台：前端据此切换 macOS / Windows 专属状态与文案 */
 	platform?: string;
-	/** 这个平台将来会做、现在还没实现（Windows） */
+	/** 预留标志 */
 	comingSoon?: boolean;
 	supported: boolean;
+	/** 是否需要系统隐私权限开关（macOS 为 true，Windows 免授权为 false） */
+	requiresPrivacyGrants?: boolean;
+	transport?: "stdio" | "socket";
 	helper: { installed: boolean; path: string | null };
 	running: boolean;
 	helperVersion: string | null;
-	permissions: { accessibility: boolean; screenRecording: boolean } | null;
+	capabilities?: HelperCapabilities | null;
+	permissions: {
+		accessibility: boolean;
+		screenRecording: boolean;
+		uipiRestricted?: boolean;
+	} | null;
 	error: string | null;
-	/**
-	 * 没装时的安装指引（装了 / 非 macOS 为 null）。
-	 * 电脑控制用**用户自己装的 Agent Computer.app**，不内嵌进 PopAgent（2026-11-24 拍定）。
-	 */
+	/** 没装驱动时的安装指引（已安装或不支持平台为 null） */
 	install: {
+		artifactName?: string;
 		downloadUrl: string;
 		requiresRightClickOpen: boolean;
 		steps: string[];

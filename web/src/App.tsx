@@ -49,8 +49,10 @@ import { sessionIdFromUrl, sessionUrlFor } from "./session-url.ts";
 import {
 	cancelQueued,
 	forkSession,
+	forkSessionSelectedTurns,
 	forkSessionToEngine,
 	clearHandoff,
+	isForkInFlight,
 	persistConversation,
 	refreshResources,
 	renameSession,
@@ -112,6 +114,7 @@ import { NewChatButton } from "./components/NewChatButton.tsx";
 import { SideToggle } from "./components/SideToggle.tsx";
 import { TempChatButton } from "./components/TempChatButton.tsx";
 import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
+import { SelectiveForkDialog } from "./components/SelectiveForkDialog.tsx";
 import { ShareSessionDialog } from "./components/ShareSessionDialog.tsx";
 import { ShortcutSheet } from "./components/ShortcutSheet.tsx";
 import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from "./components/PreviewPanel.tsx";
@@ -746,6 +749,21 @@ export function App() {
 	const openShareDialog = useCallback((conversationId: string, title: string) => {
 		setShareTarget({ conversationId, title });
 	}, []);
+	const [selectiveForkTarget, setSelectiveForkTarget] = useState<{
+		conversationId: string;
+		title: string;
+		focusMessageId?: string;
+	} | null>(null);
+	const openSelectiveForkDialog = useCallback(
+		(conversationId: string, title: string, focusMessageId?: string) => {
+			// 从侧栏右键了非当前正在看的会话：先切过去拉取该会话的消息，弹窗自动等就绪后展示轮次
+			if (conversationId !== snapshot?.active.conversationId) {
+				void switchConversation(conversationId);
+			}
+			setSelectiveForkTarget({ conversationId, title, ...(focusMessageId ? { focusMessageId } : {}) });
+		},
+		[snapshot?.active.conversationId],
+	);
 	const revealPathInTree = useCallback((path: string) => {
 		// 文件名搜索点了目录：不开文件，只让左树展开到那儿（见 SidebarFiles 的 onPick）
 		setFileReveal((current) => ({ path, seq: current.seq + 1 }));
@@ -1734,6 +1752,16 @@ export function App() {
 		},
 		[activeSessionId],
 	);
+	const openSelectiveForkFromMessage = useCallback(
+		(messageId: string) => {
+			if (!activeSessionId) return;
+			const title =
+				snapshot?.conversations.find((item) => item.id === activeSessionId)?.title ||
+				t("当前会话", "Current session");
+			openSelectiveForkDialog(activeSessionId, title, messageId);
+		},
+		[activeSessionId, snapshot?.conversations, openSelectiveForkDialog, t],
+	);
 	/**
 	 * 临时对话能不能「转正」（保存为正式对话）：要引擎把内存会话落成真会话文件。
 	 *
@@ -1767,9 +1795,11 @@ export function App() {
 	 * 无感回落到「新会话」空白页并清掉坏引用，绝不卡死或反复重连报错。
 	 */
 	const restoreLastSession = (expectedEngine?: string) => {
+		if (isForkInFlight()) return;
 		void fetch("/api/last-view")
 			.then((res) => (res.ok ? (res.json() as Promise<{ engine?: string; sessionId?: string | null }>) : null))
 			.then(async (data) => {
+				if (isForkInFlight()) return;
 				const live = getAppState();
 				if (live.pendingActive !== null || live.newSession !== null) return;
 				if (live.snapshot?.active.conversationId) return;
@@ -1816,7 +1846,7 @@ export function App() {
 	}, [snapshot?.active.conversationId]);
 
 	// 切换引擎时必须立刻同步/清空 believedSession（否则断线重连会拿旧引擎会话 ID 去切新引擎），
-	// 若新引擎还没有打开中的会话，顺手恢复该引擎上次看的会话。
+	// 若新引擎还没有打开中的会话且不是跨引擎分叉在途，顺手恢复该引擎上次看的会话。
 	useEffect(() => {
 		const engine = snapshot?.engine ?? null;
 		if (!engine) return;
@@ -1825,7 +1855,7 @@ export function App() {
 		if (previous === null || previous === engine) return;
 		const activeInNewEngine = snapshot?.active.conversationId ?? null;
 		believedSession.current = activeInNewEngine;
-		if (!activeInNewEngine) {
+		if (!activeInNewEngine && !isForkInFlight()) {
 			restoreLastSession(engine);
 		}
 	}, [snapshot?.engine]);
@@ -2347,6 +2377,11 @@ export function App() {
 											}
 										: undefined
 								}
+								onSelectiveFork={
+									lastMessageId !== null
+										? () => openSelectiveForkDialog(activeSessionId, activeHeading.title)
+										: undefined
+								}
 								onShare={() => openShareDialog(activeSessionId, activeHeading.title)}
 								// 分栏真的分成两块时才有“换边”这回事（铺开时对话区本来就不画）
 								splitSide={
@@ -2354,8 +2389,6 @@ export function App() {
 								}
 								onClose={() => setHeadingMenu(false)}
 								onPin={() => toggleSessionPin(activeSessionId)}
-								// 改名 = 把顶栏那颗标题就地变成输入框（跟双击同一个动作）
-								onRename={() => setHeadingEditing(true)}
 								// AI 重命名 = 跟标题前那枚气泡图标同一个动作（同一份 `titling` 状态，两边互相禁用）
 								aiRenaming={titling}
 								onAiRename={() => {
@@ -2617,6 +2650,7 @@ export function App() {
 								/* 侧栏会话右键「分叉到 X」：同样不必先打开，服务端带到它的当前末尾 */
 								forkTargets={forkTargets}
 								onForkTo={(conversationId, engine) => forkSessionToEngine(conversationId, engine)}
+								onSelectiveFork={openSelectiveForkDialog}
 								onShare={openShareDialog}
 								onNewProject={openNewProjectDialog}
 								/* 收起这颗也是 App 传下去的：`.sidebar-brand` 最右端那颗小方图标（桌面壳专用） */
@@ -2718,6 +2752,7 @@ export function App() {
 											// 分叉到其它引擎：气泡尾注上「分叉」旁那颗 ▾
 											forkTargets={forkTargets}
 											onForkTo={activeSessionId ? forkActiveMessageTo : undefined}
+											onSelectiveFork={activeSessionId ? openSelectiveForkFromMessage : undefined}
 											currentEngineLabel={engineLabel}
 											/* 选中文字后的动作：左边收进这条会话（引用 + 编号），右边带去临时聊天 */
 											onAddSelectionToSession={addSelectionToSession}
@@ -2748,19 +2783,31 @@ export function App() {
 									activeConversationId={snapshot?.active.conversationId ?? null}
 								/>
 								{/* 跨引擎分叉出来、还没发第一条消息：说清楚「发第一句时会带上什么」，并给一个反悔的口子 */}
-								{snapshot?.pendingHandoff && snapshot.active.conversationId ? (
+								{!newSession && snapshot?.pendingHandoff && snapshot.active.conversationId ? (
 									<div className="ephemeral-banner handoff-banner">
 										<span
 											className="ephemeral-banner-text"
-											title={t(
-												"这是从另一个引擎分叉过来的会话：你发第一条消息时，之前的全部文字记录（工具细节和思考过程除外）会拼在前面一起交给当前引擎；只带这一次。工作目录不变。",
-												"This session was forked from another engine: when you send the first message, the full text history (minus tool details and reasoning) is prepended for the current engine, once. The working folder is unchanged.",
-											)}
+											title={
+												snapshot.pendingHandoff.sameEngine
+													? t(
+															"这是挑选轮次后新建的干净会话：你发第一条消息时，所选轮次的问答正文（工具细节和思考过程除外）会拼在前面一起交给当前引擎；只带这一次。工作目录不变。",
+															"This clean session carries only the turns you selected: when you send the first message, their text history (minus tool details and reasoning) is prepended once. The working folder is unchanged.",
+														)
+													: t(
+															"这是从另一个引擎分叉过来的会话：你发第一条消息时，之前的全部文字记录（工具细节和思考过程除外）会拼在前面一起交给当前引擎；只带这一次。工作目录不变。",
+															"This session was forked from another engine: when you send the first message, the full text history (minus tool details and reasoning) is prepended for the current engine, once. The working folder is unchanged.",
+														)
+											}
 										>
-											{t(
-												`📎 上方已展示来自 ${snapshot.pendingHandoff.fromLabel} 的 ${snapshot.pendingHandoff.turns} 轮完整对话；发第一条消息时会同步给当前引擎（约 ${snapshot.pendingHandoff.chars.toLocaleString()} 字）`,
-												`📎 Showing ${snapshot.pendingHandoff.turns} turns from ${snapshot.pendingHandoff.fromLabel} above; your first message will sync this context (~${snapshot.pendingHandoff.chars.toLocaleString()} chars)`,
-											)}
+											{snapshot.pendingHandoff.sameEngine
+												? t(
+														`📎 上方已展示挑选保留的 ${snapshot.pendingHandoff.turns} 轮对话；发第一条消息时会同步给当前引擎（约 ${snapshot.pendingHandoff.chars.toLocaleString()} 字）`,
+														`📎 Showing ${snapshot.pendingHandoff.turns} selected turns above; your first message will sync this context (~${snapshot.pendingHandoff.chars.toLocaleString()} chars)`,
+													)
+												: t(
+														`📎 上方已展示来自 ${snapshot.pendingHandoff.fromLabel} 的 ${snapshot.pendingHandoff.turns} 轮完整对话；发第一条消息时会同步给当前引擎（约 ${snapshot.pendingHandoff.chars.toLocaleString()} 字）`,
+														`📎 Showing ${snapshot.pendingHandoff.turns} turns from ${snapshot.pendingHandoff.fromLabel} above; your first message will sync this context (~${snapshot.pendingHandoff.chars.toLocaleString()} chars)`,
+													)}
 										</span>
 										<button
 											type="button"
@@ -3039,6 +3086,26 @@ export function App() {
 					conversationId={shareTarget.conversationId}
 					initialTitle={shareTarget.title}
 					onClose={() => setShareTarget(null)}
+				/>
+			) : null}
+
+			{selectiveForkTarget && snapshot ? (
+				<SelectiveForkDialog
+					conversationId={selectiveForkTarget.conversationId}
+					title={selectiveForkTarget.title}
+					loading={selectiveForkTarget.conversationId !== snapshot.active.conversationId}
+					messages={selectiveForkTarget.conversationId === snapshot.active.conversationId ? messages : []}
+					running={selectiveForkTarget.conversationId === snapshot.active.conversationId && liveRunning !== null}
+					ephemeral={selectiveForkTarget.conversationId === snapshot.active.conversationId && ephemeralActive}
+					canNativeFork={canFork}
+					currentEngine={snapshot.engine}
+					currentEngineLabel={engineLabel ?? snapshot.engine}
+					forkTargets={forkTargets}
+					focusMessageId={selectiveForkTarget.focusMessageId}
+					onConfirm={(selectedTurns, targetEngine) => {
+						forkSessionSelectedTurns(selectiveForkTarget.conversationId, selectedTurns, targetEngine);
+					}}
+					onClose={() => setSelectiveForkTarget(null)}
 				/>
 			) : null}
 

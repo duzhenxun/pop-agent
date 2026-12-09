@@ -4,7 +4,7 @@
  *   2. 💻 本机/内网临时只读链接（非 agent.xs25.cn 访问时自动生成本机内网 IP，手机同 Wi-Fi 可看）；
  *   3. ⬇️ 下载自包含单文件 HTML（离线可用、手机兼容）。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../use-language.ts";
 
 type ShareScope = "cloud" | "local";
@@ -30,6 +30,7 @@ type ShareItem = {
 type CloudAccount = {
 	licenseId: string;
 	keyPrefix: string;
+	email?: string;
 	label: string;
 	plan: string;
 	maxShares: number;
@@ -41,11 +42,116 @@ type CloudAccount = {
 type CloudInfo = {
 	enabled: boolean;
 	baseUrl: string;
+	email?: string;
 	hasApiKey: boolean;
 	apiKeyPreview: string | null;
 	account: CloudAccount | null;
 	error: string | null;
 };
+
+const SHARE_DIALOG_SIZE_KEY = "pop-agent:share-dialog-size:v1";
+const SHARE_DIALOG_POS_KEY = "pop-agent:share-dialog-pos:v1";
+const SHARE_DIALOG_MIN_WIDTH = 420;
+const SHARE_DIALOG_MIN_HEIGHT = 320;
+
+type DialogSize = { width: number; height: number };
+type DialogPos = { x: number; y: number };
+type ResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+const RESIZE_AXES: Record<ResizeDir, { x: -1 | 0 | 1; y: -1 | 0 | 1; cursor: string }> = {
+	n: { x: 0, y: -1, cursor: "ns-resize" },
+	s: { x: 0, y: 1, cursor: "ns-resize" },
+	e: { x: 1, y: 0, cursor: "ew-resize" },
+	w: { x: -1, y: 0, cursor: "ew-resize" },
+	ne: { x: 1, y: -1, cursor: "nesw-resize" },
+	nw: { x: -1, y: -1, cursor: "nwse-resize" },
+	se: { x: 1, y: 1, cursor: "nwse-resize" },
+	sw: { x: -1, y: 1, cursor: "nesw-resize" },
+};
+
+function clampShareDialogSize(size: DialogSize, vw: number, vh: number): DialogSize {
+	const maxW = Math.max(SHARE_DIALOG_MIN_WIDTH, vw - 24);
+	const maxH = Math.max(SHARE_DIALOG_MIN_HEIGHT, vh - 24);
+	return {
+		width: Math.round(Math.min(maxW, Math.max(SHARE_DIALOG_MIN_WIDTH, size.width))),
+		height: Math.round(Math.min(maxH, Math.max(SHARE_DIALOG_MIN_HEIGHT, size.height))),
+	};
+}
+
+function clampShareDialogPos(pos: DialogPos, width: number, height: number, vw: number, vh: number): DialogPos {
+	const maxX = Math.max(0, (vw - width) / 2 + Math.max(0, width - 96));
+	const maxY = Math.max(0, (vh - height) / 2 + Math.max(0, height - 72));
+	const minY = -Math.max(0, (vh - height) / 2 - 8);
+	return {
+		x: Math.round(Math.min(maxX, Math.max(-maxX, pos.x))),
+		y: Math.round(Math.min(maxY, Math.max(minY, pos.y))),
+	};
+}
+
+function readSavedShareSize(vw: number, vh: number): DialogSize | null {
+	try {
+		const raw = globalThis.localStorage?.getItem(SHARE_DIALOG_SIZE_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		if (
+			typeof parsed?.width !== "number" ||
+			typeof parsed?.height !== "number" ||
+			!Number.isFinite(parsed.width) ||
+			!Number.isFinite(parsed.height)
+		) {
+			return null;
+		}
+		return clampShareDialogSize({ width: parsed.width, height: parsed.height }, vw, vh);
+	} catch {
+		return null;
+	}
+}
+
+function readSavedSharePos(): DialogPos {
+	try {
+		const raw = globalThis.localStorage?.getItem(SHARE_DIALOG_POS_KEY);
+		if (!raw) return { x: 0, y: 0 };
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		const x = typeof parsed?.x === "number" && Number.isFinite(parsed.x) ? parsed.x : 0;
+		const y = typeof parsed?.y === "number" && Number.isFinite(parsed.y) ? parsed.y : 0;
+		return { x: Math.round(x), y: Math.round(y) };
+	} catch {
+		return { x: 0, y: 0 };
+	}
+}
+
+function saveShareSize(size: DialogSize): void {
+	try {
+		globalThis.localStorage?.setItem(
+			SHARE_DIALOG_SIZE_KEY,
+			JSON.stringify({ width: Math.round(size.width), height: Math.round(size.height) }),
+		);
+	} catch {
+		// 忽略存储受限
+	}
+}
+
+function saveSharePos(pos: DialogPos): void {
+	try {
+		globalThis.localStorage?.setItem(
+			SHARE_DIALOG_POS_KEY,
+			JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) }),
+		);
+	} catch {
+		// 忽略存储受限
+	}
+}
+
+function clearSavedShareLayout(): void {
+	try {
+		globalThis.localStorage?.removeItem(SHARE_DIALOG_SIZE_KEY);
+		globalThis.localStorage?.removeItem(SHARE_DIALOG_POS_KEY);
+	} catch {
+		// 忽略
+	}
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const EXPIRY_OPTIONS: Array<{ value: string; zh: string; en: string }> = [
 	{ value: "24", zh: "1 天", en: "1 day" },
@@ -118,10 +224,10 @@ export function ShareSessionDialog({
 }) {
 	const t = useT();
 	const [title, setTitle] = useState(initialTitle);
-	const [includeTools, setIncludeTools] = useState(true);
+	const [includeTools, setIncludeTools] = useState(false);
 	const [includeCanvas, setIncludeCanvas] = useState(true);
 	const [includeThinking, setIncludeThinking] = useState(false);
-	const [replaceExisting, setReplaceExisting] = useState(false);
+	const [replaceExisting, setReplaceExisting] = useState(true);
 	const [expiry, setExpiry] = useState("72");
 
 	const [items, setItems] = useState<ShareItem[]>([]);
@@ -130,13 +236,14 @@ export function ShareSessionDialog({
 	const [cloud, setCloud] = useState<CloudInfo>({
 		enabled: false,
 		baseUrl: "https://s.xs25.cn",
+		email: "",
 		hasApiKey: false,
 		apiKeyPreview: null,
 		account: null,
 		error: null,
 	});
 	const [configOpen, setConfigOpen] = useState(false);
-	const [cfgUrl, setCfgUrl] = useState("https://s.xs25.cn");
+	const [cfgEmail, setCfgEmail] = useState("");
 	const [cfgKey, setCfgKey] = useState("");
 	const [cfgEnabled, setCfgEnabled] = useState(true);
 	const [savingCfg, setSavingCfg] = useState(false);
@@ -147,9 +254,200 @@ export function ShareSessionDialog({
 	const [revokingKey, setRevokingKey] = useState<string | null>(null);
 	const [copiedKey, setCopiedKey] = useState<string | null>(null);
 	const [latestShare, setLatestShare] = useState<ShareItem | null>(null);
+	const [bindNotice, setBindNotice] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
+	// 弹窗拖拽移动 + 四边/四角缩放（位置与尺寸持久化到 localStorage，双击标题栏或手柄恢复居中与默认大小）
+	const dialogRef = useRef<HTMLDivElement | null>(null);
+	const backdropDownRef = useRef(false);
+	const [dragOffset, setDragOffset] = useState<DialogPos>(() =>
+		typeof window === "undefined" ? { x: 0, y: 0 } : readSavedSharePos(),
+	);
+	const [dialogSize, setDialogSize] = useState<DialogSize | null>(() =>
+		typeof window === "undefined" ? null : readSavedShareSize(window.innerWidth, window.innerHeight),
+	);
+	const latestPosRef = useRef<DialogPos>(dragOffset);
+	latestPosRef.current = dragOffset;
+	const latestSizeRef = useRef<DialogSize | null>(dialogSize);
+	latestSizeRef.current = dialogSize;
+	const dragStateRef = useRef<{
+		startX: number;
+		startY: number;
+		originX: number;
+		originY: number;
+		minX: number;
+		maxX: number;
+		minY: number;
+		maxY: number;
+	} | null>(null);
+	const resizeStateRef = useRef<{
+		dir: ResizeDir;
+		startX: number;
+		startY: number;
+		originW: number;
+		originH: number;
+		originX: number;
+		originY: number;
+		maxW: number;
+		maxH: number;
+	} | null>(null);
+
+	const startDrag = useCallback(
+		(event: React.PointerEvent<HTMLDivElement>) => {
+			if (event.button !== 0) return;
+			const target = event.target as HTMLElement | null;
+			if (target?.closest("button, a, input, select, textarea")) return;
+			const el = dialogRef.current;
+			if (!el) return;
+			const rect = el.getBoundingClientRect();
+			const baseLeft = rect.left - dragOffset.x;
+			const baseTop = rect.top - dragOffset.y;
+			const margin = 48;
+			const minX = -baseLeft - rect.width + margin;
+			const maxX = window.innerWidth - baseLeft - margin;
+			const minY = -baseTop + 8;
+			const maxY = window.innerHeight - baseTop - margin;
+			dragStateRef.current = {
+				startX: event.clientX,
+				startY: event.clientY,
+				originX: dragOffset.x,
+				originY: dragOffset.y,
+				minX,
+				maxX,
+				minY,
+				maxY,
+			};
+			document.documentElement.classList.add("is-modal-moving");
+			event.preventDefault();
+		},
+		[dragOffset.x, dragOffset.y],
+	);
+
+	const startResize = useCallback(
+		(dir: ResizeDir) => (event: React.PointerEvent<HTMLDivElement>) => {
+			if (event.button !== 0) return;
+			const el = dialogRef.current;
+			if (!el) return;
+			const rect = el.getBoundingClientRect();
+			resizeStateRef.current = {
+				dir,
+				startX: event.clientX,
+				startY: event.clientY,
+				originW: rect.width,
+				originH: rect.height,
+				originX: dragOffset.x,
+				originY: dragOffset.y,
+				maxW: Math.max(SHARE_DIALOG_MIN_WIDTH, window.innerWidth - 24),
+				maxH: Math.max(SHARE_DIALOG_MIN_HEIGHT, window.innerHeight - 24),
+			};
+			document.body.style.userSelect = "none";
+			document.documentElement.style.cursor = RESIZE_AXES[dir].cursor;
+			event.preventDefault();
+			event.stopPropagation();
+		},
+		[dragOffset.x, dragOffset.y],
+	);
+
+	const resetLayout = useCallback(() => {
+		setDragOffset({ x: 0, y: 0 });
+		setDialogSize(null);
+		clearSavedShareLayout();
+	}, []);
+
+	// 首次打开或视口缩放时夹回合法范围，避免历史保存的位置/尺寸跑到屏幕外
+	useEffect(() => {
+		const clampToViewport = () => {
+			const el = dialogRef.current;
+			const vw = window.innerWidth;
+			const vh = window.innerHeight;
+			const currentSize = latestSizeRef.current;
+			if (currentSize) {
+				const clampedSize = clampShareDialogSize(currentSize, vw, vh);
+				if (clampedSize.width !== currentSize.width || clampedSize.height !== currentSize.height) {
+					setDialogSize(clampedSize);
+				}
+			}
+			const rect = el?.getBoundingClientRect();
+			const w = currentSize?.width ?? rect?.width ?? Math.min(820, vw - 32);
+			const h = currentSize?.height ?? rect?.height ?? Math.min(520, vh - 32);
+			setDragOffset((prev) => {
+				const next = clampShareDialogPos(prev, w, h, vw, vh);
+				return next.x === prev.x && next.y === prev.y ? prev : next;
+			});
+		};
+		clampToViewport();
+		window.addEventListener("resize", clampToViewport);
+		return () => window.removeEventListener("resize", clampToViewport);
+	}, []);
+
+	useEffect(() => {
+		const onMove = (event: PointerEvent) => {
+			const drag = dragStateRef.current;
+			if (drag) {
+				const nextX = Math.min(drag.maxX, Math.max(drag.minX, drag.originX + (event.clientX - drag.startX)));
+				const nextY = Math.min(drag.maxY, Math.max(drag.minY, drag.originY + (event.clientY - drag.startY)));
+				const nextPos = { x: Math.round(nextX), y: Math.round(nextY) };
+				latestPosRef.current = nextPos;
+				setDragOffset(nextPos);
+				return;
+			}
+			const resize = resizeStateRef.current;
+			if (resize) {
+				const axis = RESIZE_AXES[resize.dir];
+				const rawDw = axis.x * (event.clientX - resize.startX);
+				const rawDh = axis.y * (event.clientY - resize.startY);
+				const nextW =
+					axis.x === 0
+						? Math.round(resize.originW)
+						: Math.round(Math.min(resize.maxW, Math.max(SHARE_DIALOG_MIN_WIDTH, resize.originW + rawDw)));
+				const nextH =
+					axis.y === 0
+						? Math.round(resize.originH)
+						: Math.round(Math.min(resize.maxH, Math.max(SHARE_DIALOG_MIN_HEIGHT, resize.originH + rawDh)));
+				const actualDw = nextW - resize.originW;
+				const actualDh = nextH - resize.originH;
+				// flex 居中布局下同步补偿一半宽高差，保持被拖对侧的边/角固定不动
+				const nextPos: DialogPos = {
+					x: Math.round(resize.originX + (axis.x * actualDw) / 2),
+					y: Math.round(resize.originY + (axis.y * actualDh) / 2),
+				};
+				const nextSize: DialogSize = { width: nextW, height: nextH };
+				latestSizeRef.current = nextSize;
+				latestPosRef.current = nextPos;
+				setDialogSize(nextSize);
+				setDragOffset(nextPos);
+			}
+		};
+		const onUp = () => {
+			if (!dragStateRef.current && !resizeStateRef.current) return;
+			if (dragStateRef.current) {
+				saveSharePos(latestPosRef.current);
+				dragStateRef.current = null;
+				document.documentElement.classList.remove("is-modal-moving");
+			}
+			if (resizeStateRef.current) {
+				if (latestSizeRef.current) saveShareSize(latestSizeRef.current);
+				saveSharePos(latestPosRef.current);
+				resizeStateRef.current = null;
+				document.body.style.userSelect = "";
+				document.documentElement.style.cursor = "";
+			}
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+		return () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			document.documentElement.classList.remove("is-modal-moving");
+			document.body.style.userSelect = "";
+			document.documentElement.style.cursor = "";
+		};
+	}, []);
+
 	const cloudReady = cloud.enabled && cloud.hasApiKey && !cloud.error;
+	const boundEmail = cloud.account?.email || cloud.email || "";
 
 	const loadShares = useCallback(async () => {
 		setLoading(true);
@@ -178,7 +476,7 @@ export function ShareSessionDialog({
 			setLocalBaseUrl(body.publicBaseUrl ?? null);
 			if (body.cloud) {
 				setCloud(body.cloud);
-				setCfgUrl(body.cloud.baseUrl || "https://s.xs25.cn");
+				setCfgEmail(body.cloud.account?.email || body.cloud.email || "");
 				setCfgEnabled(body.cloud.enabled || !body.cloud.hasApiKey);
 			}
 		} catch (cause) {
@@ -215,17 +513,34 @@ export function ShareSessionDialog({
 	};
 
 	const saveCloudConfig = async (clearApiKey = false) => {
-		setSavingCfg(true);
 		setError(null);
+		setBindNotice(null);
+		const emailVal = cfgEmail.trim().toLowerCase();
+		const keyVal = cfgKey.trim();
+		if (!clearApiKey && cfgEnabled) {
+			if (!cloud.hasApiKey && !keyVal) {
+				setError(t("请粘贴云分享 Key", "Please paste your cloud share Key"));
+				return;
+			}
+			if (!boundEmail && !emailVal) {
+				setError(t("请填写绑定邮箱（将校验唯一性并与该 Key 绑定）", "Please enter an email address to bind with this Key"));
+				return;
+			}
+			if (emailVal && !EMAIL_RE.test(emailVal)) {
+				setError(t("邮箱格式不正确，请重新输入", "Invalid email address"));
+				return;
+			}
+		}
+		setSavingCfg(true);
 		try {
 			const res = await fetch("/api/shares/cloud-config", {
 				method: "PUT",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					baseUrl: cfgUrl.trim() || "https://s.xs25.cn",
-					...(cfgKey.trim() ? { apiKey: cfgKey.trim() } : {}),
+					baseUrl: cloud.baseUrl || "https://s.xs25.cn",
+					...(clearApiKey ? { clearApiKey: true } : { email: emailVal }),
+					...(keyVal ? { apiKey: keyVal } : {}),
 					enabled: clearApiKey ? false : cfgEnabled,
-					...(clearApiKey ? { clearApiKey: true } : {}),
 				}),
 			});
 			const parsed = await readJsonSafe<{
@@ -233,6 +548,7 @@ export function ShareSessionDialog({
 				config?: Omit<CloudInfo, "account" | "error">;
 				account?: CloudAccount | null;
 				accountError?: string | null;
+				activated?: boolean;
 				error?: { message?: string };
 			}>(res, t);
 			if (!parsed.ok) {
@@ -249,11 +565,28 @@ export function ShareSessionDialog({
 				account: body.account ?? null,
 				error: body.accountError ?? null,
 			});
-			setCfgKey("");
-			if (!body.accountError) {
+			if (clearApiKey) {
+				setCfgEmail("");
+				setCfgKey("");
 				setConfigOpen(false);
-				void loadShares();
+				return;
 			}
+			if (body.accountError) {
+				setError(body.accountError);
+				return;
+			}
+			setCfgKey("");
+			if (body.account?.email) setCfgEmail(body.account.email);
+			if (body.activated) {
+				setBindNotice(
+					t(
+						`✅ 云分享 Key 已激活并绑定邮箱 ${body.account?.email ?? emailVal}`,
+						`✅ Cloud share Key activated and bound to ${body.account?.email ?? emailVal}`,
+					),
+				);
+			}
+			setConfigOpen(false);
+			void loadShares();
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
@@ -387,24 +720,52 @@ export function ShareSessionDialog({
 		? t(PLAN_LABELS[cloud.account.plan]?.zh ?? cloud.account.plan, PLAN_LABELS[cloud.account.plan]?.en ?? cloud.account.plan)
 		: "";
 
+	const dialogStyle: React.CSSProperties = {
+		...(dragOffset.x !== 0 || dragOffset.y !== 0
+			? { transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)` }
+			: {}),
+		...(dialogSize
+			? {
+					width: `${dialogSize.width}px`,
+					height: `${dialogSize.height}px`,
+					maxWidth: "calc(100vw - 24px)",
+					maxHeight: "calc(100vh - 24px)",
+				}
+			: {}),
+	};
+
 	return (
 		<div
 			className="modal-backdrop share-backdrop"
 			role="dialog"
 			aria-modal="true"
 			aria-label={t("分享会话", "Share session")}
+			onPointerDown={(event) => {
+				backdropDownRef.current = event.target === event.currentTarget;
+			}}
 			onClick={(event) => {
-				if (event.target === event.currentTarget) onClose();
+				if (backdropDownRef.current && event.target === event.currentTarget) onClose();
+				backdropDownRef.current = false;
 			}}
 		>
-			<div className="modal share-dialog">
-				<div className="share-dialog-head">
+			<div ref={dialogRef} className="modal share-dialog" style={dialogStyle}>
+				<div
+					className="share-dialog-head"
+					onPointerDown={startDrag}
+					onDoubleClick={(event) => {
+						if ((event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) return;
+						resetLayout();
+					}}
+					title={t("按住拖动位置，双击恢复居中与默认大小", "Drag to move, double-click to reset position and size")}
+				>
 					<strong>🔗 {t("分享会话", "Share session")}</strong>
 					<span className="topbar-spacer" />
 					<button type="button" className="btn btn-tiny" onClick={onClose} title={t("关闭", "Close")}>
 						✕
 					</button>
 				</div>
+
+				<div className="share-dialog-body">
 
 				{/* 云分享服务（独立域名如 s.xs25.cn + License Key 付费校验） */}
 				<div className={`share-cloud-box${cloudReady ? " is-ready" : ""}`}>
@@ -414,6 +775,7 @@ export function ShareSessionDialog({
 								<>
 									<strong>☁️ {hostOf(cloud.baseUrl)}</strong>
 									<span className="share-pill">{planText}</span>
+									{boundEmail ? <span className="share-cloud-stat">{boundEmail} ·</span> : null}
 									<span className="share-cloud-stat">
 										{t(
 											`已用 ${cloud.account.activeShares}/${cloud.account.maxShares}`,
@@ -428,12 +790,12 @@ export function ShareSessionDialog({
 								<span className="share-cloud-err">☁️ {cloud.error}</span>
 							) : (
 								<span className="share-cloud-muted">
-									{t("☁️ 云端公网短链未激活（配置付费 License Key 可生成 s.xs25.cn 短链）", "☁️ Cloud short link not active (add License Key)")}
+									{t("☁️ 云端公网短链未激活（填写邮箱与 Key 立即激活 s.xs25.cn 短链）", "☁️ Cloud short link not active (enter email & Key)")}
 								</span>
 							)}
 						</div>
 						<button type="button" className="btn btn-tiny" onClick={() => setConfigOpen((v) => !v)}>
-							{configOpen ? t("收起", "Hide") : cloud.hasApiKey ? t("配置", "Config") : t("配置 Key", "Add Key")}
+							{configOpen ? t("收起", "Hide") : cloud.hasApiKey ? t("配置 Key", "Config Key") : t("绑定 Key", "Bind Key")}
 						</button>
 					</div>
 
@@ -441,23 +803,31 @@ export function ShareSessionDialog({
 						<div className="share-cloud-form">
 							<div className="share-cloud-grid">
 								<input
-									className="share-input mono"
-									value={cfgUrl}
-									onChange={(e) => setCfgUrl(e.target.value)}
-									placeholder="https://s.xs25.cn"
-									aria-label={t("云分享服务地址", "Cloud share URL")}
+									className="share-input"
+									type="email"
+									autoComplete="email"
+									value={cfgEmail}
+									onChange={(e) => setCfgEmail(e.target.value)}
+									placeholder={
+										boundEmail
+											? t(`已绑定 ${boundEmail}`, `Bound: ${boundEmail}`)
+											: t("绑定邮箱（如 name@example.com）", "Email (e.g. name@example.com)")
+									}
+									aria-label={t("绑定邮箱", "Email address")}
 								/>
 								<input
 									className="share-input mono"
-									type="password"
+									type="text"
+									autoComplete="off"
+									spellCheck={false}
 									value={cfgKey}
 									onChange={(e) => setCfgKey(e.target.value)}
 									placeholder={
 										cloud.apiKeyPreview
-											? t(`已保存 ${cloud.apiKeyPreview}（留空不变）`, `Saved ${cloud.apiKeyPreview}`)
-											: "pop_share_..."
+											? t(`已保存 ${cloud.apiKeyPreview}（留空不变）`, `Saved ${cloud.apiKeyPreview} (leave blank to keep)`)
+											: t("粘贴云分享 Key（pop_share_...）", "Paste cloud share Key (pop_share_...)")
 									}
-									aria-label="License Key"
+									aria-label={t("云分享 Key", "Cloud share Key")}
 								/>
 							</div>
 							<div className="share-cloud-foot">
@@ -478,7 +848,7 @@ export function ShareSessionDialog({
 								) : null}
 								<button
 									type="button"
-									className="btn btn-tiny btn-send"
+									className="btn btn-tiny btn-primary"
 									disabled={savingCfg}
 									onClick={() => void saveCloudConfig(false)}
 								>
@@ -488,6 +858,8 @@ export function ShareSessionDialog({
 						</div>
 					) : null}
 				</div>
+
+				{bindNotice ? <div className="share-created-head">{bindNotice}</div> : null}
 
 				<div className="share-field">
 					<label className="share-label" htmlFor="share-title-input">
@@ -504,16 +876,8 @@ export function ShareSessionDialog({
 
 				<div className="share-checks">
 					<label className="share-check">
-						<input type="checkbox" checked={includeTools} onChange={(event) => setIncludeTools(event.target.checked)} />
-						<span>{t("包含工具调用详情", "Include tool calls")}</span>
-					</label>
-					<label className="share-check">
 						<input type="checkbox" checked={includeCanvas} onChange={(event) => setIncludeCanvas(event.target.checked)} />
 						<span>{t("包含右侧画布", "Include canvas")}</span>
-					</label>
-					<label className="share-check">
-						<input type="checkbox" checked={includeThinking} onChange={(event) => setIncludeThinking(event.target.checked)} />
-						<span>{t("包含思考过程", "Include thinking")}</span>
 					</label>
 					{cloudReady ? (
 						<label className="share-check" title={t("复用本会话已有的云短链并刷新内容，不消耗新额度", "Update existing cloud link for this session")}>
@@ -521,6 +885,14 @@ export function ShareSessionDialog({
 							<span>{t("覆盖更新旧短链", "Update existing link")}</span>
 						</label>
 					) : null}
+					<label className="share-check">
+						<input type="checkbox" checked={includeThinking} onChange={(event) => setIncludeThinking(event.target.checked)} />
+						<span>{t("包含思考过程", "Include thinking")}</span>
+					</label>
+					<label className="share-check">
+						<input type="checkbox" checked={includeTools} onChange={(event) => setIncludeTools(event.target.checked)} />
+						<span>{t("包含工具调用详情", "Include tool calls")}</span>
+					</label>
 				</div>
 
 				<div className="share-actions-bar">
@@ -537,7 +909,7 @@ export function ShareSessionDialog({
 					{cloudReady ? (
 						<button
 							type="button"
-							className="btn btn-tiny btn-send"
+							className="btn btn-tiny btn-primary"
 							onClick={() => void createLink("cloud")}
 							disabled={creatingTarget !== null || downloading}
 						>
@@ -546,7 +918,7 @@ export function ShareSessionDialog({
 					) : null}
 					<button
 						type="button"
-						className={`btn btn-tiny${cloudReady ? "" : " btn-send"}`}
+						className={`btn btn-tiny${cloudReady ? "" : " btn-primary"}`}
 						onClick={() => void createLink("local")}
 						disabled={creatingTarget !== null || downloading}
 						title={
@@ -677,6 +1049,26 @@ export function ShareSessionDialog({
 						</div>
 					)}
 				</div>
+				</div>
+
+				{/* 四边与四角缩放手柄：按住可调大小，双击恢复居中与默认尺寸 */}
+				<div className="share-resize-edge share-resize-n" onPointerDown={startResize("n")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-edge share-resize-s" onPointerDown={startResize("s")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-edge share-resize-e" onPointerDown={startResize("e")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-edge share-resize-w" onPointerDown={startResize("w")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-corner share-resize-nw" onPointerDown={startResize("nw")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-corner share-resize-ne" onPointerDown={startResize("ne")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div className="share-resize-corner share-resize-sw" onPointerDown={startResize("sw")} onDoubleClick={resetLayout} aria-hidden="true" />
+				<div
+					className="share-resize-corner share-resize-se"
+					onPointerDown={startResize("se")}
+					onDoubleClick={(event) => {
+						if ((event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) return;
+						resetLayout();
+					}}
+					title={t("拖动调整窗口大小，双击恢复默认", "Drag to resize, double-click to reset")}
+					aria-hidden="true"
+				/>
 			</div>
 		</div>
 	);

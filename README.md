@@ -40,11 +40,53 @@ The row above the composer makes “how do I even ask this” clickable (server-
 
 ---
 
-## Six things most agent front-ends never bother with
+## Nine things most agent front-ends never bother with
 
-Voice, scheduling, computer control, canvas, push and remote access all live in the same process — not six bolted-on tools: they share the same sessions, the same workspace and the same approval rules.
+Cross-engine verification, selective forking, infinite canvas, free-relay remote access, session sharing, voice, scheduling, computer control and push all live in the same process — not bolted-on tools: they share the same sessions, the same workspace and the same approval rules.
 
-### ① Live voice: speak and it types along; it reads its answer back
+### ① Multi-engine cross-verification & PK: let Codex and Claude Code audit each other
+
+![Multi-engine cross-verification in chat: typing @codex @claude runs parallel read-only audits side by side, showing each engine's independent verdict card with model, tool count, tokens and cost, followed by a synthesized comparison table.](docs/screenshots/en/25-cross-verify.png)
+
+- **`@` another engine mid-thread**: type `@codex`, `@claude`, `@opencode`, `@dsh` or `@pi` right in the composer to run parallel, **read-only, ephemeral** audits against the previous answer — nothing pollutes their session lists and write tools stay locked out.
+- **Side-by-side cards + synthesized verdict**: each engine reports live progress, model, tool calls, tokens and cost in its own expandable card, then the main session aggregates agreements, disagreements and edge cases into one comparison table.
+- **Multi-engine PK on new chats**: flip on **Multi-engine PK** in the new-chat bar to pick two or more engines, ask one question once, and compare independent answers head-to-head.
+
+### ② Flexible forking: branch from any turn, cherry-pick turns, or switch engines
+
+![Select turns to fork dialog: pick any target engine (Pi, Codex, DeepSeek, Opencode, Claude Code), check or uncheck individual turns to drop dead-ends, use one-click range helpers (From / Up to / Drop / Only), and preview native fork vs. clean handoff.](docs/screenshots/en/26-selective-fork.png)
+
+- **Fork from the middle of any conversation**: click **Fork** on any historical reply to explore a different path from that exact turn — the original thread stays untouched.
+- **Cherry-pick the turns you want**: open **Select turns to fork** to check or uncheck individual Q&A turns, drop dead-ends and noisy detours in one click (`#N → From / Up to / Drop / Only`), and spin up a clean branch with live character/turn counts.
+- **Fork across engines**: hand off the selected turns (or the whole thread) directly to **Pi, Codex, DeepSeek, Opencode or Claude Code** — same-engine branches keep native session history, while cross-engine forks attach a clean one-time handoff summary automatically.
+
+### ③ Infinite canvas: 12 layouts that turn complex plans into interactive graphs
+
+![Infinite canvas on the right pane: 8 typed nodes (doc, decision, task, risk, milestone) and dependency edges in Flowchart view with live Done / Doing / To do status badges, auto-layout switcher across 12 views, zoom and pan controls.](docs/screenshots/en/18-canvas.png)
+
+- **12 switchable views**: describe a multi-step job (or toggle **Plan first**) and the agent lays out **nodes plus dependency edges** on an infinite zoom-and-pan canvas — switch freely between **Flowchart, Card, Architecture, Radial, Mindmap, Swimlane, Gantt, Timeline, Kanban, Matrix, Grouped and Checklist**.
+- **Typed nodes with live status**: nodes carry kinds (`task` / `milestone` / `risk` / `decision` / `doc`) and live states (`To do` / `Doing` / `Done`), so blockers and decisions stand out immediately as work progresses.
+- **Sub-plans & undoable edits**: drill into sub-plans to keep the main graph clean, drag nodes or redraw edges, marquee-select, tidy layout in one click, and `⌘Z` undo up to 50 steps — all saved per session on disk.
+
+### ④ Remote access with free built-in relay: reach your machine from anywhere
+
+![Remote panel: Public Relay (Web Access) online via the free official relay.xs25.cn with automatic geo-routing, edge colo and latency pill, instant public HTTPS web URL, signed-in browser sessions with one-click revoke, mobile app QR pairing and brute-force login protection.](docs/screenshots/en/21-remote.png)
+
+- **Free public relay built in**: turn on **Public Relay** in `Remote` to get an instant HTTPS web URL (`https://agent.xs25.cn/h/<hostId>/`) — **no public IP, no port forwarding, no FRP, no domain setup**. Automatically routes to the nearest edge POP with live latency readout, or point it at your own self-hosted relay URL anytime.
+- **Zero-trust local-first security**: passwords must be **set on the machine itself** (never remotely), optionally paired with a **6-digit TOTP authenticator**. Every signed-in browser and paired mobile app device is listed with one-click **Revoke**, backed by persisted brute-force lockout (default: 3 wrong tries → 30 min pause).
+- **True mobile layout**: on a phone the sidebar becomes a drawer, the top bar keeps icons only, the composer uses 18px text so iOS never zooms, and the right pane becomes a full-screen second page.
+
+![The same workbench on a phone: single column, icon-only top bar, 18px composer so iOS doesn't zoom, project sidebar collapsed into a drawer. The point: the same session, away from the desk.](docs/screenshots/en/16-mobile.png)
+
+### ⑤ Session sharing: cloud short links, LAN links, and offline HTML
+
+![Share session dialog: publish a public short link or zero-config LAN read-only link, choose 1/3/7-day expiry, toggle canvas, thinking blocks and tool calls, download a self-contained offline HTML file, or copy and revoke active links.](docs/screenshots/en/27-share-session.png)
+
+- **Three ways to share any engine's session**: publish a **public short link**, generate a zero-config **LAN read-only link** (open directly on the same Wi-Fi), or **download a self-contained single-file HTML** that works offline on desktop and mobile.
+- **Share the canvas too — control what stays private**: choose per share whether to include the **infinite canvas**, **thinking blocks**, and **tool call details**, update an existing link in place, or set an automatic expiry (1 / 3 / 7 days).
+- **Read-only, CSP-hardened, revocable**: shared pages are strictly static snapshots isolated from your workbench APIs; check view counts and **revoke** any link immediately from the share dialog or the **Shares** panel.
+
+### ⑥ Live voice: speak and it types along; it reads its answer back
 
 ![Voice panel: four event cues and local TTS settings](docs/screenshots/en/10-voice.png)
 
@@ -52,7 +94,7 @@ Voice, scheduling, computer control, canvas, push and remote access all live in 
 - **It reads the answer back**: TTS plays the final reply with adjustable speed and voice, plus pause / resume / stop; start / end / error / waiting-for-approval each have their own cue, previewable, with their own volume.
 - **Offline by default**: recognition prefers macOS local (`SFSpeechRecognizer`) and speech uses the system voice — nothing leaves the machine, no network, no cost. Want one consistent voice? Switch to `edge` (Microsoft) or your own `kokoro` / `qwen3`.
 
-### ② Scheduled tasks: say it once, it runs every morning
+### ⑦ Scheduled tasks: say it once, it runs every morning
 
 ![Scheduled tasks panel: task list, cron expression and next run](docs/screenshots/en/19-cron.png)
 
@@ -60,23 +102,15 @@ Voice, scheduling, computer control, canvas, push and remote access all live in 
 - **You can create one in chat**: say "check this repo every morning at 9" and the agent fills in the name, workspace and timezone itself.
 - **Unattended means unattended**: nobody is there to click an approval box at 3am, so **writes are denied by default** unless you tick "allow file changes" on the task; past the watchdog limit the turn is interrupted and recorded as failed — a half answer is never reported as success.
 
-### ③ Computer control: the agent actually drives your Mac
+### ⑧ Computer control: the agent actually drives your desktop
 
 ![Computer control panel: helper status and system permissions](docs/screenshots/en/20-computer.png)
 
-- Not screenshot-and-guess: it reads the macOS **accessibility (AX) element tree** and clicks by element id, so clicks land and the meaning is known.
+- Not screenshot-and-guess: it reads the OS **accessibility element tree** and clicks by element id, so clicks land and the meaning is known.
 - Click, type / set values / paste (long text goes through the clipboard and your previous clipboard is restored), send shortcuts, scroll, drag in steps, run menu paths — waiting for the UI to settle between steps.
-- Password fields are never filled in for you; system authentication and apps protected by System Settings stay off-limits. The master switch is the skill itself, so **any engine with bash** can drive the Mac, not just pi.
+- Password fields are never filled in for you; system authentication and apps protected by System Settings stay off-limits. The master switch is the skill itself, so **any engine with bash** can drive the desktop, not just pi.
 
-### ④ Canvas: draw "what happens next" as a graph
-
-![Ask for a plan in chat and the right pane lays it out as 7 nodes and 7 dependencies, each node one concrete action with its own note and its own status. The point: steps that are hard to say in prose become a graph you can check.](docs/screenshots/en/18-canvas.png)
-
-- Describe something that takes many steps and the agent lays it out as **nodes plus dependency edges** on the right; nodes carry kinds (task / milestone / risk / decision / doc), so it is obvious which step may blow up and which one needs your call.
-- **It is interactive**: mark a step running when you start it, done when you finish — progress is drawn on the graph, not just in chat.
-- **It drills down**: sub-plans absorb the detail and keep the main graph readable. Layout is computed by the host from the dependency graph, so the model never worries about coordinates.
-
-### ⑤ Push to your phone: it buzzes when a turn ends
+### ⑨ Push to your phone: it buzzes when a turn ends
 
 ![Push panel: subscription state and multiple devices](docs/screenshots/en/11-push.png)
 
@@ -84,16 +118,6 @@ Voice, scheduling, computer control, canvas, push and remote access all live in 
 - **Web Push (VAPID)** with no third-party service; keys are generated on first start. Multiple devices, test push, clear all.
 - **Registered does not mean notified**: each device has a “Default push” checkbox — only checked devices receive automatic notifications such as finished turns; unchecked ones stay listed and still work with “Push to this one”.
 - Add it to your phone's home screen and it behaves like an app (PWA); tapping the notification opens that session.
-
-### ⑥ Remote access: keep working from your phone, elsewhere
-
-![Settings → Remote: access password, login protection and login activity](docs/screenshots/en/21-remote.png)
-
-- It already listens on `0.0.0.0`, so a phone or another computer on the same network can open it as soon as a password exists; the password must be **set on the machine itself** (remote clients may not create one — otherwise whoever finds the port first takes over).
-- **Login protection**: three wrong passwords from the same origin pause logins for 30 minutes (count and window are tunable); while paused the password is not even compared, and restarting the service does not unlock it.
-- The phone really gets a phone layout: the sidebar becomes a drawer, the top bar keeps icons only, the composer goes to 18px so iOS does not zoom, the right pane becomes a full-screen second page.
-
-![The same workbench on a phone: single column, icon-only top bar, 18px composer so iOS doesn't zoom, project sidebar collapsed into a drawer. The point: the same session, away from the desk.](docs/screenshots/en/16-mobile.png)
 
 ---
 

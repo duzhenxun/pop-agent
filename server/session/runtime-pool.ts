@@ -69,7 +69,11 @@ export type RuntimePool = {
 	/** WS/SSE 建立连接时调用：按 `?engine=` 绑定客户端引擎视图（不覆盖已有会话） */
 	bindClientEngine(clientId: string, requestedEngine?: string | null): void;
 	/** 单个客户端切换引擎：只切这个标签页的视图，不动其它标签页，也不停旧引擎 */
-	setClientEngine(clientId: string | undefined, targetName: string): Promise<Result>;
+	setClientEngine(
+		clientId: string | undefined,
+		targetName: string,
+		options?: { push?: boolean },
+	): Promise<Result>;
 	/** 生成带全池实时版本 / 运行态 / 待审批角标的客户端快照 */
 	snapshotFor(clientId: string): Snapshot;
 	/** 客户端连接追踪器（给 WS / SSE 路由用） */
@@ -375,7 +379,7 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 
 		bindClientEngine,
 
-		async setClientEngine(clientId, targetName) {
+		async setClientEngine(clientId, targetName, switchOptions) {
 			const entry = options.catalog.get(targetName);
 			if (!entry) {
 				return { ok: false, error: { code: "engine.unknown", message: `没有这个引擎：${targetName}` } };
@@ -393,8 +397,9 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 				syncSlimToSlot(clientId, slot);
 			}
 
-			// 立刻推一帧给该标签页（不阻塞 UI），同时后台确保初始化 / 刷新会话清单
-			if (clientId) pushSnapshotToClient(clientId, slot);
+			// 立刻推一帧给该标签页（不阻塞 UI），同时后台确保初始化 / 刷新会话清单；
+			// 跨引擎分叉等紧接着要建新会话并写入带入消息的场景可传 `push: false`，避免先推一帧 active=null 的空白快照。
+			if (clientId && switchOptions?.push !== false) pushSnapshotToClient(clientId, slot);
 
 			if (!slot.initialized) {
 				void ensureInit(slot);

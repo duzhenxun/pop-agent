@@ -26,6 +26,8 @@ export const DEFAULT_PANEL_ORDER: readonly PanelKey[] = [
 	"agents",
 	"cron",
 	"computer",
+	"uploads",
+	"shares",
 	"remote",
 	/* 「提 Bug」排在设置前：两者都是「有事才来找」的入口，并排比混在面板中间好找 */
 	"bug",
@@ -34,13 +36,30 @@ export const DEFAULT_PANEL_ORDER: readonly PanelKey[] = [
 
 const PANEL_KEYS = new Set<string>(DEFAULT_PANEL_ORDER);
 
-/** 清洗持久化 / 外部传入的顺序；返回值永远包含所有当前面板且各一次。 */
+/** 清洗持久化 / 外部传入的顺序；返回值永远包含所有当前面板且各一次。
+ *  新增的面板优先插在它默认前驱的后面（如 shares 紧跟在 uploads 下方），而不是一股脑追加到「设置」之后。 */
 export function normalizePanelOrder(value: unknown): PanelKey[] {
 	const input = Array.isArray(value) ? value : [];
-	const valid = input.filter(
+	const result = input.filter(
 		(key, index): key is PanelKey => typeof key === "string" && PANEL_KEYS.has(key) && input.indexOf(key) === index,
 	);
-	return [...valid, ...DEFAULT_PANEL_ORDER.filter((key) => !valid.includes(key))];
+	for (let i = 0; i < DEFAULT_PANEL_ORDER.length; i += 1) {
+		const key = DEFAULT_PANEL_ORDER[i];
+		if (!key || result.includes(key)) continue;
+		let insertAt = -1;
+		for (let j = i - 1; j >= 0; j -= 1) {
+			const prev = DEFAULT_PANEL_ORDER[j];
+			if (!prev) continue;
+			const idx = result.indexOf(prev);
+			if (idx >= 0) {
+				insertAt = idx + 1;
+				break;
+			}
+		}
+		if (insertAt >= 0) result.splice(insertAt, 0, key);
+		else result.push(key);
+	}
+	return result;
 }
 
 /** 读 localStorage 中的 JSON；空值 / 坏 JSON 都回落到默认顺序。 */

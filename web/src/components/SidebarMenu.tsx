@@ -13,6 +13,8 @@ import { AgentsPanel } from "./AgentsPanel.tsx";
 import { CronPanel } from "./CronPanel.tsx";
 import { BugPanel } from "./BugPanel.tsx";
 import { ComputerPanel } from "./ComputerPanel.tsx";
+import { UploadsPanel } from "./UploadsPanel.tsx";
+import { SharesPanel } from "./SharesPanel.tsx";
 import { PromptsPanel } from "./PromptsPanel.tsx";
 import { RemotePanel } from "./RemotePanel.tsx";
 import { PanelIcon, type PanelIconName } from "./PanelIcon.tsx";
@@ -38,6 +40,8 @@ const PANEL_LABEL: Record<Exclude<Panel, null>, string> = {
 	agents: "子代理",
 	cron: "定时任务",
 	computer: "电脑控制",
+	uploads: "附件",
+	shares: "分享",
 	remote: "远程",
 	bug: "提 Bug",
 	settings: "设置",
@@ -54,6 +58,8 @@ const PANEL_LABEL_EN: Record<Exclude<Panel, null>, string> = {
 	agents: "Subagents",
 	cron: "Cron",
 	computer: "Computer",
+	uploads: "Attachments",
+	shares: "Shares",
 	remote: "Remote",
 	bug: "Report a bug",
 	settings: "Settings",
@@ -124,7 +130,7 @@ export function SidebarMenu({
 			if (event.key !== "Escape" || event.defaultPrevented) return;
 			const target = event.target as HTMLElement | null;
 			if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
-			if (document.querySelector(".modal-backdrop:not(.big-modal-backdrop)")) return;
+			if (document.querySelector(".modal-backdrop:not(.big-modal-backdrop), .image-viewer-backdrop")) return;
 			event.preventDefault();
 			setPanelRef.current(null);
 		};
@@ -272,6 +278,8 @@ export function SidebarMenu({
 										{panel === "agents" ? <AgentsPanel /> : null}
 										{panel === "cron" ? <CronPanel /> : null}
 										{panel === "computer" ? <ComputerPanel /> : null}
+										{panel === "uploads" ? <UploadsPanel /> : null}
+										{panel === "shares" ? <SharesPanel onClose={() => setPanel(null)} /> : null}
 										{panel === "remote" ? <RemotePanel /> : null}
 										{panel === "bug" ? <BugPanel /> : null}
 										{panel === "settings" ? <SettingsPanel /> : null}

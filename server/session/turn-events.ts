@@ -102,8 +102,8 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 		change(next);
 		state.runningByConversation = { ...state.runningByConversation, [conversationId]: next };
 	};
-	/** 全局那份（`state.running`）只对「全局 activeId 这条会话」有意义 */
-	const isGlobal = () => conversationId === state.activeId;
+	/** 全局那份（`state.running`）只对正在跟踪本会话时有意义，避免并行会话串写 */
+	const isGlobal = () => (state.running.conversationId ?? state.activeId) === conversationId;
 
 	/** 结束这一段思考计时，把毫秒累到消息上（thinkingMs） */
 	const closeThinking = () => {
@@ -123,7 +123,7 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 	 */
 	if (event.type !== "retry" && event.type !== "notice" && event.type !== "usage" && event.type !== "model") {
 		let cleared = false;
-		if (state.running.retrying !== null) {
+		if (isGlobal() && state.running.retrying !== null) {
 			state.running.retrying = null;
 			cleared = true;
 		}
@@ -138,7 +138,7 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 		case "retry": {
 			// 传输层被打断、引擎正在再试一次：把这行字交给「正在等待模型…」那一行去显示
 			const retrying = { attempt: event.attempt, maxAttempts: event.maxAttempts };
-			state.running.retrying = retrying;
+			if (isGlobal()) state.running.retrying = retrying;
 			patchOwnRunning((own) => (own.retrying = retrying));
 			context.pushSnapshot();
 			return;
@@ -226,12 +226,14 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 					startedAt: context.now(),
 				}),
 			);
-			state.running.activeTool = {
-				name: event.name,
-				argsSummary: event.argsSummary,
-				...(event.argsFull ? { argsFull: event.argsFull } : {}),
-				startedAt: context.now(),
-			};
+			if (isGlobal()) {
+				state.running.activeTool = {
+					name: event.name,
+					argsSummary: event.argsSummary,
+					...(event.argsFull ? { argsFull: event.argsFull } : {}),
+					startedAt: context.now(),
+				};
+			}
 			patchOwnRunning(
 				(own) =>
 					(own.activeTool = {
@@ -254,14 +256,14 @@ export function applyEngineEvent(context: TurnEventContext, input: TurnEventInpu
 					...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
 				}),
 			);
-			state.running.activeTool = null;
+			if (isGlobal()) state.running.activeTool = null;
 			patchOwnRunning((own) => (own.activeTool = null));
 			context.pushSnapshot();
 			return;
 		}
 		case "error": {
 			patch((message) => appendError(message, event.code, event.message));
-			state.running.status = "error";
+			if (isGlobal()) state.running.status = "error";
 			patchOwnRunning((own) => (own.status = "error"));
 			context.notice(`${event.code}: ${event.message}`, "error", undefined, conversationId);
 			return;

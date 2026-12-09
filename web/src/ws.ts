@@ -289,7 +289,7 @@ export function watchVisibility(): void {
  *
  * 返回的 promise 在**服务端回包那一刻** resolve（HTTP 响应里带着同步帧）。
  * 一般请求几十毫秒就回来了；「想想」这类会跑一个隐藏回合的请求要等模型出完结果
- * （最长是设置里的 `thinkTimeoutSec`，默认 20 秒）——按钮就是拿它做「点完先置灰、
+ * （最长是设置里的 `thinkTimeoutSec`，默认 10 秒）——按钮就是拿它做「点完先置灰、
  * 回包再亮回来」（见 ThinkButton）。
  * 失败的提示已经在这里统一落到 `lastError`，调用方不用再 catch。
  */
@@ -428,6 +428,10 @@ let newChatRequestId: string | null = null;
 let newChatEphemeral = false;
 /** 派生会话（`fork_session`）的请求 id：派生出来的也是一条新会话，同样要顶到第一 */
 let forkRequestId: string | null = null;
+/** 当前是否正有分叉请求在途（跨引擎分叉期间切引擎不应触发自动恢复旧会话或空白新会话页） */
+export function isForkInFlight(): boolean {
+	return forkRequestId !== null;
+}
 /**
  * 已经发出 `new_chat`、但服务端还没把本客户端的视图切过去的那一段。
  *
@@ -561,6 +565,32 @@ export function forkSession(
 /** 分叉到另一个引擎（侧栏行 / 顶栏标题 / 气泡的「分叉到 X」）：`messageId` 不给 = 带到当前末尾 */
 export function forkSessionToEngine(conversationId: string, targetEngine: string, messageId?: string): void {
 	forkSession(conversationId, messageId, undefined, targetEngine);
+}
+
+/**
+ * 挑选轮次分叉（0-based 轮次索引列表，按「一问一答」整轮保留）：
+ * 服务端自动按引擎能力路由到原生多轮拼装 / 原生前缀分叉 / 干净上下文交接，原会话不动。
+ */
+export function forkSessionSelectedTurns(
+	conversationId: string,
+	selectedTurns: number[],
+	targetEngine?: string,
+): void {
+	if (selectedTurns.length === 0) return;
+	focusComposer();
+	setAppState({ creating: true });
+	setTimeout(() => setAppState({ creating: false }), 8000);
+	const id = `req-${++seq}`;
+	forkRequestId = id;
+	send({
+		id,
+		type: "fork_session",
+		payload: {
+			conversationId,
+			selectedTurns,
+			...(targetEngine ? { targetEngine } : {}),
+		},
+	});
 }
 
 /**
@@ -769,9 +799,9 @@ export function refreshActions(conversationId?: string, count?: number): Promise
 /**
  * 切智能体引擎（顶栏切换面板）：只切换本标签页视图，原引擎在服务端独立 Runtime 中继续后台运行。
  */
-export function setEngine(engine: string): void {
+export function setEngine(engine: string): Promise<{ ok: boolean; message?: string }> {
 	rememberTabEngine(engine);
-	send({ id: `req-${++seq}`, type: "set_engine", payload: { engine } });
+	return send({ id: `req-${++seq}`, type: "set_engine", payload: { engine } });
 }
 
 /**
@@ -1383,7 +1413,7 @@ function handle(message: ServerMessage): void {
 			// 消息区（App.tsx 的 `messages`）就一直当成「空对话」，怎么都不会再显示了。
 			if (!message.ok) newChatInFlight = null;
 		}
-		// 派生（fork）出来的也是一条新会话：同样顶到第一位
+		// 派生（fork）出来的也是一条新会话：同样顶到第一位，并确保关掉任何残留的「新会话」欢迎页
 		if (forkRequestId !== null && message.id === forkRequestId) {
 			forkRequestId = null;
 			const forked = message.ok
@@ -1394,6 +1424,17 @@ function handle(message: ServerMessage): void {
 				// 记下新会话所在引擎：跨引擎分叉时服务端已把本标签页切过去（快照可能先于回包到达，
 				// 所以不比较、直接记；原生分叉记的就是当前引擎，无副作用）—— 刷新 / 重连时 `?engine=` 才对得上
 				if (typeof forked.engine === "string") rememberTabEngine(forked.engine);
+				setAppState({ newSession: null, pendingNewChat: false, pendingActive: null, preview: null });
+				if (typeof forked.conversationId === "string" && typeof window !== "undefined") {
+					try {
+						const nextUrl = sessionUrlFor(window.location.href, forked.conversationId);
+						if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+							window.history.replaceState(null, "", nextUrl);
+						}
+					} catch {
+						// 忽略非法 URL
+					}
+				}
 			}
 		}
 		// 临时会话转正 = 它第一次进侧栏：同样顶到第一位

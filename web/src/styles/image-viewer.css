@@ -6,8 +6,8 @@
 .image-viewer-backdrop {
 	position: fixed;
 	inset: 0;
-	/* 盖过审批弹窗（50）与侧栏拖拽条（5）：看图时底下什么都不该点得到 */
-	z-index: 60;
+	/* 盖过审批弹窗（50）、手机端全屏设置弹窗（60）与侧栏拖拽条（5）：看图时底下什么都不该点得到 */
+	z-index: 70;
 	display: flex;
 	flex-direction: column;
 	align-items: center;

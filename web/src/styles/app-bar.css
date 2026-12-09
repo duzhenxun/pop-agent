@@ -1287,6 +1287,10 @@ html.is-resizing .appbar::after {
 	padding-bottom: 2px;
 }
 
+:root[data-shell="desktop"] .sidebar-brand {
+	padding-bottom: 0;
+}
+
 /* ---- 桌面壳：顶栏内容**下移 2px**，跟原生红绿灯对齐 ----
  *
  * 用户 2026-11-23：「标题名和右边那排按钮跟三个小按钮对齐一下，他们要稍微再往下一点」。

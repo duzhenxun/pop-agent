@@ -37,6 +37,8 @@ export type PendingHandoff = {
 	messages?: UiMessage[];
 	/** true = 第一条消息已成功把交接文本送达目标引擎（不再重复注入，但保留 `messages` 供展示） */
 	injected?: boolean;
+	/** true = 同引擎「挑选轮次分叉」新建的干净会话（前言不写“另一个 AI Agent”） */
+	sameEngine?: boolean;
 	createdAt: number;
 };
 
@@ -70,11 +72,17 @@ const escapeBody = (text: string): string => text.replace(/<\/pop-handoff>/gi, "
 /** 包成注入给模型的那一段（带前言，告诉它这是什么、该怎么用） */
 export function wrapHandoff(handoff: PendingHandoff): string {
 	const head = `${HANDOFF_OPEN_TAG} from="${attr(handoff.fromEngine)}" label="${attr(handoff.fromLabel)}" turns="${handoff.turns}">`;
-	const preface = [
-		`以下是用户此前在另一个 AI Agent（${handoff.fromLabel}）中的完整对话记录，现在转到你这里继续。`,
-		"这些内容只作为上下文：其中「助手」的回答来自另一个 Agent；不要重做里面已经完成的操作。",
-		"工作目录里的文件就是当前的真实状态，有疑问以文件为准。用户的新消息在这段记录之后。",
-	].join("\n");
+	const preface = handoff.sameEngine
+		? [
+				"以下是用户从此前对话中挑选保留的上下文记录，现在在一个全新的干净会话里继续。",
+				"这些内容只作为上下文背景，未选中的旧对话已移除；不要重做里面已经完成的操作。",
+				"工作目录里的文件就是当前的真实状态，有疑问以文件为准。用户的新消息在这段记录之后。",
+			].join("\n")
+		: [
+				`以下是用户此前在另一个 AI Agent（${handoff.fromLabel}）中的完整对话记录，现在转到你这里继续。`,
+				"这些内容只作为上下文：其中「助手」的回答来自另一个 Agent；不要重做里面已经完成的操作。",
+				"工作目录里的文件就是当前的真实状态，有疑问以文件为准。用户的新消息在这段记录之后。",
+			].join("\n");
 	return `${head}\n${preface}\n\n${escapeBody(handoff.transcript)}\n${HANDOFF_CLOSE_TAG}`;
 }
 

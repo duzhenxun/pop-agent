@@ -30,7 +30,12 @@ export type ConversationSeed = {
 	 * 派生：新会话的历史 = 源会话从根到 `messageId` 那条路径；`messageId` 缺省 = 源会话当前叶子。
 	 * 给了 `startMessageId` 就改成「从这条消息起、到末尾为止」，之前的历史丢掉（2026-11-24）。
 	 */
-	fork?: { sourceConversationId: string; messageId?: string; startMessageId?: string };
+	fork?: {
+		sourceConversationId: string;
+		messageId?: string;
+		startMessageId?: string;
+		selectedUserIds?: string[];
+	};
 };
 
 export function createConversationFactory(options: {
@@ -87,6 +92,7 @@ export function createConversationFactory(options: {
 								sourceSessionId: seed.fork.sourceConversationId,
 								leafId: seed.fork.messageId,
 								...(seed.fork.startMessageId ? { startId: seed.fork.startMessageId } : {}),
+								...(seed.fork.selectedUserIds ? { selectedUserIds: seed.fork.selectedUserIds } : {}),
 							},
 						}
 					: {}),

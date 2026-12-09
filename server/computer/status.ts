@@ -4,7 +4,9 @@
  * 探测只做 hello 握手（不触发任何操作，也不会弹授权框）。
  */
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { HelperClient, type HelloResult } from "./helper-client.js";
+import { resolveHelperCapabilities, type HelperCapabilities } from "./protocol.js";
 import { cliCommand, skillDir, skillEnabled } from "./skill.js";
 import {
 	findHelperApp,
@@ -16,32 +18,35 @@ import {
 } from "./paths.js";
 
 export type ComputerStatus = {
-	/** 服务进程所在平台：前端据此决定「不可用」时给哪种文案（Windows 是「敬请期待」） */
+	/** 服务进程所在平台：前端据此切换 macOS / Windows 专属状态与指引文案 */
 	platform: NodeJS.Platform;
-	/** 这个平台**将来会做**、但现在还没有（Windows）：面板显示「敬请期待」而不是报错 */
+	/** 预留标志：当前 macOS 与 Windows 均已接入架构，其它未支持平台为 false */
 	comingSoon: boolean;
-	/** macOS 且找得到内嵌二进制或旧版 helper（socket / .app）时可用 */
+	/** 当前平台已实现且本机驱动（.app / socket / 内置 exe）就绪 */
 	supported: boolean;
-	/** 实际走的传输；前端 / 日志据此判断是内嵌还是旧 .app */
+	/** 是否需要系统隐私权限开关（macOS TCC 需要辅助功能+录屏；Windows 免手动授权） */
+	requiresPrivacyGrants: boolean;
+	/** 实际走的传输：Windows 为 stdio，macOS 视是否内嵌走 stdio 或 socket */
 	transport: HelperTransport;
-	/** 内嵌二进制路径（找不到为 null） */
+	/** 内嵌/单文件二进制路径（找不到为 null） */
 	binary: string | null;
 	helper: { installed: boolean; path: string | null };
 	running: boolean;
 	helperVersion: string | null;
-	permissions: { accessibility: boolean; screenRecording: boolean } | null;
+	/** helper 声明的能力集（UIA / Accessibility / 视觉兜底 / OCR / 浮窗） */
+	capabilities: HelperCapabilities | null;
+	permissions: {
+		accessibility: boolean;
+		screenRecording: boolean;
+		uipiRestricted?: boolean;
+	} | null;
 	/** 探测失败的原因（运行中时为 null） */
 	error: string | null;
-	/**
-	 * 没装时给前端的安装指引（装了就是 null）。
-	 *
-	 * 2026-11-24 恢复了这条路：电脑控制用**用户自己装的 Agent Computer.app**，
-	 * 不内嵌进 PopAgent（那个方案用户否了 —— 两件东西的版本 / 签名 / 权限捆在一起不好管）。
-	 * 不做自动安装：.app 不在 npm 包里，而且没有开发者签名，首次必须用户右键确认。
-	 */
+	/** 没装驱动时给前端的安装指引（装了或不支持平台为 null） */
 	install: {
+		artifactName: string;
 		downloadUrl: string;
-		/** 没开发者证书 → Gatekeeper 会拦，第一次要右键「打开」 */
+		/** macOS 未签名 .app 需到「隐私与安全性」点仍要打开；Windows exe 无需此步 */
 		requiresRightClickOpen: boolean;
 		/** 面板上按顺序展示的步骤 */
 		steps: string[];
@@ -51,14 +56,20 @@ export type ComputerStatus = {
 
 export const STATUS_CLIENT_NAME = "pop-agent";
 
+export type ProbeHelperResult = { running: true; hello: HelloResult } | { running: false; error: string };
+
 export async function probeHelper(
 	timeoutMs = 1500,
-): Promise<{ running: true; hello: HelloResult } | { running: false; error: string }> {
-	const binary = helperBinaryPath();
+	options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; home?: string },
+): Promise<ProbeHelperResult> {
+	const env = options?.env ?? process.env;
+	const platform = options?.platform ?? process.platform;
+	const home = options?.home ?? homedir();
+	const binary = helperBinaryPath(env, platform, home);
 	const client = new HelperClient({
-		socketPath: socketPath(),
+		socketPath: socketPath(env, home, platform),
 		binaryPath: binary,
-		transport: helperTransport(process.env, binary),
+		transport: helperTransport(env, binary, platform),
 		clientName: STATUS_CLIENT_NAME,
 		session: { sessionId: "status-probe", turnId: null },
 	});
@@ -110,59 +121,61 @@ export async function requestComputerAccess(
 }
 
 /**
- * 某个平台上「电脑控制」的可用形态 —— **纯函数**，单测据此锁住三种平台的分支，
- * 不用真的在 Windows 上跑一遍。
+ * 某个平台上「电脑控制」的可用形态 —— **纯函数**，单测据此锁住各平台分支。
  *
- * - macOS：实现了（能不能用还要看 helper 二进制与权限，由 `getComputerStatus` 继续探）；
- * - Windows：**还没做**（2026-11-24 用户决定：先不做，界面显示「敬请期待」），
- *   所以这里给 `comingSoon`，让面板显示"还没上线"而不是"这台机器不支持"；
- * - 其它（Linux 等）：没有任何实现，也不承诺。
+ * - macOS：原生 Swift `Agent Computer.app`，需要系统 TCC 辅助功能 + 屏幕录制授权；
+ * - Windows：内置 / 单文件 Rust `agent-computer.exe`（`--stdio`，UIA + 视觉兜底），免 TCC 授权；
+ * - 其它（Linux 等）：暂不支持。
  */
 export function computerControlMode(platform: NodeJS.Platform): {
 	supported: boolean;
 	comingSoon: boolean;
+	requiresPrivacyGrants: boolean;
 } {
-	if (platform === "darwin") return { supported: true, comingSoon: false };
-	if (platform === "win32") return { supported: false, comingSoon: true };
-	return { supported: false, comingSoon: false };
+	if (platform === "darwin") return { supported: true, comingSoon: false, requiresPrivacyGrants: true };
+	if (platform === "win32") return { supported: true, comingSoon: false, requiresPrivacyGrants: false };
+	return { supported: false, comingSoon: false, requiresPrivacyGrants: false };
 }
 
-export async function getComputerStatus(): Promise<ComputerStatus> {
-	const platform = process.platform;
+export async function getComputerStatus(options?: {
+	platform?: NodeJS.Platform;
+	env?: NodeJS.ProcessEnv;
+	home?: string;
+	probe?: () => Promise<ProbeHelperResult>;
+}): Promise<ComputerStatus> {
+	const platform = options?.platform ?? process.platform;
+	const env = options?.env ?? process.env;
+	const home = options?.home ?? homedir();
 	const mode = computerControlMode(platform);
 	const darwin = platform === "darwin";
-	/**
-	 * 只用**用户自己装的 Agent Computer.app**（2026-11-24 用户拍定：不搞内嵌 helper）。
-	 * `helperBinaryPath()` 留着只为开发态 / `AGENT_COMPUTER_BINARY` 调试；打包后它必然是 null，
-	 * 于是 `transport` 会落到 socket，走的还是那份 .app。
-	 */
-	const binary = mode.supported ? helperBinaryPath() : null;
-	const appPath = darwin ? findHelperApp() : null;
-	const transport = helperTransport(process.env, binary);
+	const win32 = platform === "win32";
+
+	const binary = mode.supported ? helperBinaryPath(env, platform, home) : null;
+	const appPath = darwin ? findHelperApp(env, home) : null;
+	const transport = helperTransport(env, binary, platform);
 	const installed = binary !== null || appPath !== null;
-	const supported = mode.supported && (installed || existsSync(socketPath()));
-	const probe = supported
-		? await probeHelper()
+	const hasDarwinSocket = darwin && existsSync(socketPath(env, home, platform));
+	const supported = mode.supported && (installed || hasDarwinSocket);
+
+	const runProbe = options?.probe ?? (() => probeHelper(1500, { env, platform, home }));
+	const probe: ProbeHelperResult = supported
+		? await runProbe()
 		: {
-				running: false as const,
-				error: mode.comingSoon
-					? null // Windows 不是“出错”，是“还没做”：由前端按 comingSoon 显示「敬请期待」
-					: darwin
-						? "没找到 Agent Computer.app（也没连上它的 socket）"
-						: "电脑控制目前只支持 macOS",
+				running: false,
+				error: darwin
+					? "没找到 Agent Computer.app（也没连上它的 socket）"
+					: win32
+						? "未找到 Windows 驱动 agent-computer.exe（可一键安装或由桌面安装包内置）"
+						: "电脑控制目前支持 macOS 与 Windows",
 			};
 	const hello = probe.running ? probe.hello : null;
-	return {
-		platform,
-		comingSoon: mode.comingSoon,
-		supported,
-		transport,
-		binary,
-		/** 没装（且是 macOS）：给前端的安装指引；Windows / 其它平台不给 */
-		install:
-			darwin && !installed && !probe.running
+
+	const install: ComputerStatus["install"] =
+		!installed && !probe.running
+			? darwin
 				? {
-						downloadUrl: helperDownloadUrl(),
+						artifactName: "Agent Computer.app",
+						downloadUrl: helperDownloadUrl(env, "darwin"),
 						requiresRightClickOpen: true,
 						steps: [
 							"下载 Agent Computer.zip，解压后把 Agent Computer.app 拖进「应用程序」",
@@ -170,16 +183,43 @@ export async function getComputerStatus(): Promise<ComputerStatus> {
 							"打开后按窗口提示勾上「辅助功能」和「屏幕录制」；要用语音输入，再给「麦克风」与「语音识别」",
 						],
 					}
-				: null,
+				: win32
+					? {
+							artifactName: "agent-computer.exe",
+							downloadUrl: helperDownloadUrl(env, "win32"),
+							requiresRightClickOpen: false,
+							steps: [
+								"点下方「一键安装」下载单文件驱动 agent-computer.exe 到本机 %LOCALAPPDATA%\\AgentComputer（桌面安装包正式内置后无需手动安装）",
+								"Windows 无需像 macOS 那样在系统设置里勾选辅助功能或录屏权限，就绪后直接可用",
+								"如需操控以管理员身份运行的窗口，请以管理员身份启动 PopAgent（受 Windows UIPI 安全边界保护）",
+							],
+						}
+					: null
+			: null;
+
+	const permissions = hello
+		? {
+				accessibility: win32 ? (hello.permissions?.accessibility ?? true) : hello.permissions?.accessibility === true,
+				screenRecording: win32
+					? (hello.permissions?.screenRecording ?? true)
+					: hello.permissions?.screenRecording === true,
+				...(win32 ? { uipiRestricted: hello.permissions?.uipiRestricted ?? true } : {}),
+			}
+		: null;
+
+	return {
+		platform,
+		comingSoon: mode.comingSoon,
+		supported,
+		requiresPrivacyGrants: mode.requiresPrivacyGrants,
+		transport,
+		binary,
+		install,
 		helper: { installed, path: binary ?? appPath },
 		running: probe.running,
 		helperVersion: hello?.helperVersion ?? null,
-		permissions: hello
-			? {
-					accessibility: hello.permissions?.accessibility === true,
-					screenRecording: hello.permissions?.screenRecording === true,
-				}
-			: null,
+		capabilities: resolveHelperCapabilities(hello, platform),
+		permissions,
 		error: probe.running ? null : probe.error,
 		skill: { enabled: skillEnabled(), dir: skillDir(), cli: cliCommand() },
 	};

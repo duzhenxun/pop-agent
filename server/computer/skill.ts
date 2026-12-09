@@ -47,8 +47,8 @@ export function skillDir(): string {
  */
 function nodeCommand(): string {
 	const execPath = process.execPath;
-	// 极少数情况下 cli 被 electron 主进程模块间接调用：那时的 execPath 是 Electron，不能用
-	return typeof execPath === "string" && /(^|\/)node(\.exe)?$/.test(execPath) ? shellQuote(execPath) : "node";
+	// 极少数情况下 cli 被宿主主进程模块间接调用：那时的 execPath 不是 node，不能用
+	return typeof execPath === "string" && /(^|[\\/])node(\.exe)?$/i.test(execPath) ? shellQuote(execPath) : "node";
 }
 
 /** 生成 CLI 的命令前缀：编译后用 node 直接跑 cli.js；开发环境（.ts）用 tsx */
@@ -60,7 +60,9 @@ export function cliCommand(): string {
 }
 
 function shellQuote(text: string): string {
-	return /^[A-Za-z0-9_/.:@-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`;
+	if (/^[A-Za-z0-9_/.:@\\-]+$/.test(text)) return text;
+	if (process.platform === "win32") return `"${text.replace(/"/g, '\\"')}"`;
+	return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
 export function skillEnabled(): boolean {
@@ -112,9 +114,66 @@ export function regenerateSkill(): { cli: string; enabled: boolean; file: string
 	return { cli, enabled, file };
 }
 
-export function renderSkill(cli: string): string {
-	return SKILL_TEMPLATE.replaceAll("{{CLI}}", cli);
+export function renderSkill(cli: string, platform: NodeJS.Platform = process.platform): string {
+	const template = platform === "win32" ? WIN_SKILL_TEMPLATE : SKILL_TEMPLATE;
+	return template.replaceAll("{{CLI}}", cli);
 }
+
+const WIN_SKILL_TEMPLATE = [
+	"---",
+	"name: agent-computer",
+	"description: 电脑控制（computer control）——替用户在本机 Windows 应用里动手操作（优先 UIA 编号元素树，自绘界面自动用截图视觉兜底；支持点击、输入、快捷键、粘贴、滚动拖拽与等待变化）。触发词，任一命中就应当使用：电脑控制、电脑操作、操控电脑、操作电脑、操作桌面、桌面自动化、帮我操作电脑、帮我在电脑上、帮我点、帮我点一下、点这个按钮、点一下这里、帮我打开某个软件并完成步骤、帮我在这个 App 里填写、帮我提交、帮我发消息、帮我发文件、帮我导出、帮我保存、模拟鼠标键盘、自动点击、自动填写、帮我走一遍流程。Use when 用户要求你替他在真实的应用界面里执行动作（而不是写代码或查资料），或直接说「电脑控制」这类话。",
+	"---",
+	"",
+	MANAGED_MARKER,
+	"",
+	"# 电脑控制（Windows）",
+	"",
+	"通过本机的 `agent-computer.exe`（UIA 优先 + 截图视觉兜底）操作 Windows 桌面应用。所有命令都在终端执行，输出为 JSON。",
+	"",
+	"```bash",
+	"{{CLI}} <命令> [参数]",
+	"```",
+	"",
+	"## 标准流程",
+	"",
+	"1. `{{CLI}} status`：确认 `running` 为 true（Windows 免系统隐私授权弹窗；若目标窗口以管理员权限运行，普通进程会触发 UIPI 限制 `elevatedTarget`）。",
+	"2. `{{CLI}} apps`：列出可操作的桌面窗口与应用，记下目标应用名。",
+	'3. `{{CLI}} observe <应用>`：返回 `result.text`（UIA 编号元素树，如 `#12 Button "保存"`）和 `result.screenshot.path`（窗口截图，可用 read 工具查看）。',
+	'4. 优先按编号操作：`click <应用> --element 12`，`type <应用> "文字" --element 5`，`keys <应用> ctrl+s`（也支持跨平台写法 `mod+s`）。',
+	"5. 当自绘界面（如微信、Canvas、游戏）导致 UIA 节点很少或返回 `visionFallbackRecommended: true` 时，读取 `result.screenshot.path` 看图，结合 `click <应用> --x X --y Y`（截图像素坐标）、`paste` 和 `keys` 完成操作。",
+	"6. 中文输入优先用 `paste <应用> \"文字\" --format text`，避免输入法干扰；每次关键交互后用 `wait` 或再次 `observe` 确认结果。",
+	"7. 任务结束后执行 `{{CLI}} finish`。",
+	"",
+	"## 命令速查",
+	"",
+	"| 命令 | 作用 |",
+	"|---|---|",
+	"| `status` | 驱动是否就绪、版本与能力集 |",
+	"| `apps` | 列出窗口与应用（运行中的排前面） |",
+	"| `observe <应用> [--full]` | 读取 UIA 编号树 + 窗口截图；`--full` 返回完整树 |",
+	"| `click <应用> --element N [--button left\\|right] [--times 2]` | 按编号点击（UIA Invoke 优先，坐标兜底） |",
+	"| `click <应用> --x X --y Y` | 按截图像素坐标点击（UIA 拿不到元素时用） |",
+	'| `type <应用> "文字" [--element N]` | 输入文字（UIA ValuePattern 优先） |',
+	"| `keys <应用> <组合键>` | 按键，如 `ctrl+s`、`ctrl+f`、`Return`、`alt+F4`（`mod+` 自动映射为 `ctrl+`） |",
+	'| `fill <应用> --element N --value "值"` | 直接替换输入框内容 |',
+	'| `paste <应用> "文本" [--format text\\|markdown\\|html]` | 剪贴板粘贴中文/长文本（自动恢复原剪贴板） |',
+	"| `scroll <应用> up\\|down\\|left\\|right [--element N] [--pages 2]` | 滚动 |",
+	"| `drag <应用> --from X,Y --to X,Y` | 拖拽（截图像素坐标） |",
+	'| `invoke <应用> --element N --name "Invoke"` | 执行 UIA 控件动作 |',
+	"| `wait <应用> --until X [--text T] [--element N] [--timeout 10]` | 等待：`text_appears`、`text_gone`、`element_changes`、`new_window`、`settled`、`any_change` |",
+	"| `preview on\\|off` | 显示或隐藏实时预览浮窗 |",
+	"| `finish` | 结束本次操作会话 |",
+	"",
+	"## 规则",
+	"",
+	"- **不要输入密码。** 遇到密码框（`IsPassword`）helper 会拒绝输入，请让用户自己在界面里输入。",
+	"- **涉及发送消息、付款、删除、提交订单等不可撤销的动作，先向用户确认再点。**",
+	"- 遇到管理员提权窗口返回 `elevatedTarget` 时，不要反复重试，直接告知用户该窗口受 Windows UIPI 保护。",
+	"- 应用正在被用户操作（错误 `userActive` / `userTookOver`）时，等几秒再试或提醒用户放开键鼠。",
+	"- 错误 JSON 里的 `retryable` 为 true 才可以重试；`timedOut` 时先 `observe` 确认是否已生效。",
+	"",
+].join("\n");
 
 const SKILL_TEMPLATE = [
 	"---",

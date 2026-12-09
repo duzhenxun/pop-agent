@@ -12,23 +12,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { connect, type Socket } from "node:net";
 import { FrameDecoder, encodeFrame } from "./framing.js";
 import type { HelperTransport } from "./paths.js";
+import { CLIENT_API_VERSION, type HelloResult } from "./protocol.js";
 
-/** 客户端说的 API 版本（hello.clientApiVersion）；与 helper 不一致时拒绝继续。
- *  与原版 `agent-computer-turbo` 对齐（见 helper/agent-computer/README.md）。 */
-export const CLIENT_API_VERSION = "turbo-1";
+export { CLIENT_API_VERSION, type HelloResult };
 export const DEFAULT_DEADLINE_MS = 120_000;
 const HELLO_TIMEOUT_MS = 5_000;
 /** 需要经过 helper 安全与审批检查的请求：helper 可能弹确认框，本地超时要多等一段 */
 const GATED_REQUESTS = new Set(["observeApp", "act", "appCommands", "waitFor"]);
 const APPROVAL_ALLOWANCE_MS = 120_000;
 const LOCAL_GRACE_MS = 5_000;
-
-export type HelloResult = {
-	serverApiVersion?: string;
-	helperVersion?: string;
-	pid?: number;
-	permissions?: { accessibility?: boolean; screenRecording?: boolean };
-};
 
 export type HelperSession = {
 	sessionId: string;

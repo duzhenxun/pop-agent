@@ -510,12 +510,12 @@
 	display: flex;
 	align-items: center;
 	justify-content: flex-start;
-	gap: 1px;
+	gap: 5px;
 	width: 100%;
 	max-width: 100%;
 	min-width: 0;
-	/* 贴着输入框上沿并左对齐框边：不再多留左内边距，让首颗图标与输入框和建议胶囊左缘齐平 */
-	padding: 1px 4px 0 0;
+	/* 贴着输入框下沿并左对齐框边：不再多留左内边距，让首颗图标与输入框左缘齐平 */
+	padding: 0 4px 2px 0;
 	flex-wrap: nowrap;
 	overflow-x: auto;
 	overflow-y: hidden;
@@ -528,11 +528,9 @@
 	gap: 1px;
 }
 
-/* 带上每一颗：没有底色、没有边框，是「一条文字」而不是「一个按钮」。
-   统一较轻的小号字与紧凑内边距，让整排（含中文标签与快捷短语）在视觉上与最前面的项目名一致。 */
+/* 带上左侧工具/状态项：没有底色、没有边框，是「一条文字」而不是「一个按钮」。 */
 .composer-topbar .tool-chip,
-.composer-topbar .new-scope-chip,
-.composer-topbar .quick-chip {
+.composer-topbar .new-scope-chip {
 	background: transparent;
 	border-color: transparent;
 	border-radius: 6px;
@@ -546,6 +544,22 @@
 	font-size: clamp(11px, calc(var(--chat-ui-font-size, 12px) * 0.785), 13.5px);
 }
 
+/* 快捷短语（点击即发，如「继续」「部署」）：用紧凑按钮样式，一眼可辨可点击且与同排等高对齐 */
+.composer-topbar .quick-chip {
+	background: color-mix(in srgb, var(--bg-elev) 85%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--border-strong) 60%, var(--border));
+	border-radius: 6px;
+	gap: 3px;
+	height: auto;
+	padding: 1px 8px;
+	line-height: 1.35;
+	white-space: nowrap;
+	flex: none;
+	color: var(--text-dim);
+	font-size: clamp(11px, calc(var(--chat-ui-font-size, 12px) * 0.785), 13.5px);
+	box-shadow: 0 1px 0 color-mix(in srgb, var(--border) 60%, transparent);
+}
+
 .composer-topbar .model-trigger {
 	gap: 3px;
 	/* 模型名字比同排小一档：它是这一整行里最长的单个词（「DeepSeek Flash」桌面 111px、手机 111px），
@@ -556,6 +570,7 @@
 }
 
 .composer-topbar .new-scope-icon,
+.composer-topbar .model-trigger-icon,
 .composer-topbar .composer-template-icon {
 	width: 12px;
 	height: 12px;
@@ -569,12 +584,21 @@
 	font-size: 10.5px;
 }
 
-/* 悬停：才浮出一层淡底，让人知道它能点 */
+/* 悬停：左侧文字浮出淡底；快捷短语按钮高亮边框与底色 */
 .composer-topbar .tool-chip:hover,
-.composer-topbar .new-scope-chip:hover,
-.composer-topbar .quick-chip:hover:not(:disabled) {
+.composer-topbar .new-scope-chip:hover {
 	background: color-mix(in srgb, var(--accent) 9%, transparent);
 	color: var(--text);
+}
+
+.composer-topbar .quick-chip:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+	color: var(--text);
+}
+
+.composer-topbar .quick-chip:active:not(:disabled) {
+	transform: translateY(0.5px);
 }
 
 /* 快捷指令里那颗「编辑」：原先用虚框表示「它不是一条短语」，
@@ -633,7 +657,8 @@
 	transform: translateY(1px);
 }
 
-/* 「提示词」按钮前的线性 SVG 图标：尺寸与同排文件夹 / 分支图标（13×13）一致 */
+/* 「提示词」与「模型」按钮前的线性 SVG 图标：尺寸与同排文件夹 / 分支图标（13×13）一致 */
+.model-trigger-icon,
 .composer-template-icon {
 	display: inline-flex;
 	align-items: center;
@@ -644,6 +669,7 @@
 	opacity: 0.85;
 }
 
+.model-trigger-icon svg,
 .composer-template-icon svg {
 	display: block;
 	width: 100%;

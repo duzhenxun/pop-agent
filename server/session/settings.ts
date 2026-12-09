@@ -36,14 +36,14 @@ const BUILTIN_PHRASE_EN = new Map(DEFAULT_QUICK_PHRASES.map((phrase) => [phrase.
 /**
  * 「想想」参数上下限。
  * 条数上限跟 `MAX_ACTIONS`（5）对齐：再多也只会被截掉，界面就别给出会落空的选择。
- * 超时给到 3 分钟：慢模型 + 长上下文时 20 秒确实会不够。
+ * 超时给到 3 分钟：默认 10 秒，慢模型 + 长上下文时可按需调大。
  */
 const MIN_THINK_COUNT = 1;
 const MAX_THINK_COUNT = 5;
 const DEFAULT_THINK_COUNT = 5;
 const MIN_THINK_TIMEOUT_SEC = 5;
 const MAX_THINK_TIMEOUT_SEC = 180;
-const DEFAULT_THINK_TIMEOUT_SEC = 20;
+const DEFAULT_THINK_TIMEOUT_SEC = 10;
 
 /**
  * 外观字号的合法区间：与 `web/src/font-scale.ts` 保持一致（2–30px，且**只收双数**）。

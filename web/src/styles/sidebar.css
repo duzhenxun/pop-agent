@@ -438,6 +438,56 @@
 	padding: 0 1px;
 }
 
+.sidebar-search-loading {
+	color: var(--accent);
+	opacity: 0.85;
+}
+
+.sidebar-search-snippet {
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--text-dim);
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	word-break: break-word;
+}
+
+.sidebar-search-role {
+	display: inline-block;
+	margin-right: 5px;
+	padding: 0 4px;
+	border-radius: 4px;
+	font-size: 10px;
+	line-height: 1.45;
+	font-weight: 500;
+	vertical-align: baseline;
+	background: color-mix(in srgb, var(--border) 55%, transparent);
+	color: var(--text-dim);
+}
+
+.sidebar-search-role-user {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+}
+
+.sidebar-search-meta-right {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+}
+
+.sidebar-search-fuzzy {
+	padding: 0 4px;
+	border-radius: 4px;
+	font-size: 10px;
+	line-height: 1.45;
+	color: var(--text-faint);
+	border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
 /* ---- 多选时抬头里的「已选 N 条 · 归档 · 删除 · ✕」----
  * 出现的条件是「有选中」，位置紧跟在「项目管理」后面（用户 2026-10-29：「不用右键也能操作」）。
  * 宽度很紧，所以：条数用胶囊、两个动作只用两个字、✕ 借用 `.sidebar-icon` 的 22×20。 */
@@ -1002,7 +1052,8 @@
 	cursor: grabbing;
 }
 
-:root[data-shell] .sidebar-drag {
+/* 只在 macOS 桌面壳（Overlay 标题栏）显示：Windows/Linux 有原生标题栏和菜单栏，顶部没有浮空红绿灯，不需要这 33px 占位 */
+:root[data-shell="desktop-mac"] .sidebar-drag {
 	display: block;
 	flex: none;
 	height: var(--appbar-h, 33px);
@@ -1024,4 +1075,11 @@
 	display: flex;
 	/* 与 `.sidebar` 的 8px gap 叠起来略大一点，视觉上跟「项目管理」那一行分得开 */
 	padding-bottom: 2px;
+}
+
+/* Windows / Linux 桌面壳没有红绿灯占位行：品牌行直接顶到最上方，并与右侧 `.appbar` 等高居中对齐 */
+:root[data-shell="desktop"] .sidebar-brand {
+	min-height: var(--appbar-h, 33px);
+	padding-top: 0;
+	padding-bottom: 0;
 }
