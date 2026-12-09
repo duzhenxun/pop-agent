@@ -154,9 +154,25 @@
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
+	flex-wrap: nowrap;
 	gap: 6px;
 	margin-top: 4px;
 	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	touch-action: pan-x;
+	scrollbar-width: none;
+}
+
+.msg-user-foot::-webkit-scrollbar {
+	display: none;
+}
+
+.msg-user-foot > * {
+	flex: none;
+	white-space: nowrap;
 }
 
 /* 「从此处编辑 / 复制」**常显**（用户 2026-10-30：「你给它显示出来吧」）。
@@ -745,6 +761,7 @@
 .msg-foot {
 	display: flex;
 	align-items: center;
+	flex-wrap: nowrap;
 	gap: 10px;
 	margin-top: 8px;
 	padding-top: 6px;
@@ -753,6 +770,25 @@
 	color: var(--text-faint);
 	font-size: calc(var(--chat-ui-font-size, 12px) * 0.8966);
 	min-width: 0;
+	max-width: 100%;
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	touch-action: pan-x;
+	scrollbar-width: none;
+}
+
+.msg-foot::-webkit-scrollbar {
+	display: none;
+}
+
+.msg-foot > * {
+	flex: none;
+	white-space: nowrap;
+}
+
+.msg-foot > .topbar-spacer {
+	flex: 1 0 8px;
 }
 
 /* 用量行：`[in]18K [out]404 [cache]35K $0.04` —— 每项 = 一颗小词标 + 缩写数字。
@@ -849,18 +885,15 @@
 
 @media (max-width: 600px) {
 	.msg-foot {
-		/* 手机上这一行要塞下「用量 · 复制 · 时间」三样，间距全收紧一号 */
-		gap: 4px 6px;
+		/* 手机上这一行保持单行不折行，放不下左右滑动 */
+		gap: 6px;
 		font-size: calc(var(--chat-ui-font-size, 12px) * 0.7931);
-		/* 极窄屏（≤360）实在装不下时仍优雅换行，不会把时间挤出屏幕 */
-		flex-wrap: wrap;
+		flex-wrap: nowrap;
 	}
 	.msg-usage {
-		flex: 1 1 auto;
-		min-width: 0;
+		flex: none;
 		gap: 5px;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		overflow: visible;
 	}
 
 	.msg-usage-item {

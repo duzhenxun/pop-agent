@@ -1,0 +1,211 @@
+/* 会话分享对话框（全引擎通用：免密只读链接 + 单文件 HTML 下载） */
+.modal-backdrop.share-backdrop {
+	/* 显式压过 overlay.css 后导入的 `.modal-backdrop`（z-index: 50）以及各类浮层提示 */
+	z-index: 70;
+}
+
+.share-dialog {
+	width: min(560px, calc(100vw - 24px));
+	max-height: min(84vh, 720px);
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 16px 18px;
+}
+
+.share-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 15px;
+}
+
+.share-field {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.share-label {
+	font-size: 12px;
+	color: var(--text-dim);
+}
+
+.share-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	color: var(--text);
+	padding: 6px 10px;
+	font: inherit;
+	font-size: 13px;
+}
+
+.share-input:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+.share-checks {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	font-size: 13px;
+	color: var(--text);
+}
+
+.share-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	cursor: pointer;
+}
+
+.share-actions-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.share-expiry {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12.5px;
+	color: var(--text-dim);
+	margin-right: auto;
+}
+
+.share-expiry select {
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	background: var(--bg);
+	color: var(--text);
+	padding: 4px 8px;
+	font: inherit;
+	font-size: 12.5px;
+}
+
+.share-created {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+	background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.share-created-head {
+	font-size: 12.5px;
+	color: color-mix(in srgb, var(--accent) 85%, var(--text));
+	font-weight: 500;
+}
+
+.share-created-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.share-created-row a.btn {
+	text-decoration: none;
+}
+
+.share-list-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	border-top: 1px solid var(--border);
+	padding-top: 10px;
+}
+
+.share-list-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.share-list-count {
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--bg-elev);
+	border: 1px solid var(--border);
+	font-size: 11px;
+	font-weight: 500;
+}
+
+.share-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 220px;
+	overflow: auto;
+}
+
+.share-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: 9px;
+	background: var(--bg);
+}
+
+.share-row.is-expired {
+	opacity: 0.65;
+}
+
+.share-row-main {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.share-row-title {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.share-tag-expired {
+	flex: none;
+	font-size: 11px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--red) 14%, transparent);
+	color: var(--red);
+}
+
+.share-row-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	font-size: 11.5px;
+	color: var(--text-dim);
+	margin-top: 2px;
+}
+
+.share-row-ops {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+}
+
+.share-row-ops a.btn {
+	text-decoration: none;
+}

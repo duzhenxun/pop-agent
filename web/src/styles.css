@@ -29,6 +29,8 @@
 @import "./styles/skills-market.css";
 @import "./styles/chat.css";
 @import "./styles/ephemeral.css";
+@import "./styles/handoff.css";
+@import "./styles/share-dialog.css";
 @import "./styles/action-suggestions.css";
 @import "./styles/newchat.css";
 @import "./styles/new-session.css";

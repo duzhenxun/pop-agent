@@ -16,12 +16,15 @@ import {
 	revokePairedDevice,
 	revokeWebSession,
 	saveRelayConfig,
+	testRelayLatency,
 	type PairedDevice,
 	type PairingTicket,
+	type RelayLatencyResult,
 	type RelayStatus,
 	type WebSession,
 } from "../access-password.ts";
-import { useT } from "../use-language.ts";
+import { formatDeviceCountry, latencyTone, resolveRelayColo } from "../relay-geo.ts";
+import { useLanguage, useT } from "../use-language.ts";
 
 function qrSvg(text: string): string {
 	const qr = qrcode(0, "M");
@@ -69,6 +72,7 @@ export function DevicePairingSettings({
 	onActivityChanged?: () => void;
 }) {
 	const t = useT();
+	const { language } = useLanguage();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
@@ -81,6 +85,8 @@ export function DevicePairingSettings({
 	const [customRelayUrl, setCustomRelayUrl] = useState("");
 	const [showAdvanced, setShowAdvanced] = useState(false);
 	const [relayBusy, setRelayBusy] = useState(false);
+	const [pingBusy, setPingBusy] = useState(false);
+	const [lastLatencyDetail, setLastLatencyDetail] = useState<RelayLatencyResult | null>(null);
 	const [ticket, setTicket] = useState<PairingTicket | null>(null);
 	const [remainingSec, setRemainingSec] = useState(0);
 	const [busy, setBusy] = useState(false);
@@ -128,6 +134,25 @@ export function DevicePairingSettings({
 		loadRelay();
 	}, [loadDevices, loadWebSessions, loadRelay]);
 
+	// 面板开启且公网中继启用期间：定时静默刷新中继地区、机房与实时延迟，并监听网络恢复/切回前台
+	useEffect(() => {
+		if (!relay?.enabled) return;
+		const timer = setInterval(() => {
+			loadRelay();
+		}, 5000);
+		const onOnline = () => loadRelay();
+		const onVisible = () => {
+			if (document.visibilityState === "visible") loadRelay();
+		};
+		window.addEventListener("online", onOnline);
+		document.addEventListener("visibilitychange", onVisible);
+		return () => {
+			clearInterval(timer);
+			window.removeEventListener("online", onOnline);
+			document.removeEventListener("visibilitychange", onVisible);
+		};
+	}, [relay?.enabled, loadRelay]);
+
 	// 二维码展示期间：1 秒更新倒计时，每 3 秒静默轮询一次设备列表以感知扫码成功
 	useEffect(() => {
 		if (!ticket) return;
@@ -159,6 +184,7 @@ export function DevicePairingSettings({
 
 	const toggleRelay = async (enable: boolean) => {
 		setRelayBusy(true);
+		setLastLatencyDetail(null);
 		const targetUrl = customRelayUrl.trim() || relay?.defaultRelayUrl || undefined;
 		const result = await saveRelayConfig({
 			enabled: enable,
@@ -175,11 +201,52 @@ export function DevicePairingSettings({
 			onToast(t("已断开公网中继连接", "Disconnected from public relay"));
 			return;
 		}
+		// 建连后 registered 帧与首包心跳 RTT 会在几十毫秒内回包，稍后补刷一次确保地区/机房/延迟立即可见
+		setTimeout(() => loadRelay(), 350);
 		onToast(
 			result.connected
 				? t("已连上公网中继，公网访问网址已生成", "Connected to public relay — web URL ready")
 				: t("正在后台重连公网中继（请确认中继服务已上线）", "Connecting to public relay in background"),
 		);
+	};
+
+	const runLatencyTest = async () => {
+		if (pingBusy) return;
+		setPingBusy(true);
+		const result = await testRelayLatency();
+		setPingBusy(false);
+		if (!result.ok) {
+			if (result.status) setRelay(result.status);
+			onToast(result.error);
+			return;
+		}
+		setRelay(result.status);
+		setLastLatencyDetail(result);
+		const deviceText = result.status.country ? formatDeviceCountry(result.status.country, language) : null;
+		const coloInfo = result.status.colo ? resolveRelayColo(result.status.colo, language) : null;
+		const routeSummary =
+			deviceText && coloInfo
+				? `${deviceText} → ${coloInfo.shortLabel}`
+				: coloInfo
+					? coloInfo.shortLabel
+					: deviceText;
+		const jitterPart =
+			result.jitterMs !== null && result.minRttMs !== null && result.maxRttMs !== null
+				? t(
+						`（${result.minRttMs}-${result.maxRttMs}ms，抖动 ${result.jitterMs}ms）`,
+						` (${result.minRttMs}-${result.maxRttMs}ms, jitter ${result.jitterMs}ms)`,
+					)
+				: "";
+		if (result.reconnected && routeSummary) {
+			onToast(
+				t(
+					`网络已同步：${routeSummary} · ${result.rttMs}ms${jitterPart}`,
+					`Route updated: ${routeSummary} · ${result.rttMs}ms${jitterPart}`,
+				),
+			);
+		} else if (result.rttMs !== null) {
+			onToast(t(`延迟 ${result.rttMs}ms${jitterPart}`, `Latency ${result.rttMs}ms${jitterPart}`));
+		}
 	};
 
 	const generate = async () => {
@@ -293,13 +360,66 @@ export function DevicePairingSettings({
 	})();
 
 	const showPublicUrl = Boolean(relay?.enabled && relay.publicUrl);
+	const isRelayConnected = Boolean(relay?.enabled && relay.state === "connected");
+	const deviceCountryText = relay?.country ? formatDeviceCountry(relay.country, language) : null;
+	const relayColoInfo = relay?.colo ? resolveRelayColo(relay.colo, language) : null;
+	const rttMs = relay?.rttMs ?? null;
+	const latencyTitle = (() => {
+		const base = t("点击重测延迟并同步当前网络与机房（仅发心跳，不走下载流量）", "Click to re-test latency & sync route (ping only, no download)");
+		if (
+			lastLatencyDetail &&
+			lastLatencyDetail.minRttMs !== null &&
+			lastLatencyDetail.maxRttMs !== null &&
+			lastLatencyDetail.jitterMs !== null
+		) {
+			return `${base}\n${t(
+				`最近测速：最小 ${lastLatencyDetail.minRttMs}ms / 最大 ${lastLatencyDetail.maxRttMs}ms / 抖动 ${lastLatencyDetail.jitterMs}ms`,
+				`Last test: min ${lastLatencyDetail.minRttMs}ms / max ${lastLatencyDetail.maxRttMs}ms / jitter ${lastLatencyDetail.jitterMs}ms`,
+			)}`;
+		}
+		return base;
+	})();
 
 	return (
 		<>
 			<div className="settings-panel">
-				<div className="settings-head">
+				<div className="settings-head relay-card-head">
 					<span>{t("公网中继（网页访问）", "Public Relay (Web Access)")}</span>
 					<span className="settings-sub">{relayStateText}</span>
+					{isRelayConnected ? (
+						<span className="relay-net-badges">
+							{deviceCountryText ? (
+								<span
+									className="relay-net-badge"
+									title={t(`当前设备出口国家/地区：${deviceCountryText}`, `Current device egress country: ${deviceCountryText}`)}
+								>
+									<span className="relay-net-badge-key">{t("设备", "Device")}</span>
+									<span className="relay-net-badge-val">{deviceCountryText}</span>
+								</span>
+							) : null}
+							{relayColoInfo ? (
+								<span
+									className="relay-net-badge"
+									title={t(`当前中继机房：${relayColoInfo.fullLabel}`, `Active relay PoP: ${relayColoInfo.fullLabel}`)}
+								>
+									<span className="relay-net-badge-key">{t("机房", "Relay")}</span>
+									<span className="relay-net-badge-val">{relayColoInfo.shortLabel}</span>
+								</span>
+							) : null}
+							<button
+								type="button"
+								className={`relay-net-badge relay-latency-btn${rttMs !== null ? ` relay-latency-${latencyTone(rttMs)}` : ""}`}
+								onClick={() => void runLatencyTest()}
+								disabled={pingBusy}
+								title={latencyTitle}
+							>
+								<span className="relay-latency-dot" aria-hidden="true" />
+								<span className="mono">
+									{pingBusy ? t("测速中…", "Pinging…") : rttMs !== null ? `${rttMs} ms` : t("测延迟", "Ping")}
+								</span>
+							</button>
+						</span>
+					) : null}
 					<span className="topbar-spacer" />
 					{canManage ? (
 						<>

@@ -9,7 +9,10 @@
  * 纪律（跟侧栏那份一致）：**不做假按钮**。还没有能力支撑的项不放进菜单，
  * 而不是点下去没反应。
  */
+import { useState } from "react";
 import { ProjectMenuPopover, type MenuPoint } from "./ProjectMenuPopover.tsx";
+import { ForkEngineItems } from "./ForkToMenu.tsx";
+import type { ForkTarget } from "../fork-targets.ts";
 import { useT } from "../use-language.ts";
 import { useArmed } from "../use-armed.ts";
 
@@ -20,6 +23,8 @@ export function SessionMenu({
 	pinned,
 	splitSide,
 	fork,
+	forkTo,
+	onShare,
 	onClose,
 	onRename,
 	onAiRename,
@@ -55,6 +60,14 @@ export function SessionMenu({
 	 * 侧栏行不传 → 还是那句「需要引擎的分叉能力」的禁用占位。
 	 */
 	fork?: { enabled: boolean; reason?: string; onFork: () => void };
+	/**
+	 * 「分叉到其它引擎」（2026-12-09）：给了且有目标时，「分叉」变成可展开的子菜单 ——
+	 * 第一项是原生的「在当前引擎分叉」（沿用上面 `fork` 的可用性），下面列出各个目标引擎。
+	 * 跨引擎分叉不依赖引擎的原生分叉能力，所以临时会话 / 不支持分叉的引擎也能用。
+	 */
+	forkTo?: { targets: readonly ForkTarget[]; onForkTo: (engine: string) => void };
+	/** 打开「分享会话」弹窗：生成免密只读链接或下载单文件 HTML（全引擎通用） */
+	onShare?: () => void;
 	onClose: () => void;
 	onRename: () => void;
 	/**
@@ -85,6 +98,15 @@ export function SessionMenu({
 	 * 不用 `window.confirm`（它能被浏览器整页屏蔽，点了等于没点，见 delete-session.ts）。
 	 */
 	const del = useArmed();
+	/** 「分叉」子菜单是否展开：悬停或点一下就展开（手机上没有悬停，靠点） */
+	const [forkOpen, setForkOpen] = useState(false);
+	const hasForkTargets = (forkTo?.targets.length ?? 0) > 0;
+	const nativeForkTitle =
+		fork === undefined
+			? t("打开这条会话后，从它的标题上分叉", "Open this session, then fork from its title")
+			: fork.enabled
+				? t("从这条会话的最后一条消息派生一条新会话（原会话不动）", "Branch a new session from its last message")
+				: (fork.reason ?? t("现在不能分叉", "Cannot fork right now"));
 
 	return (
 		<ProjectMenuPopover point={point} anchor={anchor} className="pi-menu" closeOnLeave onClose={onClose}>
@@ -131,21 +153,19 @@ export function SessionMenu({
 			>
 				↗ {t("在新标签页打开", "Open in new tab")}
 			</button>
-			<button
-				type="button"
-				className="proj-menu-item"
-				disabled={fork === undefined || !fork.enabled}
-				title={
-					fork === undefined
-						? t("打开这条会话后，从它的标题上分叉", "Open this session, then fork from its title")
-						: fork.enabled
-							? t("从这条会话的最后一条消息派生一条新会话（原会话不动）", "Branch a new session from its last message")
-							: (fork.reason ?? t("现在不能分叉", "Cannot fork right now"))
-				}
-				onClick={fork?.enabled ? act(fork.onFork) : undefined}
-			>
-				🌿 {t("分叉", "Fork")}
-			</button>
+			{onShare ? (
+				<button
+					type="button"
+					className="proj-menu-item"
+					title={t(
+						"生成免密只读分享链接，或导出单文件 HTML 发给别人查看",
+						"Create a read-only share link or download a standalone HTML file",
+					)}
+					onClick={act(onShare)}
+				>
+					🔗 {t("分享", "Share")}
+				</button>
+			) : null}
 			{/*
 			 * 归档紧挨删除（用户 2026-10-29：“归档图标放到删除上面”）：
 			 * 两者都是“把这条会话从眼前拿掉”，放一起才不用先扫一遍整张菜单；
@@ -183,6 +203,47 @@ export function SessionMenu({
 			>
 				{del.armed ? t("🧨 再点一次彻底删除", "🧨 Click again to purge") : `🧨 ${t("彻底删除", "Purge")}`}
 			</button>
+			{/* 「分叉」放到菜单最后：鼠标划过就地展开子菜单时不会把「分享 / 归档 / 彻底删除」往下推 */}
+			{hasForkTargets && forkTo ? (
+				<div className="fork-submenu" onMouseEnter={() => setForkOpen(true)}>
+					<button
+						type="button"
+						className="proj-menu-item fork-submenu-toggle"
+						aria-expanded={forkOpen}
+						title={t("在当前引擎分叉，或分叉到其它引擎", "Fork in this engine, or into another engine")}
+						onClick={() => setForkOpen((value) => !value)}
+					>
+						🌿 {t("分叉", "Fork")}
+						<span className="fork-submenu-caret" aria-hidden="true">
+							{forkOpen ? "▾" : "▸"}
+						</span>
+					</button>
+					{forkOpen ? (
+						<div className="fork-submenu-items" role="group" aria-label={t("分叉", "Fork")}>
+							<button
+								type="button"
+								className="proj-menu-item fork-to-item"
+								disabled={fork === undefined || !fork.enabled}
+								title={nativeForkTitle}
+								onClick={fork?.enabled ? act(fork.onFork) : undefined}
+							>
+								🌿 {t("在当前引擎分叉", "Fork in this engine")}
+							</button>
+							<ForkEngineItems targets={forkTo.targets} onPick={(engine) => act(() => forkTo.onForkTo(engine))()} />
+						</div>
+					) : null}
+				</div>
+			) : (
+				<button
+					type="button"
+					className="proj-menu-item"
+					disabled={fork === undefined || !fork.enabled}
+					title={nativeForkTitle}
+					onClick={fork?.enabled ? act(fork.onFork) : undefined}
+				>
+					🌿 {t("分叉", "Fork")}
+				</button>
+			)}
 		</ProjectMenuPopover>
 	);
 }

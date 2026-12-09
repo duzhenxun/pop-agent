@@ -928,6 +928,99 @@
 	align-items: center;
 }
 
+/* 公网中继标题栏：国家 / 机房 / 延迟测速胶囊（网络切换后实时更新） */
+.relay-card-head {
+	flex-wrap: wrap;
+	row-gap: 6px;
+}
+
+.relay-net-badges {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.relay-net-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding: 0 8px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg) 70%, var(--surface, var(--bg)));
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 1;
+	color: var(--text-dim);
+	white-space: nowrap;
+}
+
+.relay-net-badge-key {
+	color: var(--text-faint);
+}
+
+.relay-net-badge-val {
+	color: var(--text);
+	font-weight: 500;
+}
+
+.relay-latency-btn {
+	cursor: pointer;
+	font-family: inherit;
+	font-variant-numeric: tabular-nums;
+	transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.relay-latency-btn:hover:not(:disabled) {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+.relay-latency-btn:disabled {
+	opacity: 0.65;
+	cursor: wait;
+}
+
+.relay-latency-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--text-faint);
+	flex: none;
+}
+
+.relay-latency-good {
+	color: var(--green);
+	border-color: color-mix(in srgb, var(--green) 35%, var(--border));
+	background: color-mix(in srgb, var(--green) 8%, transparent);
+}
+
+.relay-latency-good .relay-latency-dot {
+	background: var(--green);
+}
+
+.relay-latency-warn {
+	color: var(--amber);
+	border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
+	background: color-mix(in srgb, var(--amber) 9%, transparent);
+}
+
+.relay-latency-warn .relay-latency-dot {
+	background: var(--amber);
+}
+
+.relay-latency-slow {
+	color: var(--red);
+	border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+	background: color-mix(in srgb, var(--red) 9%, transparent);
+}
+
+.relay-latency-slow .relay-latency-dot {
+	background: var(--red);
+}
+
 /* 远程网页设备 / 已配对手机设备行 */
 .remote-device-row {
 	display: flex;

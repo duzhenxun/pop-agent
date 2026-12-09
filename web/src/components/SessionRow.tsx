@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PiSessionSummary } from "../types.ts";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { SessionRowHint } from "./SessionRowHint.tsx";
 import { useT } from "../use-language.ts";
 import { PLAIN_TEXT_INPUT } from "../plain-text-input.ts";
+import type { ForkTarget } from "../fork-targets.ts";
 
 /** 「最后修改」的格式化搬到了 `SessionRowHint` 里（那里才算得出日期 + 星期 + 多久前），
  * 这一行只负责把 `session.updatedAt` 原样传过去。 */
@@ -49,6 +50,9 @@ export function SessionRow({
 	onOpenInNewTab,
 	onFork,
 	canFork = false,
+	forkTargets,
+	onForkTo,
+	onShare,
 	onCloseMenu,
 	draggable,
 	onDragStart,
@@ -93,6 +97,12 @@ export function SessionRow({
 	onFork?: () => void;
 	/** 引擎支不支持分叉（`engineCapabilities.forkChat`）；不支持时菜单项禁用并说明 */
 	canFork?: boolean;
+	/** 「分叉到其它引擎」的目标（空 / 不传 = 菜单里只有原生分叉） */
+	forkTargets?: readonly ForkTarget[];
+	/** 把这条会话分叉到另一个引擎（带到当前末尾） */
+	onForkTo?: (engine: string) => void;
+	/** 打开分享弹窗（只读链接 / 单文件 HTML） */
+	onShare?: () => void;
 	onCloseMenu: () => void;
 	/** 拖动：可拖起（把会话拖到别的项目） */
 	draggable?: boolean;
@@ -140,6 +150,13 @@ export function SessionRow({
 	 * 于是改成自己画的那张（见 `SessionRowHint`），状态就挂在这里。
 	 */
 	const [hintAnchor, setHintAnchor] = useState<HTMLElement | null>(null);
+	const hideHint = useCallback(() => setHintAnchor(null), []);
+
+	/* 打开菜单或进入就地改名时主动清空锚点：否则菜单关闭（例如点了「分享」打开弹窗）后
+	 * `menuPoint === null` 重新成立，会把旧的 `hintAnchor` 原样复活到页面上。 */
+	useEffect(() => {
+		if (editing || menuPoint !== null) setHintAnchor(null);
+	}, [editing, menuPoint]);
 
 	/**
 	 * 悬停时让被截断的标题「慢慢往后滑一段」（用户 2026-10-29：鼠标放上去能自己滚一下）。
@@ -187,141 +204,148 @@ export function SessionRow({
 	const highlighted = selected || menuPoint !== null;
 
 	return (
-		<div
-			ref={rowRef}
-			className={`pi-row-wrap${active ? " pi-row-wrap-active" : ""}${highlighted ? " pi-row-wrap-selected" : ""}${running ? " pi-row-wrap-running" : ""}${editing ? " pi-row-wrap-editing" : ""}${dragOver ? " pi-row-drag-over" : ""}`}
-			draggable={draggable}
-			onDragStart={(event) => {
-				// 设一个 dataTransfer 类型：否则部分浏览器拖拽起不来，drop 也收不到内容
-				event.dataTransfer.setData("text/plain", session.id);
-				event.dataTransfer.effectAllowed = "move";
-				onDragStart?.();
-			}}
-			onDragEnd={onDragEnd}
-			onDragOver={
-				onDragOver
-					? (event) => {
-							// 只有真拖起了一条会话才当投放目标（避免把文件/文本拖进来误触发）
-							if (event.dataTransfer?.types.includes("text/plain")) {
-								event.preventDefault();
-								onDragOver();
-							}
-						}
-					: undefined
-			}
-			onDragLeave={onDragLeave}
-			onDrop={
-				onDrop
-					? (event) => {
-							event.preventDefault();
-							event.stopPropagation(); // 别让项目级的「搬到这个项目」抢走
-							onDrop();
-						}
-					: undefined
-			}
-			onContextMenu={(event) => {
-				// 右键 = 菜单（原来那个「⋯」按钮的位置）
-				event.preventDefault();
-				/**
-				 * macOS 上 **Ctrl+左键 = 二级点击**，浏览器会把它当 `contextmenu` 发出来 —— 而本工作台里
-				 * Ctrl+单击是「加/减选」（见下面 onClick 的 `toggle`）。以前这里会把菜单也弹出来，
-				 * 看起来就是「一选就冒出一个浮窗」（用户 2026-10-30：「ctrl+单击 时不要弹出右边的弹窗」）。
-				 * 带 ctrl 的一律只当选中：顺便把系统菜单也 preventDefault 掉。
-				 */
-				if (event.ctrlKey) {
-					onSwitch({ shift: false, toggle: true });
-					return;
-				}
-				onOpenMenu({ x: event.clientX, y: event.clientY });
-			}}
-			onMouseEnter={(event) => {
-				measureTitleScroll();
-				/* 触屏没有真悬停（按下就会触发 mouseenter），那边不弹提示卡 */
-				if (editing || !window.matchMedia("(hover: hover)").matches) return;
-				setHintAnchor(event.currentTarget);
-			}}
-			onMouseLeave={() => setHintAnchor(null)}
-		>
-			<button
-				type="button"
-				className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}`}
-				onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
-				/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
-				 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
-				 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
-			>
-				{editing ? (
-					<input
-						ref={inputRef}
-						className="pi-row-title pi-row-title-input"
-						/* 就地改名也是纯文本：不给系统「这是账号框」的信号（属性包见 plain-text-input.ts） */
-						{...PLAIN_TEXT_INPUT}
-						value={draft}
-						onChange={(event) => setDraft(event.target.value)}
-						onClick={(event) => event.stopPropagation()}
-						onDoubleClick={(event) => event.stopPropagation()}
-						onKeyDown={(event) => {
-							if (event.key === "Enter") {
-								event.preventDefault();
-								commit();
-							} else if (event.key === "Escape") {
-								event.preventDefault();
-								setEditing(false);
-							}
-						}}
-						onBlur={commit}
-					/>
-				) : (
-					<span
-						ref={titleBoxRef}
-						className="pi-row-title"
-						// 双击标题 = 就地改名（单击仍然是切会话，别抢它的语义）
-						onDoubleClick={(event) => {
-							event.preventDefault();
-							event.stopPropagation();
-							setEditing(true);
-						}}
-					>
-						{/* 文字单独一层：悬停时平移的是这一层，外层继续负责裁剪与末尾淡出 */}
-						<span ref={titleTextRef} className="pi-row-title-text">
-							{title}
-						</span>
-					</span>
-				)}
-				{running ? (
-					/* 只画转圈，不写「运行中」（用户 2026-10-29）：那三个字要占 30 多 px，
-					   而会话标题才是这一行真正要看的东西 —— 状态交给转圈 + 悬浮提示。 */
-					<span
-						className="pi-running"
-						role="img"
-						aria-label={t("这个会话正在运行", "This session is running")}
-						title={t("这个会话正在运行", "This session is running")}
-					>
-						<span className="pi-ring" aria-hidden="true" />
-					</span>
-				) : unseen ? (
-					// 在跑的时候不画圆点（「跑完了」才有意义）；重新开跑时 session-unseen 也会把标记抹掉
-					<span
-						className="pi-unseen"
-						role="img"
-						aria-label={t("已跑完，还没看", "Finished, not reviewed")}
-						title={t("跑完了、你还没看（点开这条会话就消失）", "Finished and not reviewed — open it to clear")}
-					/>
-				) : null}
-			</button>
-			<button
-				type="button"
-				className="pi-more"
-				title={t("更多操作（置顶 / 重命名 / 归档…）")}
-				onClick={(event) => {
-					// 点「⋯」= 和右键同一张菜单，只是从按钮下面弹出来
-					event.stopPropagation();
-					const rect = event.currentTarget.getBoundingClientRect();
-					onOpenMenu({ x: rect.left, y: rect.bottom + 2 });
+		<>
+			<div
+				ref={rowRef}
+				className={`pi-row-wrap${active ? " pi-row-wrap-active" : ""}${highlighted ? " pi-row-wrap-selected" : ""}${running ? " pi-row-wrap-running" : ""}${editing ? " pi-row-wrap-editing" : ""}${dragOver ? " pi-row-drag-over" : ""}`}
+				draggable={draggable}
+				onDragStart={(event) => {
+					setHintAnchor(null);
+					// 设一个 dataTransfer 类型：否则部分浏览器拖拽起不来，drop 也收不到内容
+					event.dataTransfer.setData("text/plain", session.id);
+					event.dataTransfer.effectAllowed = "move";
+					onDragStart?.();
 				}}
+				onDragEnd={onDragEnd}
+				onDragOver={
+					onDragOver
+						? (event) => {
+								// 只有真拖起了一条会话才当投放目标（避免把文件/文本拖进来误触发）
+								if (event.dataTransfer?.types.includes("text/plain")) {
+									event.preventDefault();
+									onDragOver();
+								}
+							}
+						: undefined
+				}
+				onDragLeave={onDragLeave}
+				onDrop={
+					onDrop
+						? (event) => {
+								event.preventDefault();
+								event.stopPropagation(); // 别让项目级的「搬到这个项目」抢走
+								onDrop();
+							}
+						: undefined
+				}
+				onContextMenu={(event) => {
+					// 右键 = 菜单（原来那个「⋯」按钮的位置），先收掉悬停提示卡
+					event.preventDefault();
+					setHintAnchor(null);
+					/**
+					 * macOS 上 **Ctrl+左键 = 二级点击**，浏览器会把它当 `contextmenu` 发出来 —— 而本工作台里
+					 * Ctrl+单击是「加/减选」（见下面 onClick 的 `toggle`）。以前这里会把菜单也弹出来，
+					 * 看起来就是「一选就冒出一个浮窗」（用户 2026-10-30：「ctrl+单击 时不要弹出右边的弹窗」）。
+					 * 带 ctrl 的一律只当选中：顺便把系统菜单也 preventDefault 掉。
+					 */
+					if (event.ctrlKey) {
+						onSwitch({ shift: false, toggle: true });
+						return;
+					}
+					onOpenMenu({ x: event.clientX, y: event.clientY });
+				}}
+				onMouseEnter={(event) => {
+					measureTitleScroll();
+					/* 触屏没有真悬停（按下就会触发 mouseenter），菜单/编辑态也不弹提示卡 */
+					if (editing || menuPoint !== null || !window.matchMedia("(hover: hover)").matches) return;
+					setHintAnchor(event.currentTarget);
+				}}
+				onMouseLeave={hideHint}
 			>
-				⋯
-			</button>
+				<button
+					type="button"
+					className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}`}
+					onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
+					/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
+					 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
+					 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
+				>
+					{editing ? (
+						<input
+							ref={inputRef}
+							className="pi-row-title pi-row-title-input"
+							/* 就地改名也是纯文本：不给系统「这是账号框」的信号（属性包见 plain-text-input.ts） */
+							{...PLAIN_TEXT_INPUT}
+							value={draft}
+							onChange={(event) => setDraft(event.target.value)}
+							onClick={(event) => event.stopPropagation()}
+							onDoubleClick={(event) => event.stopPropagation()}
+							onKeyDown={(event) => {
+								if (event.key === "Enter") {
+									event.preventDefault();
+									commit();
+								} else if (event.key === "Escape") {
+									event.preventDefault();
+									setEditing(false);
+								}
+							}}
+							onBlur={commit}
+						/>
+					) : (
+						<span
+							ref={titleBoxRef}
+							className="pi-row-title"
+							// 双击标题 = 就地改名（单击仍然是切会话，别抢它的语义）
+							onDoubleClick={(event) => {
+								event.preventDefault();
+								event.stopPropagation();
+								setEditing(true);
+							}}
+						>
+							{/* 文字单独一层：悬停时平移的是这一层，外层继续负责裁剪与末尾淡出 */}
+							<span ref={titleTextRef} className="pi-row-title-text">
+								{title}
+							</span>
+						</span>
+					)}
+					{running ? (
+						/* 只画转圈，不写「运行中」（用户 2026-10-29）：那三个字要占 30 多 px，
+						   而会话标题才是这一行真正要看的东西 —— 状态交给转圈 + 悬浮提示。 */
+						<span
+							className="pi-running"
+							role="img"
+							aria-label={t("这个会话正在运行", "This session is running")}
+							title={t("这个会话正在运行", "This session is running")}
+						>
+							<span className="pi-ring" aria-hidden="true" />
+						</span>
+					) : unseen ? (
+						// 在跑的时候不画圆点（「跑完了」才有意义）；重新开跑时 session-unseen 也会把标记抹掉
+						<span
+							className="pi-unseen"
+							role="img"
+							aria-label={t("已跑完，还没看", "Finished, not reviewed")}
+							title={t("跑完了、你还没看（点开这条会话就消失）", "Finished and not reviewed — open it to clear")}
+						/>
+					) : null}
+				</button>
+				<button
+					type="button"
+					className="pi-more"
+					title={t("更多操作（置顶 / 重命名 / 归档…）")}
+					onClick={(event) => {
+						// 点「⋯」= 和右键同一张菜单，只是从按钮下面弹出来
+						event.stopPropagation();
+						setHintAnchor(null);
+						const rect = event.currentTarget.getBoundingClientRect();
+						onOpenMenu({ x: rect.left, y: rect.bottom + 2 });
+					}}
+				>
+					⋯
+				</button>
+			</div>
+			{/* 菜单和提示卡都是 portal 到 body 的浮层：放在 `rowRef` 外侧（同级 Fragment），
+			 * 防止 React 沿组件树冒泡把菜单上的悬停/移出事件算到这一行上，导致 `onMouseLeave` 丢失。 */}
 			{menuPoint ? (
 				<SessionMenu
 					anchor={rowRef.current}
@@ -342,6 +366,8 @@ export function SessionRow({
 								}
 							: undefined
 					}
+					forkTo={onForkTo && forkTargets && forkTargets.length > 0 ? { targets: forkTargets, onForkTo } : undefined}
+					onShare={onShare}
 					onArchive={onArchive}
 					onDelete={onDelete}
 				/>
@@ -353,9 +379,9 @@ export function SessionRow({
 					anchor={hintAnchor}
 					updatedAt={session.updatedAt}
 					cwd={session.cwd}
-					onHide={() => setHintAnchor(null)}
+					onHide={hideHint}
 				/>
 			) : null}
-		</div>
+		</>
 	);
 }

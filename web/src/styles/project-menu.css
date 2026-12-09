@@ -661,3 +661,36 @@
 	font-size: 13px;
 	line-height: 1;
 }
+
+/* ── 跨引擎分叉（2026-12-09）：会话菜单里「分叉」的可展开子菜单 + 气泡尾注上的「分叉到…」下拉 ──
+ * 子菜单在原菜单里**就地展开**（不再弹第二层浮窗）：手机没有悬停，第二层浮窗在窄屏上也很难摆。 */
+.fork-submenu-toggle .fork-submenu-caret {
+	margin-left: auto;
+	font-size: 11px;
+	opacity: 0.7;
+}
+
+.fork-submenu-items {
+	display: flex;
+	flex-direction: column;
+	padding-left: 12px;
+}
+
+.fork-submenu-items .proj-menu-sep {
+	margin-left: 0;
+}
+
+.proj-menu-item.fork-to-item .engine-logo {
+	flex: none;
+}
+
+.fork-to-heading {
+	padding: 4px 9px 2px;
+	font-size: 11.5px;
+	color: var(--text-faint, var(--text-dim));
+	white-space: nowrap;
+}
+
+.msg-foot .msg-foot-fork-to {
+	margin-left: -2px;
+}

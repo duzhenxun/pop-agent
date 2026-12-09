@@ -67,6 +67,7 @@ import {
 } from "../snapshot/state.js";
 export type { Result, Runtime, RuntimeEmit } from "./runtime-types.js";
 import type { Result, Runtime, RuntimeOptions } from "./runtime-types.js";
+import { createHandoffStore, prependCarriedMessages } from "./handoff-store.js";
 export type { RuntimeOptions } from "./runtime-types.js";
 
 export function createRuntime(options: RuntimeOptions): Runtime {
@@ -75,6 +76,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	const titleChars = options.titleChars ?? 24;
 	/** 「下一步」生成建议的超时（默认 20s；测试可调小） */
 	const actionsTimeoutMs = options.actionsTimeoutMs ?? 20_000;
+	/** 跨引擎分叉的待注入上下文：宿主给了就用共享的那份（落盘），否则只存内存 */
+	const handoffStore = options.handoffStore ?? createHandoffStore(null);
+	/** 打开历史会话时，把跨引擎分叉带入的原对话完整消息拼回前面 */
+	const withCarried = (conversationId: string, messages: import("../protocol.js").UiMessage[]) =>
+		prependCarriedMessages(handoffStore.getCarriedMessages(conversationId), messages);
 
 	// 引擎槽：下游模块拿到的都是这个稳定代理，切引擎时不用重建任何一个
 	const slot = createSwitchableEngine(options.engine);
@@ -478,6 +484,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			void engine.parkSession?.(id).catch(() => undefined);
 		},
 		isTurnActive: (id) => turns.has(id),
+		withCarried,
 		pushSnapshot,
 		log: options.log,
 	});
@@ -534,6 +541,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		// 挂着的插队：一到「一步结束」就真插进去
 		steerAtBoundary: (conversationId) => flushSteer(conversationId),
 		uploadStore: options.uploadStore,
+		handoff: handoffStore,
+		withCarried,
 	});
 
 	/**
@@ -558,6 +567,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		canvasRunningNode.delete(conversationId);
 		options.canvasForget?.(conversationId);
 		delete state.statsByConversation[conversationId];
+		// 跨引擎分叉还没送出去的上下文也一起丢（会话都没了，留着只会在 handoffs/ 里积灰）
+		handoffStore.clear(conversationId);
 		if (state.activeId === conversationId) {
 			state.activeId = state.conversations[0]?.id ?? null;
 			state.running = emptyRunning();
@@ -801,6 +812,18 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			...(options.canvasHistoryOf ? { canvasHistoryOf: options.canvasHistoryOf } : {}),
 			...(options.backgroundTasksOf ? { backgroundTasksOf: options.backgroundTasksOf } : {}),
 			...(options.backgroundTaskCounts ? { backgroundTaskCounts: options.backgroundTaskCounts } : {}),
+			// 跨引擎分叉出来、还没发第一条消息的会话：顶部提示条靠它（只带摘要，不带正文）
+			pendingHandoffOf: (conversationId) => {
+				const handoff = conversationId ? handoffStore.get(conversationId) : null;
+				return handoff
+					? {
+							fromEngine: handoff.fromEngine,
+							fromLabel: handoff.fromLabel,
+							turns: handoff.turns,
+							chars: handoff.transcript.length,
+						}
+					: null;
+			},
 		}),
 		clientView,
 		state: () => state,
@@ -1036,12 +1059,63 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		closeEphemeral: (conversationId) => closeEphemeral(conversationId),
 
+		setPendingHandoff: (conversationId, handoff) => {
+			handoffStore.set(conversationId, handoff);
+			// 把原对话完整消息直接放进新会话消息流：用户切到目标引擎立刻就能看到原来的完整对话流程
+			if (handoff.messages && handoff.messages.length > 0) {
+				state.messages[conversationId] = prependCarriedMessages(
+					handoff.messages,
+					state.messages[conversationId] ?? [],
+				);
+			}
+			const branchTitle = handoff.sourceTitle
+				? `分支 · ${handoff.sourceTitle}`.slice(0, Math.max(titleChars, 40))
+				: undefined;
+			touchConversation(conversationId, branchTitle ? { title: branchTitle } : {});
+			pushSnapshot();
+		},
+		pendingHandoffOf: (conversationId) => handoffStore.get(conversationId),
+		clearPendingHandoff: (conversationId) => {
+			handoffStore.clear(conversationId);
+			// 用户明确选了「不带了」：把界面上带入的前置历史也一并撤掉，避免以为模型还能看到
+			const existing = state.messages[conversationId];
+			if (existing && existing.some((message) => Boolean(message.carriedFrom))) {
+				state.messages[conversationId] = existing.filter((message) => !message.carriedFrom);
+				touchConversation(conversationId);
+			}
+			pushSnapshot();
+		},
+		readMessagesForHandoff: async (conversationId) => {
+			const inMemory = state.messages[conversationId];
+			if (inMemory && inMemory.length > 0) return inMemory;
+			try {
+				// 与原生分叉同一条路：先确保引擎里打开了它，再读回完整的界面消息，并拼回之前带入的前置历史
+				const opened = await piOpener.open(conversationId, (force) => piRefresher.refresh(force));
+				if (opened === null) {
+					const carried = handoffStore.getCarriedMessages(conversationId);
+					return carried.length > 0 ? carried : null;
+				}
+				const own = opened.length > 0 ? opened : await engine.readUiMessages(conversationId);
+				return withCarried(conversationId, own);
+			} catch {
+				return null;
+			}
+		},
+		conversationInfoOf: (conversationId) => {
+			const meta = state.conversations.find((item) => item.id === conversationId);
+			if (meta) return { title: meta.title, workspace: meta.workspace, ephemeral: meta.ephemeral === true };
+			const info = piOpener.infoOf(conversationId);
+			return info ? { title: info.title, workspace: info.workspace, ephemeral: false } : null;
+		},
+
 		forkSession: async (conversationId, messageId, clientId, startMessageId) => {
 			const result = await forkSession(conversationId, messageId, clientId, startMessageId);
-			if (result.ok && !clientId?.startsWith("side-")) {
+			if (!result.ok) return result;
+			if (!clientId?.startsWith("side-")) {
 				options.onActiveSessionChange?.(result.conversationId);
 			}
-			return result;
+			// 原生分叉：新会话一定落在本引擎上（回包带上，前端据此确认引擎视图）
+			return { ...result, engine: state.engine };
 		},
 
 		deleteSession: async (conversationId, deleteOptions) => {

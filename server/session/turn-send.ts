@@ -16,6 +16,7 @@ import type { AttachmentRef, ProtocolError, RunningState, SendMode } from "../pr
 import { setActionsOf, type ServerState } from "../snapshot/state.js";
 import { appendText, createMessage } from "../snapshot/messages.js";
 import { resolveAttachments } from "./attachment-resolve.js";
+import { prependHandoff, type HandoffStore } from "./handoff-store.js";
 import { setRunning } from "./turn-finish.js";
 import type { TurnEventContext } from "./turn-events.js";
 import { applyEngineEvent } from "./turn-events.js";
@@ -66,6 +67,16 @@ type TurnSenderDeps = {
 	 */
 	steerAtBoundary?: (conversationId: string) => void;
 	uploadStore?: { read: (id: string) => Promise<{ bytes: Buffer; mime: string } | null> };
+	/**
+	 * 跨引擎分叉的待注入上下文（见 handoff-store.ts）：有就拼在发给引擎的文本前面，
+	 * 模型确实收到后 `markInjected`（不再重复注入，但保留带入的历史消息供重开会话回放）。
+	 */
+	handoff?: Pick<HandoffStore, "get" | "markInjected">;
+	/** 打开历史会话后把跨引擎分叉带入的前置历史消息拼回前面 */
+	withCarried?: (
+		conversationId: string,
+		messages: import("../protocol.js").UiMessage[],
+	) => import("../protocol.js").UiMessage[];
 };
 
 export function createTurnSender(deps: TurnSenderDeps) {
@@ -128,7 +139,7 @@ export function createTurnSender(deps: TurnSenderDeps) {
 			if (!deps.isOpen(conv)) {
 				const opened = await deps.openConversation(conv, (force) => deps.refreshProjects(force));
 				if (opened === null) throw new Error(`会话打不开：${conv}`);
-				state.messages[conv] = opened;
+				state.messages[conv] = deps.withCarried ? deps.withCarried(conv, opened) : opened;
 				await deps.refreshModels(conv);
 				await deps.refreshThinking(conv);
 			}
@@ -183,10 +194,31 @@ export function createTurnSender(deps: TurnSenderDeps) {
 
 			deps.pushSnapshot();
 
+			/**
+			 * 跨引擎分叉带过来的上下文：只拼进发给引擎的文本（界面上的用户气泡仍是用户自己写的）。
+			 * 隐藏回合（「想一想」）不注入：那一轮不落消息，上下文带进去就等于白白烧掉了。
+			 *
+			 * 送达判定（只注入一次）：引擎吐出任何**非 error** 事件，或这一轮不抛错地结束且没报错，
+			 * 就认为模型收到了 → 删掉记录。一个正常事件都没有就失败（鉴权失败 / 连不上）时保留，
+			 * 用户重发时再拼一次 —— 宁可极少数情况下重复一次，也不让上下文静默丢掉。
+			 */
+			const handoff = options.hidden ? null : (deps.handoff?.get(conv) ?? null);
+			const promptText = handoff ? prependHandoff(handoff, resolved.promptText) : resolved.promptText;
+			let handoffDelivered = false;
+			let sawError = false;
+			const markHandoffDelivered = (): void => {
+				if (!handoff || handoffDelivered) return;
+				handoffDelivered = true;
+				deps.handoff?.markInjected(conv);
+				deps.pushSnapshot();
+			};
+
 			await deps.engine.sendMessage(
 				conv,
-				resolved.promptText,
+				promptText,
 				(event) => {
+					if (event.type === "error" || (event.type === "turn_end" && event.reason === "error")) sawError = true;
+					else if (event.type !== "turn_end" && event.type !== "notice" && event.type !== "retry") markHandoffDelivered();
 					applyEngineEvent(deps.turnContext, { conversationId: conv, messageId: assistantMessage.id, event });
 					// 插队挂着的时候：一到「一步结束」就插进去（tool_end / 一次模型调用收尾）
 					if (event.type === "tool_end" || (event.type === "usage" && event.final === true)) {
@@ -195,6 +227,7 @@ export function createTurnSender(deps: TurnSenderDeps) {
 				},
 				resolved.images.length > 0 ? { images: resolved.images } : undefined,
 			);
+			if (!sawError) markHandoffDelivered();
 			return { ok: true };
 		} catch (error) {
 			failed = true;

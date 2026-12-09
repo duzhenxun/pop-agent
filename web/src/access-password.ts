@@ -496,6 +496,22 @@ export type RelayStatus = {
 	hostId: string;
 	publicUrl: string | null;
 	lastError: string | null;
+	country: string | null;
+	colo: string | null;
+	rttMs: number | null;
+	rttUpdatedAt: number | null;
+};
+
+export type RelayLatencyResult = {
+	ok: true;
+	reconnected: boolean;
+	rttMs: number | null;
+	minRttMs: number | null;
+	maxRttMs: number | null;
+	jitterMs: number | null;
+	samples: number[];
+	edgeRttMs: number | null;
+	status: RelayStatus;
 };
 
 function parseRelayStatus(body: Record<string, unknown>, fallbackDefault = "https://relay.xs25.cn"): RelayStatus {
@@ -512,6 +528,10 @@ function parseRelayStatus(body: Record<string, unknown>, fallbackDefault = "http
 		hostId: typeof body.hostId === "string" ? body.hostId : "",
 		publicUrl: typeof body.publicUrl === "string" ? body.publicUrl : null,
 		lastError: typeof body.lastError === "string" ? body.lastError : null,
+		country: typeof body.country === "string" && body.country !== "" ? body.country : null,
+		colo: typeof body.colo === "string" && body.colo !== "" ? body.colo : null,
+		rttMs: typeof body.rttMs === "number" && Number.isFinite(body.rttMs) ? body.rttMs : null,
+		rttUpdatedAt: typeof body.rttUpdatedAt === "number" && Number.isFinite(body.rttUpdatedAt) ? body.rttUpdatedAt : null,
 	};
 }
 
@@ -521,6 +541,50 @@ export async function fetchRelayStatus(): Promise<{ ok: true; status: RelayStatu
 		const body = await readBody(response);
 		if (!response.ok || body?.ok !== true) return { ok: false, error: errorOf(body, response.status) };
 		return { ok: true, status: parseRelayStatus(body) };
+	} catch {
+		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
+	}
+}
+
+export async function testRelayLatency(): Promise<RelayLatencyResult | { ok: false; error: string; status?: RelayStatus }> {
+	try {
+		const response = await fetch("/api/relay/ping", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+			cache: "no-store",
+			credentials: "same-origin",
+		});
+		const body = await readBody(response);
+		const statusObj =
+			body?.status && typeof body.status === "object" ? (body.status as Record<string, unknown>) : null;
+		const parsedStatus = statusObj
+			? parseRelayStatus({
+					...statusObj,
+					...(typeof body?.defaultRelayUrl === "string" ? { defaultRelayUrl: body.defaultRelayUrl } : {}),
+				})
+			: undefined;
+		if (!response.ok || body?.ok !== true || !parsedStatus) {
+			return {
+				ok: false,
+				error: errorOf(body, response.status),
+				...(parsedStatus ? { status: parsedStatus } : {}),
+			};
+		}
+		const samples = Array.isArray(body.samples)
+			? body.samples.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+			: [];
+		return {
+			ok: true,
+			reconnected: body.reconnected === true,
+			rttMs: typeof body.rttMs === "number" && Number.isFinite(body.rttMs) ? body.rttMs : parsedStatus.rttMs,
+			minRttMs: typeof body.minRttMs === "number" && Number.isFinite(body.minRttMs) ? body.minRttMs : null,
+			maxRttMs: typeof body.maxRttMs === "number" && Number.isFinite(body.maxRttMs) ? body.maxRttMs : null,
+			jitterMs: typeof body.jitterMs === "number" && Number.isFinite(body.jitterMs) ? body.jitterMs : null,
+			samples,
+			edgeRttMs: typeof body.edgeRttMs === "number" && Number.isFinite(body.edgeRttMs) ? body.edgeRttMs : null,
+			status: parsedStatus,
+		};
 	} catch {
 		return { ok: false, error: tNow("网络异常，请重试", "Network error — try again") };
 	}

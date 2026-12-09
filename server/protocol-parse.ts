@@ -26,6 +26,7 @@ export const REQUEST_TYPES = [
 	"new_chat",
 	"persist_conversation",
 	"close_ephemeral",
+	"clear_handoff",
 	"fork_session",
 	"switch_conversation",
 	"move_session",
@@ -168,13 +169,22 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		return conversationId === "" ? null : { id, type: "close_ephemeral", payload: { conversationId } };
 	}
 
+	if (type === "clear_handoff") {
+		const conversationId =
+			isRecord(raw.payload) && nonEmptyString(raw.payload.conversationId) ? raw.payload.conversationId : "";
+		return conversationId === "" ? null : { id, type: "clear_handoff", payload: { conversationId } };
+	}
+
 	if (type === "fork_session") {
 		if (!isRecord(raw.payload)) return null;
-		const { conversationId, messageId, startMessageId } = raw.payload;
+		const { conversationId, messageId, startMessageId, targetEngine } = raw.payload;
 		if (!nonEmptyString(conversationId)) return null;
-		// messageId / startMessageId 均可缺省；给了就必须是非空串
+		// messageId / startMessageId / targetEngine 均可缺省；给了就必须是非空串
 		if (messageId !== undefined && !nonEmptyString(messageId)) return null;
 		if (startMessageId !== undefined && !nonEmptyString(startMessageId)) return null;
+		// targetEngine 是引擎注册名：先去空白再判空（`nonEmptyString` 不拦纯空白，"   " 会变成空引擎名）
+		const engineName = typeof targetEngine === "string" ? targetEngine.trim() : targetEngine;
+		if (engineName !== undefined && !nonEmptyString(engineName)) return null;
 		return {
 			id,
 			type: "fork_session",
@@ -182,6 +192,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 				conversationId,
 				...(messageId === undefined ? {} : { messageId }),
 				...(startMessageId === undefined ? {} : { startMessageId }),
+				...(engineName === undefined ? {} : { targetEngine: engineName }),
 			},
 		};
 	}

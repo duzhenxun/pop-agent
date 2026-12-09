@@ -4,13 +4,13 @@
 import { defaultSkillsDir } from "./skills/skill-store.js";
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { createEngineWiring } from "./engine/wiring.js";
 import type { EnginePort, EngineProviderCatalogEntry } from "./engine/port.js";
 import { createFileRuleStore } from "./approval/rules.js";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
 import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
 import { createRuntime, type Runtime } from "./session/runtime.js";
@@ -39,6 +39,10 @@ import { createTtsRouter, ttsJsonErrorHandler } from "./tts/routes.js";
 import { createTtsService } from "./tts/service.js";
 import { approvalModeOf, forgetApprovalModeOf, setApprovalModeOf } from "./snapshot/state.js";
 import { createCrossEngineVerifier } from "./session/cross-engine-verify.js";
+import { createHandoffStore } from "./session/handoff-store.js";
+import { createCrossEngineFork } from "./session/cross-engine-fork.js";
+import { createShareStore, sanitizeMessagesForShare } from "./share/share-store.js";
+import { registerPublicShareRoutes, registerShareApiRoutes } from "./share/share-routes.js";
 import { createAgentRunner, type AgentRunInput } from "./cron/agent-run.js";
 import { createTextCompleter, type OneShotTarget } from "./session/one-shot.js";
 import { createEnabledStore, isModelEnabled } from "./providers/enabled-models.js";
@@ -258,6 +262,13 @@ let appearancePort: AppearancePort | null = null;
  */
 let canvasPort: CanvasPort | null = null;
 const canvasStore = createCanvasStore(config.dataDir);
+/**
+ * 跨引擎分叉的待注入上下文：`<dataDir>/handoffs/`。各引擎 Runtime 共用一份 ——
+ * 登记的是目标引擎的会话，发第一条消息时由目标引擎的 Runtime 取用；重启后从磁盘读回。
+ */
+const handoffStore = createHandoffStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
+/** 会话静态只读分享快照存储（`<dataDir>/shares/`） */
+const shareStore = createShareStore(config.dataDir, (message, ctx) => logger.warn(message, ctx));
 const workspaceOfConversation = (conversationId: string): string => {
 	const target = poolRef.current?.findByConversation(conversationId) ?? poolRef.current?.forClient();
 	const state = target?.state();
@@ -638,6 +649,7 @@ const runtimePool = createRuntimePool({
 			approvalMode: config.approvalMode,
 			turnTimeoutMs: config.turnTimeoutMs,
 			settings: sharedSettingsStore,
+			handoffStore,
 			// 子代理模板落 ~/.pi/agent/agents（pi 读的就是这套 md 模板）
 			subagentAgentDir: piAgentDir(),
 			uploadStore: {
@@ -690,6 +702,32 @@ appearancePort = {
 	},
 };
 
+/**
+ * 跨引擎分叉（`fork_session.targetEngine` 指向另一个引擎）：跨 Runtime 的活儿只能在池这一层做。
+ * 源会话按 id 反查所属引擎（查不到就是发起者当前在看的那个）；切视图和顶栏切引擎是同一条路。
+ */
+const crossEngineFork = createCrossEngineFork({
+	sourceOf: (conversationId, clientId) =>
+		runtimePool.findByConversation(conversationId) ?? runtimePool.forClient(clientId),
+	targetOf: (engineName) => runtimePool.readyEngine(engineName),
+	engineInfo: (engineName) => {
+		const entry = engineWiring.catalog.get(engineName);
+		return entry ? { name: entry.descriptor.name, label: entry.descriptor.label } : null;
+	},
+	switchClient: (requester, engineName) => {
+		if (engineName === "agy") agyUsageFetcher.warm();
+		return runtimePool.setClientEngine(requester, engineName);
+	},
+	dirExists: (path) => {
+		try {
+			return statSync(path).isDirectory();
+		} catch {
+			return false;
+		}
+	},
+	now: () => Date.now(),
+});
+
 async function dispatchRequest(socket: ClientSink, raw: string, clientId?: string): Promise<void> {
 	const targetRuntime = runtimePool.forClient(clientId);
 	await handleMessage(socket, raw, {
@@ -699,6 +737,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			if (engineName === "agy") agyUsageFetcher.warm();
 			return runtimePool.setClientEngine(requester, engineName);
 		},
+		forkToEngine: (payload, requester) => crossEngineFork(payload, requester),
 		verifyWithEngines: async (payload, requester) => {
 			const state = targetRuntime.state();
 			let conversationId =
@@ -809,6 +848,8 @@ registerAuthRoutes(app, {
 	account: `pop-agent@${hostname()}`,
 	brandName: BRAND_NAME,
 });
+// 公开免密只读分享页（`/s/:token`）：物理隔离在鉴权之前，仅返回静态只读快照 HTML，绝不触碰工作台 API
+registerPublicShareRoutes(app, { store: shareStore });
 // 鉴权其次：本机放行，其它来源必须过密码或已配对设备 Token；页面请求给登录页，接口请求给 401
 app.use(
 	authMiddleware({
@@ -1036,6 +1077,46 @@ void uploadStore.cleanup().then(
 const asrService = new AsrService({ log: logger, dataDir: config.dataDir });
 registerAsrRoutes(app, asrService, logger);
 registerRelayRoutes(app, relayClient);
+// 会话分享管理（创建 / 列出 / 撤销）与单文件 HTML 下载：全引擎通用，必须受鉴权保护
+registerShareApiRoutes(app, {
+	store: shareStore,
+	publicOrigin: () => ({
+		baseUrl: `http://127.0.0.1:${config.port}`,
+		isPublicRelay: false,
+	}),
+	captureSnapshot: async ({ conversationId, options, expiresAt, titleOverride }) => {
+		const rt = runtimePool.findByConversation(conversationId) ?? activeRuntime();
+		const state = rt.state();
+		const engineName = state.engine;
+		const engineLabel = engineWiring.catalog.get(engineName)?.descriptor.label ?? engineName;
+		const info = rt.conversationInfoOf(conversationId);
+		const rawMessages = await rt.readMessagesForHandoff(conversationId);
+		if (rawMessages === null) {
+			return { ok: false, status: 404, code: "share.not_found", message: "找不到这条会话，无法生成分享页" };
+		}
+		const messages = await sanitizeMessagesForShare(rawMessages, options, uploadStore);
+		const canvas = options.includeCanvas ? canvasStore.ensure(conversationId) : null;
+		const hasCanvas = Boolean(canvas && canvas.nodes.length > 0);
+		if (messages.length === 0 && !hasCanvas) {
+			return { ok: false, status: 400, code: "share.empty", message: "这条会话还没有可分享的内容" };
+		}
+		const workspaceName = info?.workspace ? basename(info.workspace) : undefined;
+		return {
+			ok: true,
+			snapshot: {
+				title: titleOverride ?? info?.title ?? "会话分享",
+				engine: engineName,
+				engineLabel,
+				...(workspaceName ? { workspaceName } : {}),
+				createdAt: Date.now(),
+				expiresAt,
+				options,
+				messages,
+				canvas: hasCanvas ? canvas : null,
+			},
+		};
+	},
+});
 app.use("/api/asr", asrRawErrorHandler);
 process.once("exit", () => {
 	relayClient.stop();

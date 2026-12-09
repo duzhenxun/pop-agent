@@ -5,6 +5,7 @@
  * （模型经常回「标题：」开头、带引号、带句号、或者干脆回一段解释）。
  * 两者都不需要模型、不需要 IO，抽出来就是纯函数，改语气不用碰运行时。
  */
+import { stripHandoff } from "./handoff-store.js";
 
 type TitleMessage = { role: "user" | "assistant"; text: string };
 
@@ -122,17 +123,20 @@ export function sanitizeTitle(raw: string, fallback: string): string {
 	return plain !== "" ? plain : "新对话";
 }
 
-/** 把界面消息压成「谁说了什么」：只留正文，工具块/思考块不进提示词 */
+/** 把界面消息压成「谁说了什么」：只留正文，工具块/思考块不进提示词。
+ * 跨引擎分叉带进来的 `<pop-handoff>` 交接块也剔掉：那是别的会话的历史，不该左右这条会话叫什么。 */
 export function messagesForTitle(
 	messages: { role: "user" | "assistant"; blocks: { kind: string; text?: string }[] }[],
 ): TitleMessage[] {
 	return messages
 		.map((message) => ({
 			role: message.role,
-			text: message.blocks
-				.filter((block) => block.kind === "text" && typeof block.text === "string")
-				.map((block) => block.text as string)
-				.join("\n"),
+			text: stripHandoff(
+				message.blocks
+					.filter((block) => block.kind === "text" && typeof block.text === "string")
+					.map((block) => block.text as string)
+					.join("\n"),
+			),
 		}))
 		.filter((message) => message.text.trim() !== "");
 }

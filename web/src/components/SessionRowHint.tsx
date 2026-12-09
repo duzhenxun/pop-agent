@@ -58,6 +58,11 @@ export function SessionRowHint({
 
 	useLayoutEffect(() => {
 		if (!anchor || !boxRef.current) return;
+		/* 挂载瞬间复核鼠标是不是还在这一行上（例如被弹窗遮住、或指针已移走）：不在就直接收起，不闪一帧 */
+		if (!anchor.isConnected || !anchor.matches(":hover")) {
+			onHide();
+			return;
+		}
 		const row = anchor.getBoundingClientRect();
 		const size = boxRef.current.getBoundingClientRect();
 		/* 首选**挂在行的右边**（用户 2026-12-08）：提示不压住这一行自己的标题。
@@ -75,19 +80,58 @@ export function SessionRowHint({
 			? beside
 			: Math.min(Math.max(MARGIN, row.left + 2), Math.max(MARGIN, window.innerWidth - size.width - MARGIN));
 		setPos({ left: Math.max(MARGIN, left), top: Math.max(MARGIN, top) });
-	}, [anchor]);
+	}, [anchor, onHide]);
 
-	/* 坐标是按「悬停那一刻」量的：列表一滚、窗口一缩放，卡片就会飘在错的位置上 ——
-	 * 与其算半天不如直接收掉（鼠标还在行上，动一下就会重新出现）。 */
+	/* 只要鼠标不在锚点行上就立刻收起：
+	 * - 列表滚动 / 窗口缩放：坐标已过期；
+	 * - 指针移到锚点之外（或落到盖在上面的弹窗/遮罩上）：即使漏了 mouseleave 也能立即关闭；
+	 * - 任意点击 / 右键 / 按键 / 移出窗口 / 窗口失焦：交互或离开窗口时直接收起。 */
 	useEffect(() => {
 		const hide = () => onHide();
+		const onPointerMove = (event: PointerEvent) => {
+			if (!anchor || !anchor.isConnected) {
+				onHide();
+				return;
+			}
+			const target = event.target;
+			if (!(target instanceof Node) || !anchor.contains(target)) {
+				onHide();
+				return;
+			}
+			const rect = anchor.getBoundingClientRect();
+			if (
+				event.clientX < rect.left ||
+				event.clientX > rect.right ||
+				event.clientY < rect.top ||
+				event.clientY > rect.bottom
+			) {
+				onHide();
+			}
+		};
+		const onVisibilityChange = () => {
+			if (document.hidden) onHide();
+		};
+		window.addEventListener("pointermove", onPointerMove, true);
+		window.addEventListener("pointerdown", hide, true);
+		window.addEventListener("contextmenu", hide, true);
+		window.addEventListener("keydown", hide, true);
 		window.addEventListener("scroll", hide, true);
 		window.addEventListener("resize", hide);
+		window.addEventListener("blur", hide);
+		document.documentElement.addEventListener("mouseleave", hide);
+		document.addEventListener("visibilitychange", onVisibilityChange);
 		return () => {
+			window.removeEventListener("pointermove", onPointerMove, true);
+			window.removeEventListener("pointerdown", hide, true);
+			window.removeEventListener("contextmenu", hide, true);
+			window.removeEventListener("keydown", hide, true);
 			window.removeEventListener("scroll", hide, true);
 			window.removeEventListener("resize", hide);
+			window.removeEventListener("blur", hide);
+			document.documentElement.removeEventListener("mouseleave", hide);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
 		};
-	}, [onHide]);
+	}, [anchor, onHide]);
 
 	return createPortal(
 		<div

@@ -72,8 +72,9 @@
  * 位置由 JS 写进内联 left/top（portal 到 body + fixed），这里只管长相。 */
 .pi-hint {
 	position: fixed;
-	/* 比菜单（90）低一档：菜单弹在这一行上时提示卡已经收掉，万一抢到一帧也不该盖住菜单 */
-	z-index: 58;
+	/* 低于弹窗遮罩（.modal-backdrop 为 50）和右键菜单（90），高于侧栏/对话正文/面板（<= 41）：
+	 * 即使弹窗在无指针移动时弹出，也不该被提示卡盖住 */
+	z-index: 46;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;

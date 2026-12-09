@@ -31,6 +31,8 @@ type SwitchDeps = {
 	 * 连刚发的那条用户消息一起消失（就是「跑着跑着右边空了」，用户 2026-10-30）。
 	 */
 	isTurnActive?: (conversationId: string) => boolean;
+	/** 打开历史会话时，把跨引擎分叉带入的前置历史消息拼回前面 */
+	withCarried?: (conversationId: string, messages: UiMessage[]) => UiMessage[];
 	pushSnapshot: () => void;
 	/**
 	 * 诊断日志：切会话到底慢在哪一步。
@@ -103,7 +105,9 @@ export function createSwitchConversation(deps: SwitchDeps) {
 				 */
 				const inFlight = deps.isTurnActive?.(conversationId) ?? false;
 				const current = state.messages[conversationId];
-				if (!inFlight || !current || current.length === 0) state.messages[conversationId] = messages;
+				if (!inFlight || !current || current.length === 0) {
+					state.messages[conversationId] = deps.withCarried ? deps.withCarried(conversationId, messages) : messages;
+				}
 				await deps.refreshModels(conversationId);
 				lap("models");
 				await deps.refreshThinking(conversationId);

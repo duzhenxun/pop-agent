@@ -33,6 +33,7 @@ import {
 	type UiMessage,
 } from "../protocol.js";
 import { DEFAULT_ENABLED_ENGINES } from "../session/settings.js";
+import { cleanHandoffTitle } from "../session/handoff-store.js";
 import { isOutdated } from "../util/upstream-version.js";
 import { isDesktopMode } from "../util/desktop.js";
 
@@ -184,9 +185,14 @@ export function createServerState(
 	};
 }
 
-/** 换一份 pi 会话清单：顺手把版本号 +1（快照靠它决定「这一帧要不要带清单」） */
+/** 换一份 pi 会话清单：顺手把版本号 +1（快照靠它决定「这一帧要不要带清单」）。
+ * 标题在这里统一清一遍交接块（跨引擎分叉后，目标引擎拿首条消息起的名会是 `<pop-handoff…`）。 */
 export function setPiProjects(state: ServerState, projects: PiProject[]): void {
-	state.piProjects = projects;
+	state.piProjects = projects.map((project) =>
+		project.sessions.some((session) => session.title.includes("<pop-handoff"))
+			? { ...project, sessions: project.sessions.map((session) => ({ ...session, title: cleanHandoffTitle(session.title) })) }
+			: project,
+	);
 	state.piProjectsVersion += 1;
 }
 
@@ -336,6 +342,8 @@ type BuildSnapshotOptions = {
 	backgroundTasksOf?: (conversationId: string | null) => import("../protocol.js").BackgroundTaskView[];
 	/** 各会话正在运行的后台任务数量 */
 	backgroundTaskCounts?: () => Record<string, number>;
+	/** 当前会话待带入的交接上下文摘要（跨引擎分叉）；不给就是 null */
+	pendingHandoffOf?: (conversationId: string | null) => import("../protocol.js").PendingHandoffView | null;
 };
 
 /**
@@ -473,6 +481,7 @@ export function buildSnapshot(
 		canvasRunningParentId: options.canvasRunningParentOf?.(activeId) ?? null,
 		canvasHistory: options.canvasHistoryOf?.(activeId) ?? null,
 		backgroundTasks: options.backgroundTasksOf?.(activeId) ?? [],
+		pendingHandoff: options.pendingHandoffOf?.(activeId) ?? null,
 		...(options.backgroundTaskCounts ? { backgroundTaskCounts: options.backgroundTaskCounts() } : {}),
 	};
 }

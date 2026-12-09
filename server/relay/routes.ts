@@ -21,6 +21,20 @@ export function registerRelayRoutes(app: Express, client: RelayTunnelClient): vo
 		response.json({ ok: true, defaultRelayUrl: DEFAULT_OFFICIAL_RELAY_URL, ...client.status() });
 	});
 
+	app.post("/api/relay/ping", async (request, response) => {
+		response.setHeader("Cache-Control", "no-store");
+		if (isCrossSite(request)) {
+			response.status(403).json({ ok: false, error: "跨站请求被拒绝" });
+			return;
+		}
+		// 通过中继自身发起测速时不允许重连当前隧道，避免切断本次响应本身
+		const result = await client.testLatency({ allowReconnect: !isViaRelayRequest(request) });
+		response.status(result.ok ? 200 : 503).json({
+			...result,
+			defaultRelayUrl: DEFAULT_OFFICIAL_RELAY_URL,
+		});
+	});
+
 	app.post("/api/relay/config", express.json({ limit: "2kb" }), async (request, response) => {
 		response.setHeader("Cache-Control", "no-store");
 		if (isCrossSite(request)) {

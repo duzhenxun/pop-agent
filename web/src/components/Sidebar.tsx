@@ -41,6 +41,7 @@ import { useUnseenMarks } from "../use-unseen-finish.ts";
 import { insertBefore, rankSessions, withProjectOrder, withSessionFirst } from "../session-order.ts";
 // 多选（Shift 连选 / Ctrl·⌘ 加减选）的算术 —— 纯函数在 session-selection.ts
 import { pruneSelection, rangeSelection, toggleSelection } from "../session-selection.ts";
+import type { ForkTarget } from "../fork-targets.ts";
 
 const SEARCH_EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -90,6 +91,9 @@ function SidebarInner({
 	onOpenTerminal,
 	onFork,
 	canFork,
+	forkTargets,
+	onForkTo,
+	onShare,
 	onOpenFiles,
 	/** 「＋ 新建项目」：对话框由 App 画（快捷键也要能开它，而侧栏收起时整个 Sidebar 是不挂载的） */
 	onNewProject,
@@ -109,6 +113,12 @@ function SidebarInner({
 	onFork?: (conversationId: string) => void;
 	/** 引擎支不支持分叉（`engineCapabilities.forkChat`） */
 	canFork?: boolean;
+	/** 「分叉到其它引擎」的目标（`engines` + `enabledEngines`，已去掉当前引擎） */
+	forkTargets?: readonly ForkTarget[];
+	/** 侧栏会话右键「分叉到 X」：把这条会话的全部文字记录带到另一个引擎的新会话 */
+	onForkTo?: (conversationId: string, engine: string) => void;
+	/** 侧栏会话右键「分享」：打开只读链接 / 单文件 HTML 分享弹窗 */
+	onShare?: (conversationId: string, title: string) => void;
 	/**
 	 * 收起这一栏（侧栏顶部品牌行最右端那颗方图标，用户 2026-12-05「还是放顶部吧」）。
 	 *
@@ -739,6 +749,9 @@ function SidebarInner({
 			onOpenInNewTab={() => window.open(sessionUrlFor(window.location.href, session.id), "_blank", "noopener")}
 			onFork={onFork ? () => onFork(session.id) : undefined}
 			canFork={canFork}
+			forkTargets={forkTargets}
+			onForkTo={onForkTo ? (engine: string) => onForkTo(session.id, engine) : undefined}
+			onShare={onShare ? () => onShare(session.id, titleOf(session) || session.id) : undefined}
 			onDelete={() => deleteSession(session.id, titleOf(session) || session.id)}
 			onCloseMenu={() => setSessionMenu(null)}
 			/* 「已隐藏」里的会话不可拖：那里不接拖放（拖过去等于把会话搬进一个看不见的项目） */

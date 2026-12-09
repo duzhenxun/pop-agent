@@ -459,10 +459,33 @@ The sidebar groups sessions into "projects" by directory:
 | Rename | For pi: append `session_info.name` to the end of the jsonl |
 | Archive | Into "archived", undoable |
 | Delete | Renames to `.deleted-<timestamp>` (the engine's native delete is preferred when it has one) — **the file is still on disk** |
-| Fork | Derive a new session from one message (the title becomes `Branch · …`), the original untouched |
+| Fork | Derive a new session from one message (the title becomes `Branch · …`), the original untouched. The menu has two kinds: **Fork in this engine** (the engine's native fork, tools and reasoning kept) and **Fork to another engine** (see below) |
+| Share | Works across every engine: open the Share dialog to create a **password-free read-only link** (`/s/<token>`, static snapshot under `<dataDir>/shares/`, expiry + view counter + instant revoke, uses Relay public URL when online) or **download a standalone HTML file** (offline-ready, uploaded images inlined). Toggle tool calls, reasoning, and canvas |
 | Move project | Drag a session row onto another project; the id and history stay, only the `cwd` in the file header changes and the directory is moved |
 
 Sorting is a deliberate choice: **newest-created first inside a group** — a new session lands on top, and updating an old one doesn't move it (sort by last activity instead and a single message in an old session shoots it to the top, dragging the whole list along).
+
+### Fork to another engine
+
+In the right-click menu of a sidebar row or the top-bar title, "🌿 Fork ▸" expands to "Fork to Claude Code / Codex / …"; the ▾ next to "Fork" under a reply does the same. The choices are the snapshot's `engines`, filtered by `enabledEngines` in settings (empty = all), minus the current engine.
+
+Engines cannot read each other's session files, so a cross-engine fork carries the **text record**:
+
+| Carried | Not carried |
+|---|---|
+| Every user / assistant message in full (**never truncated**, however long), a one-line summary per tool call, errors | Reasoning, tool output bodies, next-step suggestion buttons, model caches |
+
+Flow:
+
+1. The server reads the source session in full, cuts it at the fork point and turns it into a handoff transcript (`server/session/handoff-transcript.ts`);
+2. It checks that the target engine exists and is enabled, the working folder still exists, and the source is not mid-reply;
+3. It switches the requesting tab to the target engine and creates a session in the **same working folder** (fine even if that engine has never seen the project — it shows up in the sidebar once created); the source engine keeps running in the background;
+4. The transcript is stored as "pending context" under `<dataDir>/handoffs/` (survives restarts); the new session shows "your first message will carry N turns of history from X", with a "Don't carry" button;
+5. On the first message the transcript is wrapped in `<pop-handoff from="…" label="…" turns="N">…</pop-handoff>` and prepended, **exactly once** (any normal event from the model counts as delivered; if it fails before any, the context is kept for the retry). No extra empty turn.
+
+Display: right after forking, the target engine shows the **full original conversation flow** (every user message and assistant reply, including tool cards and reasoning, with the source agent badge and a handoff divider), and re-prepends it whenever you switch back or restart the server. On reopen, the `<pop-handoff>` block in the target engine's first user message still stays collapsed; copy / edit, AI rename and session titles (sidebar search matches titles) all strip it. Clicking "Don't carry" removes the carried history as well.
+
+Limits: no "start from this message" (`startMessageId`); images and attachments are not carried; if the record exceeds the target model's window, the target engine compacts or errors on its own.
 
 ---
 
@@ -519,7 +542,7 @@ browser ──GET  /api/events (SSE)──▶ server   one snapshot first, delta
 ```
 
 - **Downstream**: one complete snapshot first, then deltas only. Text arrives as `message_delta` chunks appended block by block; structural changes (tool cards, errors, state) push a fresh snapshot, coalesced in a 60 ms window — snapshots are droppable, events are not. SSE heartbeats every 25 s.
-- **Upstream**: `send_message`, `interrupt`, `approve`, `new_chat` (optionally with `ephemeral`), `switch_conversation`, `set_engine` / `set_model` / `set_thinking_level` / `set_approval_mode`, `persist_conversation`, `close_ephemeral`, `fork_session`, `move_session`, `cancel_queued`, `rename_session` and more.
+- **Upstream**: `send_message`, `interrupt`, `approve`, `new_chat` (optionally with `ephemeral`), `switch_conversation`, `set_engine` / `set_model` / `set_thinking_level` / `set_approval_mode`, `persist_conversation`, `close_ephemeral`, `fork_session` (optionally with `targetEngine` to fork into another engine), `clear_handoff`, `move_session`, `cancel_queued`, `rename_session` and more.
 - **The protocol has a single source** in `server/protocol.ts`; the frontend reuses its types, so one definition serves both ends.
 - **The snapshot is the only source of truth**: `store.ts` uses `useSyncExternalStore` and replaces everything when a snapshot arrives. Locally only optimistic state survives (`preview` / `draft` / `pendingActive`).
 - **Each client sees its own session** (ADR-0033): one server, two devices, each parked on a different conversation; bulk data such as the session list is only sent to a client when that client needs it.

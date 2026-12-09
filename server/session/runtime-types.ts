@@ -20,6 +20,7 @@ import type {
 	SubagentProfileView,
 	SubagentRunView,
 	SubagentSettingsView,
+	UiMessage,
 } from "../protocol.js";
 import type { ServerState } from "../snapshot/state.js";
 import type { SuggestTitleResult } from "./suggest-title.js";
@@ -28,6 +29,7 @@ import type { GenerateCronPromptResult } from "./cron-prompt.js";
 import type { CompleteTextInput, TextCompletion } from "./one-shot.js";
 import type { NewChatSuggestInput, NewChatSuggestResult } from "./newchat-suggestions.js";
 import type { EnginePort } from "../engine/port.js";
+import type { HandoffStore, PendingHandoff } from "./handoff-store.js";
 import type { EngineCatalog } from "../engine/catalog.js";
 import type { RuleStore } from "../approval/rules.js";
 import type { SettingsStore } from "./settings.js";
@@ -82,16 +84,35 @@ export type Runtime = {
 	/** 关闭临时会话：内存里的内容直接丢弃（没有磁盘文件，关掉就真没了） */
 	closeEphemeral(conversationId: string): Result;
 	/**
+	 * 跨引擎分叉：给本引擎的一条会话登记「待注入上下文」（落盘），用户发第一条消息时拼在前面、只注入一次。
+	 * 换一份就覆盖旧的。
+	 */
+	setPendingHandoff(conversationId: string, handoff: PendingHandoff): void;
+	/** 这条会话还有没有没送出去的交接上下文（界面提示「将带入 N 轮」用） */
+	pendingHandoffOf(conversationId: string): PendingHandoff | null;
+	/** 丢掉待注入的交接上下文（用户点「不带了」） */
+	clearPendingHandoff(conversationId: string): void;
+	/**
+	 * 跨引擎分叉读源会话：**完整**的界面消息（内存里有就用内存的 —— 临时会话只有这一份；
+	 * 没有就先打开会话、从引擎读回）。打不开返回 null。
+	 */
+	readMessagesForHandoff(conversationId: string): Promise<UiMessage[] | null>;
+	/** 会话的展示信息（标题 / 工作目录 / 是否临时）；内存清单里没有时从历史扫描结果里找 */
+	conversationInfoOf(conversationId: string): { title: string; workspace: string; ephemeral: boolean } | null;
+	/**
 	 * 从某条消息派生新会话（分支）；原会话不动，自动切到新的那条。
 	 *
 	 * `startMessageId` 给了就是「从这条消息开始新会话」（之前的丢掉），不给就是整段复制。
+	 * 成功时 `engine` = 新会话所在引擎（原生分叉恒为本 Runtime 的引擎；跨引擎分叉不走这里）。
 	 */
 	forkSession(
 		conversationId: string,
 		messageId?: string,
 		clientId?: string,
 		startMessageId?: string,
-	): Promise<{ ok: true; conversationId: string; workspace: string } | { ok: false; error: ProtocolError }>;
+	): Promise<
+		{ ok: true; conversationId: string; workspace: string; engine: string } | { ok: false; error: ProtocolError }
+	>;
 	/** 改会话显示名（写进 pi 的会话文件；成功后重扫列表把新名字带回来） */
 	renameSession(conversationId: string, title: string): Promise<Result>;
 	/**
@@ -310,6 +331,11 @@ export type RuntimeOptions = {
 	};
 	/** 客户端设置存储（ADR-0020 §P1）；不给就用默认值（可选） */
 	settings?: SettingsStore;
+	/**
+	 * 跨引擎分叉的待注入上下文存储（`<dataDir>/handoffs/`，各引擎 Runtime 共用一份）。
+	 * 不给 = 只存内存（重启即丢；单测 / 最小启动用）。
+	 */
+	handoffStore?: HandoffStore;
 	/** 子代理模板目录的父目录（pi 的 agentDir，默认等于 workspace：不读真实 ~/.pi） */
 	subagentAgentDir?: string;
 	/** pi 已有会话的扫描器（ADR-0021 §1）；不给就不显示那一栏（可选） */

@@ -540,6 +540,8 @@
 	height: auto;
 	padding: 1px 4px;
 	line-height: 1.35;
+	white-space: nowrap;
+	flex: none;
 	color: var(--text-faint);
 	font-size: clamp(11px, calc(var(--chat-ui-font-size, 12px) * 0.785), 13.5px);
 }

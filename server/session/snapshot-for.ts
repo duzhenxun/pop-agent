@@ -5,7 +5,7 @@
  *   1. `active` 用这个客户端自己选中的会话；
  *   2. pi 会话清单（上百 KB、几乎不变）只在这个客户端需要时才带 —— 见 client-view.ts。
  */
-import type { BackgroundTaskView, CanvasDoc, Snapshot } from "../protocol.js";
+import type { BackgroundTaskView, CanvasDoc, PendingHandoffView, Snapshot } from "../protocol.js";
 import { buildSnapshot, type ServerState } from "../snapshot/state.js";
 import type { ClientView } from "./client-view.js";
 
@@ -25,6 +25,8 @@ type SnapshotForDeps = {
 	backgroundTasksOf?: (conversationId: string | null) => BackgroundTaskView[];
 	/** 各会话正在运行的后台任务数量 */
 	backgroundTaskCounts?: () => Record<string, number>;
+	/** 当前会话待带入的交接上下文摘要（跨引擎分叉） */
+	pendingHandoffOf?: (conversationId: string | null) => PendingHandoffView | null;
 };
 
 export function createSnapshotFor(deps: SnapshotForDeps): (clientId: string | undefined) => Snapshot {
@@ -38,6 +40,7 @@ export function createSnapshotFor(deps: SnapshotForDeps): (clientId: string | un
 		canvasHistoryOf,
 		backgroundTasksOf,
 		backgroundTaskCounts,
+		pendingHandoffOf,
 	} = deps;
 	return (clientId) =>
 		buildSnapshot(state, undefined, clientView.activeFor(clientId, state.activeId), {
@@ -48,5 +51,6 @@ export function createSnapshotFor(deps: SnapshotForDeps): (clientId: string | un
 			...(canvasHistoryOf ? { canvasHistoryOf } : {}),
 			...(backgroundTasksOf ? { backgroundTasksOf } : {}),
 			...(backgroundTaskCounts ? { backgroundTaskCounts } : {}),
+			...(pendingHandoffOf ? { pendingHandoffOf } : {}),
 		});
 }

@@ -59,6 +59,12 @@ export type UiMessage = {
 	model?: string; // 这条回复用的模型（`provider/model`）：历史按当时那个，不跟当前选择变
 	thinkingMs?: number; // 「思考」累计耗时（毫秒）：折叠行显示「· 耗时 2s」；内存态，重开历史就没有
 	usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; cost?: number }; // 尾注的 token 用量 / 花费（美元，拿不到就不给）
+	/**
+	 * 跨引擎分叉带入的历史消息来源（2026-12-09）：
+	 * 这条消息原本产生于另一个 Agent，只保存在宿主侧供目标引擎界面完整回放；
+	 * 它不在目标引擎的原生会话树里（前端据此标出来源与分界线，且不显示同引擎原生分叉按钮）。
+	 */
+	carriedFrom?: { engine: string; label: string };
 };
 
 export type Notice = {
@@ -543,6 +549,17 @@ export type SubagentProfileView = {
 /** 子代理总开关 + 并发上限 */
 export type SubagentSettingsView = { enabled: boolean; concurrency: number };
 
+/** 待带入交接上下文的摘要（界面提示条用） */
+export type PendingHandoffView = {
+	/** 源引擎注册名 / 显示名 */
+	fromEngine: string;
+	fromLabel: string;
+	/** 带入几轮（一问一答算一轮） */
+	turns: number;
+	/** 交接正文字数（让人心里有数：全量带入，不截断） */
+	chars: number;
+};
+
 /** 可选引擎（顶栏切换面板的列表项）；当前是谁由 `Snapshot.engine` 说，不重复表达 */
 export type EngineOption = {
 	name: EngineName;
@@ -675,6 +692,11 @@ export type Snapshot = {
 	backgroundTaskCounts?: Record<string, number>;
 	/** 画布撤销 / 重做还剩几步（按钮据此置灰）；没接画布存储时为 null */
 	canvasHistory: { undo: number; redo: number } | null;
+	/**
+	 * 当前会话有没有「待带入的交接上下文」（跨引擎分叉出来、还没发第一条消息）：
+	 * 新会话顶部据此提示「发第一条消息时会带上来自 X 的 N 轮对话记录」。只带摘要，不带正文。
+	 */
+	pendingHandoff?: PendingHandoffView | null;
 	/** 建议操作（ADR-0022）：新一轮开始时清空 */
 	actions: ActionItem[];
 	conversations: ConversationMeta[];
@@ -1051,6 +1073,7 @@ export type ClientRequest =
 	| NewChatRequest
 	| PersistConversationRequest
 	| CloseEphemeralRequest
+	| ClearHandoffRequest
 	| ForkSessionRequest
 	| SwitchConversationRequest
 	| MoveSessionRequest
@@ -1101,6 +1124,16 @@ type CloseEphemeralRequest = {
 };
 
 /**
+ * 跨引擎分叉出来的新会话：丢掉「待带入的交接上下文」（新会话顶部提示条上的「不带了」）。
+ * 之后发的第一条消息就是一句普通的话，目标引擎从零开始。
+ */
+type ClearHandoffRequest = {
+	id: string;
+	type: "clear_handoff";
+	payload: { conversationId: string };
+};
+
+/**
  * 从某条消息派生一条新会话（分支）：
  *
  *   - **不给 `startMessageId`**（消息气泡下面的分叉 / 侧栏会话行右键 / 顶栏标题菜单）：新会话 = 从根到
@@ -1109,6 +1142,14 @@ type CloseEphemeralRequest = {
  *
  * `messageId` / `startMessageId` 是界面上的 `UiMessage.id`（兼容实时临时 id 与会话 entry id）：服务端负责
  * 把它换算成「这一轮的最后一个 entry」—— 助手气泡是多条 entry 合并出来的，直接按首条切会把工具块砍掉。
+ *
+ * **跨引擎分叉**（`targetEngine`，2026-12-09）：
+ *   - 不传，或等于源会话所在引擎 → 走引擎自己的**原生分叉**（上面两种语义，行为完全不变）；
+ *   - 是另一个引擎 → 把源会话（到 `messageId` 为止）整理成交接文本，在目标引擎、同一工作目录下新建会话，
+ *     首条消息发出时前置注入；**超长也全量保留，不截断**。
+ *
+ * 回包 `result` = `{ conversationId, workspace, engine }`：`engine` 是新会话**实际落在**的引擎，
+ * 前端靠它切换引擎视图（原生分叉时就是源引擎）。
  */
 type ForkSessionRequest = {
 	id: string;
@@ -1119,6 +1160,8 @@ type ForkSessionRequest = {
 		messageId?: string;
 		/** 给了就从这条消息开始（之前的历史丢掉）；不给就是从根开始 */
 		startMessageId?: string;
+		/** 分叉到哪个引擎（引擎注册名，如 `claude` / `codex`）；不传或等于源引擎 = 原生分叉 */
+		targetEngine?: string;
 	};
 };
 

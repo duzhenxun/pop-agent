@@ -3,9 +3,13 @@ import { createRelayServer } from "./server.js";
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? "0.0.0.0";
 const publicBaseUrl = process.env.RELAY_PUBLIC_URL?.trim() || undefined;
+const country = process.env.RELAY_COUNTRY?.trim() || undefined;
+const colo = process.env.RELAY_COLO?.trim() || undefined;
 
 const relay = createRelayServer({
 	...(publicBaseUrl ? { publicBaseUrl } : {}),
+	...(country ? { country } : {}),
+	...(colo ? { colo } : {}),
 	log: (message, meta) => {
 		console.log(JSON.stringify({ ts: new Date().toISOString(), message, ...(meta ?? {}) }));
 	},

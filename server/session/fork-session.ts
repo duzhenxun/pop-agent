@@ -37,14 +37,16 @@ export function resolvePersistedMessageId(
 ): string | undefined {
 	if (!messageId) return undefined;
 	if (persisted.some((message) => message.id === messageId)) return messageId;
-	const index = uiMessages.findIndex((message) => message.id === messageId);
+	// 跨引擎分叉带入的前置历史消息不在本引擎的持久化会话树里：先剔除再按本引擎自己的轮次对齐
+	const ownMessages = uiMessages.filter((message) => !message.carriedFrom);
+	const index = ownMessages.findIndex((message) => message.id === messageId);
 	if (index < 0) return messageId;
-	const target = uiMessages[index]!;
+	const target = ownMessages[index]!;
 
 	if (target.role === "user") {
 		let userOrdinal = 0;
 		for (let i = 0; i < index; i += 1) {
-			const candidate = uiMessages[i];
+			const candidate = ownMessages[i];
 			if (candidate && candidate.role === "user" && candidate.blocks.length > 0) userOrdinal += 1;
 		}
 		let seen = 0;
@@ -61,11 +63,11 @@ export function resolvePersistedMessageId(
 	let hasLaterAssistant = false;
 	let hasLaterNonSteerUser = false;
 	let scanAfterSteer = index + 1;
-	while (scanAfterSteer < uiMessages.length && uiMessages[scanAfterSteer]?.role === "user" && uiMessages[scanAfterSteer]?.steer) {
+	while (scanAfterSteer < ownMessages.length && ownMessages[scanAfterSteer]?.role === "user" && ownMessages[scanAfterSteer]?.steer) {
 		scanAfterSteer += 1;
 	}
-	for (let i = scanAfterSteer; i < uiMessages.length; i += 1) {
-		const item = uiMessages[i];
+	for (let i = scanAfterSteer; i < ownMessages.length; i += 1) {
+		const item = ownMessages[i];
 		if (!item || item.blocks.length === 0) continue;
 		if (item.role === "assistant") hasLaterAssistant = true;
 		if (item.role === "user") hasLaterNonSteerUser = true;
@@ -79,7 +81,7 @@ export function resolvePersistedMessageId(
 	// 按用户消息边界（含紧跟在本条 assistant 后的 steer 用户消息）切出本轮在 persisted 中的终点
 	let userCountThroughTurn = 0;
 	for (let i = 0; i < scanAfterSteer; i += 1) {
-		const candidate = uiMessages[i];
+		const candidate = ownMessages[i];
 		if (candidate && candidate.role === "user" && candidate.blocks.length > 0) {
 			userCountThroughTurn += 1;
 		}
@@ -106,7 +108,7 @@ export function resolvePersistedMessageId(
 	// 兜底：无前置用户消息时退回同角色序号对齐
 	let roleOrdinal = 0;
 	for (let i = 0; i < index; i += 1) {
-		const candidate = uiMessages[i];
+		const candidate = ownMessages[i];
 		if (candidate && candidate.role === target.role && candidate.blocks.length > 0) roleOrdinal += 1;
 	}
 	let seen = 0;
@@ -164,8 +166,16 @@ export function createForkSession(deps: {
 		let resolvedMessageId = messageId;
 		let resolvedStartMessageId = startMessageId;
 		if ((messageId || startMessageId) && deps.readUiMessages && deps.messagesOf) {
-			const persisted = await deps.readUiMessages(conversationId).catch(() => []);
 			const uiMessages = deps.messagesOf(conversationId) ?? [];
+			const pickedCarried = uiMessages.find(
+				(message) => (message.id === messageId || message.id === startMessageId) && Boolean(message.carriedFrom),
+			);
+			if (pickedCarried) {
+				const reason = "这条消息是从其它引擎分叉带入的历史，无法在当前引擎做原生分叉；请从当前引擎的回复分叉，或使用「分叉到其它引擎」";
+				deps.notice(reason, "warn");
+				return { ok: false, error: { code: "session.fork_carried_unsupported", message: reason } };
+			}
+			const persisted = await deps.readUiMessages(conversationId).catch(() => []);
 			resolvedMessageId = resolvePersistedMessageId(messageId, uiMessages, persisted);
 			resolvedStartMessageId = resolvePersistedMessageId(startMessageId, uiMessages, persisted);
 		}

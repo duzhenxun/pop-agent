@@ -518,6 +518,11 @@ export function persistConversation(conversationId: string): void {
 	send({ id, type: "persist_conversation", payload: { conversationId } });
 }
 
+/** 跨引擎分叉出来的新会话：丢掉「待带入的交接上下文」（提示条上的「不带了」） */
+export function clearHandoff(conversationId: string): void {
+	send({ id: `req-${++seq}`, type: "clear_handoff", payload: { conversationId } });
+}
+
 /** 关闭临时对话：内存里的内容直接丢弃（它没有磁盘文件，关掉就真没了） */
 export function closeEphemeral(conversationId: string): void {
 	send({ id: `req-${++seq}`, type: "close_ephemeral", payload: { conversationId } });
@@ -530,15 +535,32 @@ export function closeEphemeral(conversationId: string): void {
  *   - 只传 `messageId`（消息气泡下面的分叉 / 标题菜单）= 保留从根到这条消息为止的对话，后面的丢掉；不传则到当前末尾；
  *   - 传 `startMessageId`（保留参数）= 从这条消息起到末尾的切片，之前的丢掉。
  * 两个 id 都是界面消息的 id（服务端会自动兼容实时生成的临时 id 与会话 entry id）。
+ *
+ * `targetEngine`（跨引擎分叉，2026-12-09）：给了另一个引擎 = 把对话的全部文字记录带到那个引擎的新会话里，
+ * 服务端会把本标签页切到目标引擎；回包里的 `engine` 会记成本标签页的引擎（刷新后还停在那）。
  */
-export function forkSession(conversationId: string, messageId?: string, startMessageId?: string): void {
+export function forkSession(
+	conversationId: string,
+	messageId?: string,
+	startMessageId?: string,
+	targetEngine?: string,
+): void {
 	focusComposer();
 	setAppState({ creating: true });
 	setTimeout(() => setAppState({ creating: false }), 8000);
 	const id = `req-${++seq}`;
 	// 派生也是「新建」：reply 回来要把它顶到侧栏第一位（见 `pinNewSessionOnTop`）
 	forkRequestId = id;
-	send({ id, type: "fork_session", payload: { conversationId, messageId, startMessageId } });
+	send({
+		id,
+		type: "fork_session",
+		payload: { conversationId, messageId, startMessageId, ...(targetEngine ? { targetEngine } : {}) },
+	});
+}
+
+/** 分叉到另一个引擎（侧栏行 / 顶栏标题 / 气泡的「分叉到 X」）：`messageId` 不给 = 带到当前末尾 */
+export function forkSessionToEngine(conversationId: string, targetEngine: string, messageId?: string): void {
+	forkSession(conversationId, messageId, undefined, targetEngine);
 }
 
 /**
@@ -1356,7 +1378,15 @@ function handle(message: ServerMessage): void {
 		// 派生（fork）出来的也是一条新会话：同样顶到第一位
 		if (forkRequestId !== null && message.id === forkRequestId) {
 			forkRequestId = null;
-			if (message.ok) pinNewSessionOnTop((message.result as { conversationId?: unknown } | undefined)?.conversationId);
+			const forked = message.ok
+				? (message.result as { conversationId?: unknown; engine?: unknown } | undefined)
+				: undefined;
+			if (forked) {
+				pinNewSessionOnTop(forked.conversationId);
+				// 记下新会话所在引擎：跨引擎分叉时服务端已把本标签页切过去（快照可能先于回包到达，
+				// 所以不比较、直接记；原生分叉记的就是当前引擎，无副作用）—— 刷新 / 重连时 `?engine=` 才对得上
+				if (typeof forked.engine === "string") rememberTabEngine(forked.engine);
+			}
 		}
 		// 临时会话转正 = 它第一次进侧栏：同样顶到第一位
 		if (persistRequest !== null && message.id === persistRequest.id) {

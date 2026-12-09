@@ -58,11 +58,20 @@ export type RelayPushRequest = {
 
 export type RelayPushDeliver = (request: RelayPushRequest) => Promise<{ ok: true } | { ok: false; status: number; error: string }>;
 
+export type RelayGeoInfo = {
+	country?: string;
+	colo?: string;
+};
+
 export type RelayServerOptions = {
 	publicBaseUrl?: string;
 	maxStreamsPerHost?: number;
 	maxBodyBytes?: number;
 	pushDeliver?: RelayPushDeliver;
+	/** 自建中继可选配置默认国家/机房代码，或按请求动态解析（如前置代理头） */
+	country?: string;
+	colo?: string;
+	resolveGeo?: (request: IncomingMessage) => RelayGeoInfo | null | undefined;
 	log?: (message: string, meta?: Record<string, unknown>) => void;
 };
 
@@ -129,6 +138,32 @@ function filterHeaders(raw: IncomingHttpHeaders): Record<string, string | string
 		out[lower] = value;
 	}
 	return out;
+}
+
+function sanitizeGeoToken(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	const value = raw.trim().slice(0, 16).toUpperCase();
+	return /^[A-Z0-9_-]+$/.test(value) ? value : "";
+}
+
+function firstHeaderString(raw: string | string[] | undefined): string {
+	if (typeof raw === "string") return raw;
+	if (Array.isArray(raw)) return raw[0] ?? "";
+	return "";
+}
+
+function resolveRequestGeo(req: IncomingMessage, options: RelayServerOptions): { country: string; colo: string } {
+	const custom = options.resolveGeo?.(req);
+	const country =
+		sanitizeGeoToken(custom?.country) ||
+		sanitizeGeoToken(firstHeaderString(req.headers["cf-ipcountry"])) ||
+		sanitizeGeoToken(firstHeaderString(req.headers["x-relay-cf-country"])) ||
+		sanitizeGeoToken(options.country);
+	const colo =
+		sanitizeGeoToken(custom?.colo) ||
+		sanitizeGeoToken(firstHeaderString(req.headers["x-relay-cf-colo"])) ||
+		sanitizeGeoToken(options.colo);
+	return { country, colo };
 }
 
 function extractClientIp(request: IncomingMessage): string {
@@ -452,11 +487,15 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
 		const rawUrl = req.url ?? "/";
 		const parsed = new URL(rawUrl, "http://relay.local");
 
-		if (req.method === "GET" && parsed.pathname === "/health") {
+		if (req.method === "GET" && (parsed.pathname === "/health" || parsed.pathname === "/probe")) {
+			const { country, colo } = resolveRequestGeo(req, options);
 			sendJson(res, 200, {
 				ok: true,
 				onlineHosts: sessions.size,
 				uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+				...(country ? { country } : {}),
+				...(colo ? { colo } : {}),
+				serverTime: Date.now(),
 			});
 			return;
 		}
@@ -558,11 +597,14 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
 				options.log?.("主机隧道已上线", { hostId, onlineHosts: sessions.size });
 
 				const base = options.publicBaseUrl?.replace(/\/+$/, "");
+				const { country, colo } = resolveRequestGeo(req, options);
 				ws.send(
 					JSON.stringify({
 						type: "registered",
 						hostId,
 						...(base ? { publicUrl: `${base}/h/${hostId}` } : {}),
+						...(country ? { country } : {}),
+						...(colo ? { colo } : {}),
 					}),
 				);
 

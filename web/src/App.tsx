@@ -48,6 +48,8 @@ import { sessionIdFromUrl, sessionUrlFor } from "./session-url.ts";
 import {
 	cancelQueued,
 	forkSession,
+	forkSessionToEngine,
+	clearHandoff,
 	persistConversation,
 	refreshResources,
 	renameSession,
@@ -109,6 +111,7 @@ import { NewChatButton } from "./components/NewChatButton.tsx";
 import { SideToggle } from "./components/SideToggle.tsx";
 import { TempChatButton } from "./components/TempChatButton.tsx";
 import { NewProjectDialog } from "./components/NewProjectDialog.tsx";
+import { ShareSessionDialog } from "./components/ShareSessionDialog.tsx";
 import { ShortcutSheet } from "./components/ShortcutSheet.tsx";
 import { PreviewPanel, disposePanelItem, type PanelItem, type WorkTool } from "./components/PreviewPanel.tsx";
 // 分栏里的临时聊天：它们不是「我的会话」，要从左侧清单里滤掉
@@ -126,6 +129,7 @@ import { useBrandName } from "./use-brand-name.ts";
 import { setDefaultBrandLogo, setDefaultBrandName } from "./brand-name.ts";
 import { isDesktopShell } from "./shell.ts";
 import { syncAppearanceFromSnapshot } from "./appearance-sync.ts";
+import { forkTargetEngines } from "./fork-targets.ts";
 
 /**
  * 两个「缺省空数组」常置。
@@ -737,6 +741,10 @@ export function App() {
 		setContentSearchOpen(true);
 	}, []);
 	const openNewProjectDialog = useCallback(() => setNewProjectOpen(true), []);
+	const [shareTarget, setShareTarget] = useState<{ conversationId: string; title: string } | null>(null);
+	const openShareDialog = useCallback((conversationId: string, title: string) => {
+		setShareTarget({ conversationId, title });
+	}, []);
 	const revealPathInTree = useCallback((path: string) => {
 		// 文件名搜索点了目录：不开文件，只让左树展开到那儿（见 SidebarFiles 的 onPick）
 		setFileReveal((current) => ({ path, seq: current.seq + 1 }));
@@ -1689,6 +1697,21 @@ export function App() {
 		[activeSessionId],
 	);
 	/**
+	 * 「分叉到其它引擎」的目标（跨引擎分叉，2026-12-09）：`engines` 按 `enabledEngines` 过滤、去掉当前引擎。
+	 * 要 `useMemo`：它会传进 memo 的 `MessageView`，每帧新数组会让整屏消息白白重渲染。
+	 * 跨引擎分叉不依赖原生分叉能力，临时对话也能用（服务端只读内存里的消息）。
+	 */
+	const forkTargets = useMemo(
+		() => forkTargetEngines(snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine),
+		[snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine],
+	);
+	const forkActiveMessageTo = useCallback(
+		(messageId: string, engine: string) => {
+			if (activeSessionId) forkSessionToEngine(activeSessionId, engine, messageId);
+		},
+		[activeSessionId],
+	);
+	/**
 	 * 临时对话能不能「转正」（保存为正式对话）：要引擎把内存会话落成真会话文件。
 	 *
 	 * 跟右侧那条临时聊天同一条判据（见 `SideChat.tsx`）：codex 这类引擎没有这一位，
@@ -2246,6 +2269,16 @@ export function App() {
 										if (activeSessionId && lastMessageId) forkSession(activeSessionId, lastMessageId);
 									},
 								}}
+								// 分叉到其它引擎：带到最后一条消息（还没消息就不给，没东西可带）
+								forkTo={
+									lastMessageId !== null && forkTargets.length > 0
+										? {
+												targets: forkTargets,
+												onForkTo: (engine) => forkSessionToEngine(activeSessionId, engine, lastMessageId),
+											}
+										: undefined
+								}
+								onShare={() => openShareDialog(activeSessionId, activeHeading.title)}
 								// 分栏真的分成两块时才有“换边”这回事（铺开时对话区本来就不画）
 								splitSide={
 									panelOpen && !previewWide ? { chatOnRight: chatSide === "right", onMove: moveChatSide } : undefined
@@ -2512,6 +2545,10 @@ export function App() {
 								/* 侧栏会话右键「分叉」：不必先打开那条会话，服务端从它的当前叶子派生 */
 								canFork={snapshot?.engineCapabilities.forkChat ?? false}
 								onFork={(conversationId) => forkSession(conversationId)}
+								/* 侧栏会话右键「分叉到 X」：同样不必先打开，服务端带到它的当前末尾 */
+								forkTargets={forkTargets}
+								onForkTo={(conversationId, engine) => forkSessionToEngine(conversationId, engine)}
+								onShare={openShareDialog}
 								onNewProject={openNewProjectDialog}
 								/* 收起这颗也是 App 传下去的：`.sidebar-brand` 最右端那颗小方图标（桌面壳专用） */
 								onCollapse={() => setCollapsed(true)}
@@ -2609,6 +2646,10 @@ export function App() {
 											subagentRuns={activeSubagents}
 											// 从这条消息派生新会话（分支）：服务端建好后自动切过去，原对话不动
 											onFork={canFork && activeSessionId ? forkActiveMessage : undefined}
+											// 分叉到其它引擎：气泡尾注上「分叉」旁那颗 ▾
+											forkTargets={forkTargets}
+											onForkTo={activeSessionId ? forkActiveMessageTo : undefined}
+											currentEngineLabel={engineLabel}
 											/* 选中文字后的动作：左边收进这条会话（引用 + 编号），右边带去临时聊天 */
 											onAddSelectionToSession={addSelectionToSession}
 											onAskSelectionInSideChat={askInSideChat}
@@ -2637,6 +2678,31 @@ export function App() {
 									notices={snapshot?.notices ?? []}
 									activeConversationId={snapshot?.active.conversationId ?? null}
 								/>
+								{/* 跨引擎分叉出来、还没发第一条消息：说清楚「发第一句时会带上什么」，并给一个反悔的口子 */}
+								{snapshot?.pendingHandoff && snapshot.active.conversationId ? (
+									<div className="ephemeral-banner handoff-banner">
+										<span
+											className="ephemeral-banner-text"
+											title={t(
+												"这是从另一个引擎分叉过来的会话：你发第一条消息时，之前的全部文字记录（工具细节和思考过程除外）会拼在前面一起交给当前引擎；只带这一次。工作目录不变。",
+												"This session was forked from another engine: when you send the first message, the full text history (minus tool details and reasoning) is prepended for the current engine, once. The working folder is unchanged.",
+											)}
+										>
+											{t(
+												`📎 上方已展示来自 ${snapshot.pendingHandoff.fromLabel} 的 ${snapshot.pendingHandoff.turns} 轮完整对话；发第一条消息时会同步给当前引擎（约 ${snapshot.pendingHandoff.chars.toLocaleString()} 字）`,
+												`📎 Showing ${snapshot.pendingHandoff.turns} turns from ${snapshot.pendingHandoff.fromLabel} above; your first message will sync this context (~${snapshot.pendingHandoff.chars.toLocaleString()} chars)`,
+											)}
+										</span>
+										<button
+											type="button"
+											className="ephemeral-close"
+											onClick={() => clearHandoff(snapshot.active.conversationId as string)}
+											title={t("不带之前的记录，从零开始聊", "Drop the carried history and start fresh")}
+										>
+											{t("不带了", "Don't carry")}
+										</button>
+									</div>
+								) : null}
 								{/* 临时对话提示条：一条会话只活内存，不说清楚「关掉就没了」等于骗人。
 								    文案求短（一部长句占满整行），完整解释放 title —— 想读的人悬停就看得到。 */}
 								{ephemeralActive && snapshot?.active.conversationId ? (
@@ -2899,6 +2965,13 @@ export function App() {
 			<ShortcutSheet />
 
 			{newProjectOpen ? <NewProjectDialog onClose={() => setNewProjectOpen(false)} /> : null}
+			{shareTarget ? (
+				<ShareSessionDialog
+					conversationId={shareTarget.conversationId}
+					initialTitle={shareTarget.title}
+					onClose={() => setShareTarget(null)}
+				/>
+			) : null}
 
 			{closingEphemeral ? (
 				<CloseEphemeralDialog

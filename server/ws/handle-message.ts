@@ -38,6 +38,16 @@ type HandleDeps = {
 		},
 		clientId?: string,
 	) => Promise<{ ok: true; result?: unknown } | { ok: false; error: ProtocolError }>;
+	/**
+	 * 跨引擎分叉（`fork_session.targetEngine` 指向另一个引擎时才调）。
+	 * 不传 = 宿主还没接上跨引擎分叉：请求会被明确拒绝，而不是悄悄退回同引擎分叉。
+	 */
+	forkToEngine?: (
+		payload: { conversationId: string; messageId?: string; startMessageId?: string; targetEngine: string },
+		clientId?: string,
+	) => Promise<
+		{ ok: true; conversationId: string; workspace: string; engine: string } | { ok: false; error: ProtocolError }
+	>;
 	/** 共享设置改动后的跨引擎内存同步钩子 */
 	afterSettingsChange?: () => void;
 	/**
@@ -154,10 +164,29 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 			case "persist_conversation":
 				deps.reply(socket, request.id, await deps.runtime.persistConversation(request.payload.conversationId));
 				return;
+			case "clear_handoff":
+				// 跨引擎分叉出来的新会话：用户点「不带了」，第一条消息就不再拼交接上下文
+				deps.runtime.clearPendingHandoff(request.payload.conversationId);
+				deps.reply(socket, request.id, { ok: true });
+				return;
 			case "close_ephemeral":
 				deps.reply(socket, request.id, deps.runtime.closeEphemeral(request.payload.conversationId));
 				return;
 			case "fork_session": {
+				const { targetEngine } = request.payload;
+				// 指向另一个引擎 → 跨引擎分叉；不传或等于源引擎 → 原生分叉（下面的老路径，行为不变）
+				if (targetEngine && targetEngine !== deps.runtime.state().engine) {
+					if (!deps.forkToEngine) {
+						deps.reply(socket, request.id, {
+							ok: false,
+							error: { code: "fork.cross_engine_unavailable", message: "暂不支持分叉到其它引擎" },
+						});
+						return;
+					}
+					const handed = await deps.forkToEngine({ ...request.payload, targetEngine }, deps.clientId);
+					deps.reply(socket, request.id, handed.ok ? { ok: true, result: handed } : handed);
+					return;
+				}
 				const forked = await deps.runtime.forkSession(
 					request.payload.conversationId,
 					request.payload.messageId,
