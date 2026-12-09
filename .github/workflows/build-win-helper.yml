@@ -1,0 +1,80 @@
+name: build-win-helper
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "helper/agent-computer-win/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-win-helper-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./helper/agent-computer-win -> target"
+
+      - name: 编译 Windows 单文件驱动（静态 CRT，零外部 DLL 依赖）
+        shell: pwsh
+        working-directory: helper/agent-computer-win
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo test
+          cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: 冒烟校验并拷贝到 release-win
+        shell: pwsh
+        run: |
+          $src = "helper/agent-computer-win/target/x86_64-pc-windows-msvc/release/agent-computer.exe"
+          $dstDir = "helper/agent-computer/release-win"
+          $dst = "$dstDir/agent-computer.exe"
+          if (-not (Test-Path $src)) { throw "未找到编译产物: $src" }
+          New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+          Copy-Item -Force $src $dst
+          & $dst --version
+          & $dst --help
+          $size = (Get-Item $dst).Length
+          Write-Host "agent-computer.exe size: $size bytes"
+          if ($size -lt 100000) { throw "产物过小 ($size bytes)，疑似构建异常" }
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-computer-win-x64
+          path: helper/agent-computer/release-win/agent-computer.exe
+          if-no-files-found: error
+
+      - name: 自动提交 agent-computer.exe 到 main
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f helper/agent-computer/release-win/agent-computer.exe
+          if git diff --cached --quiet; then
+            echo "agent-computer.exe 无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore(helper): update prebuilt Windows agent-computer.exe [skip ci]"
+          git pull --rebase origin main
+          git push origin main
