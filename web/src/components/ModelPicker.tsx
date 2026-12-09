@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { currentMobileShell } from "../mobile-shell-dom.ts";
-import { centeredPopoverAnchor } from "../popover-anchor.ts";
+import { belowPopoverAnchor, centeredPopoverAnchor } from "../popover-anchor.ts";
 import { filterEnabledModels, groupModels } from "../model-groups.ts";
 import type { ModelOption } from "../types.ts";
 import { setModel } from "../ws.ts";
@@ -49,18 +49,27 @@ export function ModelPicker({
 	 * `arrow` = 小箭头相对菜单左边缘的偏移（**箭头中心对齐触发胶囊中心**）——
 	 * 菜单被夹到视口边缘时，箭头仍然指得准，不会跟着漂。
 	 */
-	const [anchor, setAnchor] = useState<{ left: number; bottom: number; arrow: number } | null>(null);
+	const [anchor, setAnchor] = useState<{
+		left: number;
+		bottom?: number;
+		top?: number;
+		maxHeight: number;
+		placement: "above" | "below";
+		arrow: number;
+	} | null>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
 	const mobile = currentMobileShell();
 
+	/** 只留已启用的（当前选中的那个可能是刚被停用的 —— 那也不列，只在下头给一句提示） */
+	const selectable = filterEnabledModels(models, enabledAllowlist);
+	const groups = groupModels(selectable, filter);
+	const showFilter = selectable.length > 8;
+
 	/**
-	 * 打开后量一次坐标：**菜单水平中心对齐触发胶囊中心**，再夹进视口。
-	 *
-	 * 以前是「菜单右边缘对齐胶囊右边缘」：菜单有 300px 宽、胶囊才一百多，
-	 * 于是点下去菜单从左边冒出一大截 —— 看着不像从「我点的那个东西」长出来的。
-	 * 手机上是底部抽屉（CSS 里 position:fixed + inset），不需要坐标。
-	 * `filter` 变了菜单宽高会变，得重算；窗口 resize 同理（否则菜单停在旧坐标上）。
+	 * 打开后量一次坐标：**菜单水平中心对齐触发胶囊中心**，再夹进视口；
+	 * 同时按按钮上方 / 下方真实可用空间限制 `maxHeight`（上方空间不足且下方更宽裕时自动翻转向下展开），
+	 * 避免在欢迎页居中输入框或小窗口里冲出屏幕上沿导致顶部模型看不到。
 	 */
 	useLayoutEffect(() => {
 		if (!open || mobile) {
@@ -71,20 +80,27 @@ export function ModelPicker({
 			const trigger = triggerRef.current?.getBoundingClientRect();
 			const menu = menuRef.current?.getBoundingClientRect();
 			if (!trigger || !menu) return;
-			// 居中 + 小尾巴指向胶囊中心（都在 centeredPopoverAnchor 里算，与状态栏那个浮层同一套）
-			setAnchor(
-				centeredPopoverAnchor({
-					trigger: { left: trigger.left, top: trigger.top, width: trigger.width, height: trigger.height },
-					popover: { width: menu.width },
-					viewport: { width: window.innerWidth, height: window.innerHeight },
-					gap: 8,
-				}),
-			);
+			const gap = 8;
+			const edgePad = 10;
+			const spaceAbove = Math.floor(trigger.top - gap - edgePad);
+			const spaceBelow = Math.floor(window.innerHeight - (trigger.top + trigger.height) - gap - edgePad);
+			const placement: "above" | "below" = spaceAbove < 220 && spaceBelow > spaceAbove ? "below" : "above";
+			const available = placement === "above" ? spaceAbove : spaceBelow;
+			const maxHeight = Math.max(120, Math.min(Math.round(window.innerHeight * 0.68), available));
+			const triggerBox = { left: trigger.left, top: trigger.top, width: trigger.width, height: trigger.height };
+			const viewport = { width: window.innerWidth, height: window.innerHeight };
+			if (placement === "below") {
+				const pos = belowPopoverAnchor({ trigger: triggerBox, popover: { width: menu.width }, viewport, gap });
+				setAnchor({ left: pos.left, top: pos.top, maxHeight, placement, arrow: pos.arrow });
+			} else {
+				const pos = centeredPopoverAnchor({ trigger: triggerBox, popover: { width: menu.width }, viewport, gap });
+				setAnchor({ left: pos.left, bottom: pos.bottom, maxHeight, placement, arrow: pos.arrow });
+			}
 		};
 		measure();
 		window.addEventListener("resize", measure);
 		return () => window.removeEventListener("resize", measure);
-	}, [open, mobile, filter]);
+	}, [open, mobile, filter, selectable.length]);
 
 	// 点外面 / 按 Esc 关掉
 	useEffect(() => {
@@ -102,10 +118,6 @@ export function ModelPicker({
 			document.removeEventListener("keydown", onKey);
 		};
 	}, [open]);
-
-	/** 只留已启用的（当前选中的那个可能是刚被停用的 —— 那也不列，只在下头给一句提示） */
-	const selectable = filterEnabledModels(models, enabledAllowlist);
-	const groups = groupModels(selectable, filter);
 	/**
 	 * 抬头仍然从**全量**里查标签：当前模型可能刚被停用，这时候也要显示得出来，
 	 * 否则按钮上会退化成一串 `provider/model` id（看着像坏了）。
@@ -144,18 +156,42 @@ export function ModelPicker({
 					className="model-menu"
 					role="listbox"
 					aria-label={t("选择模型")}
-					// 手机走 CSS 抽屉（这里不给坐标）；桌面用现算的 fixed 坐标，先藏一帧避免闪
-					style={mobile ? undefined : anchor ? { left: anchor.left, bottom: anchor.bottom } : { visibility: "hidden" }}
+					// 手机走 CSS 抽屉（这里不给坐标）；桌面用现算的 fixed 坐标与视口安全高度，先藏一帧避免闪
+					style={
+						mobile
+							? undefined
+							: anchor
+								? {
+										left: anchor.left,
+										...(anchor.placement === "below" ? { top: anchor.top } : { bottom: anchor.bottom }),
+										maxHeight: anchor.maxHeight,
+									}
+								: { visibility: "hidden" }
+					}
 				>
-					{/* 指向下方胶囊的小尾巴：没有它时菜单像凭空浮在对话上，
-					    看不出是「从哪个按钮长出来的」（手机上菜单是整宽抽屉，不需要） */}
+					{/* 指向触发胶囊的小尾巴：向上展开指底边，向下翻转指顶边 */}
 					{!mobile && anchor ? (
-						<span className="model-menu-arrow" style={{ left: anchor.arrow }} aria-hidden="true" />
+						<span
+							className={`model-menu-arrow${anchor.placement === "below" ? " model-menu-arrow-top" : ""}`}
+							style={{ left: anchor.arrow }}
+							aria-hidden="true"
+						/>
 					) : null}
 					{/* 手机上菜单是整宽的底部抽屉，需要一个明确可见的关闭入口 */}
 					<button type="button" className="model-sheet-close" onClick={() => setOpen(false)} title={t("关闭")}>
 						✕ {t("关闭", "Close")}
 					</button>
+					{showFilter ? (
+						<input
+							type="search"
+							className="model-filter"
+							value={filter}
+							onChange={(event) => setFilter(event.target.value)}
+							placeholder={t("搜索模型…", "Filter models…")}
+							aria-label={t("搜索模型", "Filter models")}
+							autoFocus={!mobile}
+						/>
+					) : null}
 					<div className="model-list">
 						{groups.length === 0 ? (
 							<div className="model-empty">

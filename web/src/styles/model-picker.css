@@ -36,22 +36,21 @@
 .model-menu {
 	position: fixed;
 	z-index: 20;
-	width: min(300px, 78vw);
-	max-height: 52vh;
+	width: max-content;
+	min-width: min(220px, 88vw);
+	max-width: min(560px, 94vw);
+	max-height: 68vh;
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-	padding: 6px;
+	gap: 1px;
+	padding: 4px;
 	border: 1px solid var(--border-strong, var(--border));
 	border-radius: 10px;
 	background: var(--bg-elev);
 	box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
 }
 
-/* 「连接感」：指着下方触发胶囊的小尾巴。
-   旋转 45° 的方块 + 两条与菜单描边同色的边 —— 它有一半压在菜单的底边上，
-   于是那条 1px 边框在尾巴处「断开」，读起来就是菜单从这个按钮长出来的，而不是浮在半空。
-   left 由 JS 给出（是尾巴中心的坐标），菜单被夹到视口边缘时仍然指对地方。 */
+/* 「连接感」：指着触发胶囊的小尾巴（默认朝下；翻转到按钮下方展开时改为朝上） */
 .model-menu-arrow {
 	position: absolute;
 	bottom: -5px;
@@ -66,14 +65,26 @@
 	pointer-events: none;
 }
 
+.model-menu-arrow-top {
+	bottom: auto;
+	top: -5px;
+	border-right: none;
+	border-bottom: none;
+	border-left: 1px solid var(--border-strong, var(--border));
+	border-top: 1px solid var(--border-strong, var(--border));
+	border-bottom-right-radius: 0;
+	border-top-left-radius: 2px;
+}
+
 .model-filter {
+	margin: 0 0 3px;
 	border: 1px solid var(--border);
-	border-radius: 8px;
+	border-radius: 6px;
 	background: var(--bg);
 	color: var(--text);
 	font: inherit;
-	font-size: 15px;
-	padding: 6px 9px;
+	font-size: 12.5px;
+	padding: 4px 7px;
 	flex: none;
 }
 
@@ -82,10 +93,6 @@
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-}
-
-.model-list {
 	gap: 0;
 }
 
@@ -94,24 +101,26 @@
 	top: 0;
 	background: var(--bg-elev);
 	color: var(--text-faint);
-	font-size: 13px;
-	letter-spacing: 0.06em;
-	padding: 6px 4px 3px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.05em;
+	padding: 4px 4px 2px;
 }
 
 .model-item {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 4px;
 	width: 100%;
 	background: none;
 	border: none;
-	border-radius: 7px;
+	border-radius: 5px;
 	color: var(--text-dim);
 	font: inherit;
-	font-size: 15px;
+	font-size: 12.5px;
+	line-height: 1.3;
 	text-align: left;
-	padding: 6px 8px;
+	padding: 3px 4px;
 	cursor: pointer;
 	min-width: 0;
 }
@@ -128,21 +137,24 @@
 
 .model-check {
 	flex: none;
-	width: 12px;
+	width: 11px;
+	font-size: 11px;
 	color: var(--accent);
 }
 
 .model-label {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 	min-width: 0;
+	overflow: visible;
+	text-overflow: clip;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .model-empty {
 	color: var(--text-faint);
-	font-size: 14px;
-	padding: 8px;
+	font-size: 12.5px;
+	padding: 6px;
 }
 
 /* 思考强度选择器（P4）：跟在模型选择器后面 */
@@ -212,6 +224,8 @@
 	bottom: auto;
 	transform: translateY(-100%);
 	width: 100%;
+	min-width: 100%;
+	max-width: 100%;
 	max-height: 72vh;
 	max-height: min(72dvh, calc(var(--vvh, 100dvh) - 48px));
 	border-radius: 14px 14px 0 0;
@@ -254,7 +268,7 @@
 .model-row {
 	display: flex;
 	align-items: center;
-	gap: 2px;
+	gap: 1px;
 	min-width: 0;
 }
 
@@ -267,11 +281,11 @@
 	flex: none;
 	background: none;
 	border: none;
-	border-radius: 6px;
+	border-radius: 5px;
 	font: inherit;
-	font-size: 12px;
+	font-size: 11px;
 	line-height: 1;
-	padding: 4px 4px;
+	padding: 2px 3px;
 	cursor: pointer;
 	opacity: 0;
 	filter: grayscale(1);
