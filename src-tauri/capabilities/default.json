@@ -17,6 +17,7 @@
     "allow-desktop-open-url",
     "allow-desktop-show-upgrade-dialog",
     "allow-desktop-sync-menu-shortcuts",
+    "allow-desktop-set-window-title",
     "allow-desktop-update-status",
     "allow-desktop-check-update",
     "allow-desktop-install-and-restart"

@@ -129,11 +129,14 @@ import {
 	DESKTOP_ZOOM_EVENT,
 	desktopOpenUrl,
 	desktopZoom,
+	formatBrowserDocumentTitle,
+	formatDesktopWindowTitle,
 	isTauriUpdaterAvailable,
 	openDesktopUpgradeDialog,
 	parseDesktopMenuAction,
 	resolveUpgradeMode,
 	syncDesktopMenuShortcuts,
+	syncDesktopWindowTitle,
 } from "./desktop-updater.ts";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
@@ -2019,22 +2022,35 @@ export function App() {
 		snapshot !== null &&
 		snapshot.running.status !== "idle" &&
 		snapshot.running.conversationId === snapshot.active.conversationId;
+	const currentAgentName = snapshot?.engine ? engineBrandName(snapshot.engine, engineLabel) : "";
 	useEffect(() => {
+		const newSessionLabel = t("新会话", "New session");
 		/**
-		 * 窗口标题（Dock 右键菜单 / Cmd-Tab / 浏览器标签页共用一行）：
-		 * **会话名打头**，后面跟项目名，最后兜底带产品名。
-		 *
-		 * 为什么这么排：macOS 的 Dock 菜单和 Cmd-Tab 都用窗口标题区分窗口，
-		 * 而多窗口并排时「会话名」才是每个窗口真正不同的东西；项目名放后面做补充，
-		 * 没有项目（新会话屏 / 刚打开还没选）就退到「新会话 · PopAgent」，
-		 * 这样两个窗口绝不会都只剩一个 "PopAgent" 分不出来。
+		 * 桌面端（Tauri）原生窗口标题（macOS Dock 右键菜单 / 窗口列表 / Windows 任务栏）：
+		 * 明确把当前 Agent 放最前面（如 `Antigravity · 会话名 · 项目名`），多窗口并开时一眼分清每个窗口是哪个 Agent；
+		 * 并通过 `desktop_set_window_title` 同步到当前原生窗口（仅改 `document.title` 不会更新 macOS NSWindow.title）。
+		 * 跑着对话时只挂静态 `●`，避免 900ms 频繁刷原生标题引起 Dock 菜单重绘。
 		 */
-		const { project, title } = activeHeading;
-		const base = title
-			? project
-				? `${title} · ${project}`
-				: `${title} · ${brandName}`
-			: `${t("新会话", "New session")} · ${brandName}`;
+		if (desktopShell || isTauriUpdaterAvailable()) {
+			const desktopTitle = formatDesktopWindowTitle({
+				agent: currentAgentName,
+				title: activeHeading.title,
+				project: activeHeading.project,
+				brandName,
+				newSessionLabel,
+				running: activeTurnRunning,
+			});
+			document.title = desktopTitle;
+			void syncDesktopWindowTitle(desktopTitle);
+			return;
+		}
+		const base = formatBrowserDocumentTitle({
+			agent: currentAgentName,
+			title: activeHeading.title,
+			project: activeHeading.project,
+			brandName,
+			newSessionLabel,
+		});
 		if (!activeTurnRunning) {
 			document.title = base;
 			return;
@@ -2050,7 +2066,7 @@ export function App() {
 			window.clearInterval(timer);
 			document.title = base;
 		};
-	}, [activeHeading.project, activeHeading.title, brandName, activeTurnRunning, t]);
+	}, [desktopShell, currentAgentName, activeHeading.project, activeHeading.title, brandName, activeTurnRunning, t]);
 
 	/** 浏览器标签页图标也跟顶栏 logo 保持一致（引擎模式下切引擎即换对应 agent 图标） */
 	const brandLogoHref = brand.logo || DEFAULT_BRAND_LOGO;

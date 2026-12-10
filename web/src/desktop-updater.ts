@@ -248,6 +248,107 @@ export function setDesktopMenuShortcutsPaused(paused: boolean): void {
 	void pushDesktopMenuShortcuts();
 }
 
+export interface WindowTitleInput {
+	/** 当前窗口所用 Agent 显示名（如 Antigravity / Claude Code / Codex / Pi） */
+	agent?: string | null;
+	/** 当前会话标题（新会话屏为「新对话」） */
+	title?: string | null;
+	/** 当前项目目录名 */
+	project?: string | null;
+	/** 兜底品牌名（尚未拿到引擎快照时使用） */
+	brandName?: string | null;
+	/** 无会话标题时的兜底文案（如「新会话」） */
+	newSessionLabel?: string;
+	/** 当前窗口是否有正在运行的对话轮次 */
+	running?: boolean;
+}
+
+const DESKTOP_TITLE_SEGMENT_MAX = 32;
+
+function cleanTitlePart(raw: string | null | undefined): string {
+	return (raw ?? "").replace(/\s+/g, " ").trim();
+}
+
+function truncateTitlePart(text: string, maxChars: number): string {
+	const chars = Array.from(text);
+	if (chars.length <= maxChars) return text;
+	return `${chars.slice(0, Math.max(1, maxChars - 1)).join("")}…`;
+}
+
+/**
+ * 桌面端原生窗口标题（macOS Dock 右键菜单 / 窗口菜单 / Mission Control / Windows 任务栏）：
+ * **当前 Agent 放最前面**（如 `Antigravity · 会话名 · 项目名`），多窗口并开时一眼看清每个窗口是哪个 Agent，
+ * 会话名过长时温和截断，避免把 Agent 名或项目名挤掉。
+ */
+export function formatDesktopWindowTitle(input: WindowTitleInput): string {
+	const agent = cleanTitlePart(input.agent);
+	const rawTitle = cleanTitlePart(input.title);
+	const title = rawTitle ? truncateTitlePart(rawTitle, DESKTOP_TITLE_SEGMENT_MAX) : "";
+	const project = cleanTitlePart(input.project);
+	const brand = cleanTitlePart(input.brandName) || "PopAgent";
+	const newSession = cleanTitlePart(input.newSessionLabel) || "新会话";
+
+	let base: string;
+	if (agent) {
+		const parts: string[] = [agent];
+		if (title && title !== agent) parts.push(title);
+		if (project && project !== title && project !== agent) parts.push(project);
+		if (parts.length === 1) parts.push(newSession);
+		base = parts.join(" · ");
+	} else if (title) {
+		base = project ? `${title} · ${project}` : `${title} · ${brand}`;
+	} else {
+		base = brand;
+	}
+	return input.running ? `● ${base}` : base;
+}
+
+/**
+ * 浏览器标签页标题：保留「对话名在前」避免窄标签截断，同时补充当前 Agent 名。
+ */
+export function formatBrowserDocumentTitle(input: Omit<WindowTitleInput, "running">): string {
+	const agent = cleanTitlePart(input.agent);
+	const title = cleanTitlePart(input.title);
+	const project = cleanTitlePart(input.project);
+	const brand = cleanTitlePart(input.brandName) || "PopAgent";
+	const newSession = cleanTitlePart(input.newSessionLabel) || "新会话";
+
+	if (title) {
+		const parts: string[] = [title];
+		if (agent && agent !== title) parts.push(agent);
+		if (project && project !== title && project !== agent) parts.push(project);
+		if (parts.length === 1) parts.push(brand);
+		return parts.join(" · ");
+	}
+	if (agent) {
+		return project && project !== agent ? `${agent} · ${project}` : `${newSession} · ${agent}`;
+	}
+	return `${newSession} · ${brand}`;
+}
+
+let lastSyncedWindowTitle: string | null = null;
+
+/** 重置原生窗口标题去重缓存（供单测隔离使用） */
+export function resetDesktopWindowTitleCache(): void {
+	lastSyncedWindowTitle = null;
+}
+
+/** 同步当前 Tauri 原生窗口标题（用于 macOS Dock 右键菜单与多窗口切换识别） */
+export async function syncDesktopWindowTitle(title: string): Promise<boolean> {
+	const invoke = tauriInvoke();
+	if (!invoke) return false;
+	const next = cleanTitlePart(title);
+	if (!next || next === lastSyncedWindowTitle) return false;
+	try {
+		await invoke("desktop_set_window_title", { title: next });
+		lastSyncedWindowTitle = next;
+		return true;
+	} catch {
+		// 旧版桌面壳尚未暴露该命令时静默忽略
+		return false;
+	}
+}
+
 export async function fetchDesktopUpdateStatus(): Promise<DesktopUpdateInfo | null> {
 	const invoke = tauriInvoke();
 	if (!invoke) return null;

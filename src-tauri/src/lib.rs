@@ -287,6 +287,17 @@ fn desktop_sync_menu_shortcuts(
     }
 }
 
+#[tauri::command]
+fn desktop_set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
+    let trimmed = title.trim();
+    let next = if trimmed.is_empty() {
+        BRAND_NAME
+    } else {
+        trimmed
+    };
+    window.set_title(next).map_err(|e| e.to_string())
+}
+
 /// Strip Windows UNC prefix `\\?\` so Node.js & child tools never choke on it.
 fn clean_path(path: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -955,6 +966,107 @@ fn new_window(app: &AppHandle) {
     let id = state.next_win_id.fetch_add(1, Ordering::SeqCst);
     let label = format!("win-{id}");
     create_window(app, &label, url.as_deref());
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_focus();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_dock {
+    use super::new_window;
+    use objc2::ffi::{class_addMethod, object_getClass};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{sel, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    use std::ffi::c_char;
+    use std::sync::OnceLock;
+    use tauri::AppHandle;
+
+    static DOCK_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+    unsafe extern "C-unwind" fn application_dock_menu(
+        this: *mut AnyObject,
+        _cmd: Sel,
+        _sender: *mut AnyObject,
+    ) -> *mut NSMenu {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return std::ptr::null_mut();
+        };
+        let menu = NSMenu::new(mtm);
+        let title = NSString::from_str("新建窗口");
+        let empty = NSString::from_str("");
+        let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &title,
+            Some(sel!(popAgentDockNewWindow:)),
+            &empty,
+        );
+        if let Some(target) = this.as_ref() {
+            item.setTarget(Some(target));
+        }
+        menu.addItem(&item);
+        Retained::autorelease_return(menu)
+    }
+
+    unsafe extern "C-unwind" fn dock_new_window(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _sender: *mut AnyObject,
+    ) {
+        if let Some(app) = DOCK_APP_HANDLE.get() {
+            new_window(app);
+            if let Some(mtm) = MainThreadMarker::new() {
+                let ns_app = NSApplication::sharedApplication(mtm);
+                #[allow(deprecated)]
+                ns_app.activateIgnoringOtherApps(true);
+            }
+        }
+    }
+
+    /// 在 macOS Dock 图标右键菜单中追加「新建窗口」，同时保持 tao 的 AppDelegate 实例不变。
+    pub fn setup_dock_menu(app: &AppHandle) {
+        let _ = DOCK_APP_HANDLE.set(app.clone());
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let ns_app = NSApplication::sharedApplication(mtm);
+        let Some(delegate) = ns_app.delegate() else {
+            return;
+        };
+        unsafe {
+            let cls = object_getClass(Retained::as_ptr(&delegate).cast()) as *mut AnyClass;
+            if cls.is_null() {
+                return;
+            }
+            let dock_imp: Imp = std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut NSMenu,
+                Imp,
+            >(application_dock_menu);
+            let action_imp: Imp = std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
+                Imp,
+            >(dock_new_window);
+
+            let _ = class_addMethod(
+                cls,
+                sel!(applicationDockMenu:),
+                dock_imp,
+                c"@@:@".as_ptr() as *const c_char,
+            );
+            let _ = class_addMethod(
+                cls,
+                sel!(popAgentDockNewWindow:),
+                action_imp,
+                c"v@:@".as_ptr() as *const c_char,
+            );
+
+            // 刷新 AppKit 缓存的 delegate 方法位图，确保右键 Dock 时会回调 applicationDockMenu:
+            ns_app.setDelegate(None);
+            ns_app.setDelegate(Some(&*delegate));
+        }
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -1682,6 +1794,7 @@ pub fn run() {
             desktop_open_url,
             desktop_show_upgrade_dialog,
             desktop_sync_menu_shortcuts,
+            desktop_set_window_title,
             updater::desktop_update_status,
             updater::desktop_check_update,
             updater::desktop_install_and_restart,
@@ -1693,6 +1806,8 @@ pub fn run() {
             ));
             setup_menu(&handle)?;
             setup_tray(&handle)?;
+            #[cfg(target_os = "macos")]
+            macos_dock::setup_dock_menu(&handle);
             updater::spawn_background_loop(handle.clone());
 
             // Fast-path: if a local PopAgent server is already healthy (e.g. `pop -d` or existing daemon),
