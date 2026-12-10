@@ -49,6 +49,39 @@ type CloudInfo = {
 	error: string | null;
 };
 
+type RedactSample = {
+	preview: string;
+	replacement: string;
+	location: string;
+};
+
+type RedactCategorySummary = {
+	category: string;
+	label: string;
+	labelEn: string;
+	count: number;
+	samples: RedactSample[];
+};
+
+type RedactReport = {
+	total: number;
+	byCategory: RedactCategorySummary[];
+};
+
+type RedactScanResult = {
+	originalTitle: string;
+	redactedTitle: string;
+	titleChanged: boolean;
+	report: RedactReport;
+};
+
+function parseCustomTermsInput(raw: string): string[] {
+	return raw
+		.split(/[\r\n,，]+/)
+		.map((s) => s.trim())
+		.filter((s) => s.length >= 2);
+}
+
 const SHARE_DIALOG_SIZE_KEY = "pop-agent:share-dialog-size:v1";
 const SHARE_DIALOG_POS_KEY = "pop-agent:share-dialog-pos:v1";
 const SHARE_DIALOG_MIN_WIDTH = 420;
@@ -227,6 +260,14 @@ export function ShareSessionDialog({
 	const [includeTools, setIncludeTools] = useState(false);
 	const [includeCanvas, setIncludeCanvas] = useState(true);
 	const [includeThinking, setIncludeThinking] = useState(false);
+	const [redactSecrets, setRedactSecrets] = useState(true);
+	const [redactPii, setRedactPii] = useState(false);
+	const [customTermsText, setCustomTermsText] = useState("");
+	const [customTermsOpen, setCustomTermsOpen] = useState(false);
+	const [scanResult, setScanResult] = useState<RedactScanResult | null>(null);
+	const [scanning, setScanning] = useState(false);
+	const [scanDetailsOpen, setScanDetailsOpen] = useState(false);
+	const [confirmUnsafeCloud, setConfirmUnsafeCloud] = useState(false);
 	const [replaceExisting, setReplaceExisting] = useState(true);
 	const [expiry, setExpiry] = useState("72");
 
@@ -254,6 +295,7 @@ export function ShareSessionDialog({
 	const [revokingKey, setRevokingKey] = useState<string | null>(null);
 	const [copiedKey, setCopiedKey] = useState<string | null>(null);
 	const [latestShare, setLatestShare] = useState<ShareItem | null>(null);
+	const [latestRedactedCount, setLatestRedactedCount] = useState(0);
 	const [bindNotice, setBindNotice] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -490,6 +532,57 @@ export function ShareSessionDialog({
 		void loadShares();
 	}, [loadShares]);
 
+	// 分享前自动扫描敏感信息（密钥 / Token / 密码 / 本机路径 / 可选 PII / 自定义词）
+	useEffect(() => {
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			setScanning(true);
+			const customRedactTerms = parseCustomTermsInput(customTermsText);
+			void (async () => {
+				try {
+					const res = await fetch("/api/shares/scan", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						signal: controller.signal,
+						body: JSON.stringify({
+							conversationId,
+							title: title.trim() || undefined,
+							includeTools,
+							includeCanvas,
+							includeThinking,
+							redactPii,
+							customRedactTerms,
+						}),
+					});
+					const parsed = await readJsonSafe<
+						{ ok?: boolean; error?: { message?: string } } & Partial<RedactScanResult>
+					>(res, t);
+					if (controller.signal.aborted) return;
+					if (parsed.ok && res.ok && parsed.body.ok && parsed.body.report) {
+						setScanResult({
+							originalTitle: parsed.body.originalTitle ?? title,
+							redactedTitle: parsed.body.redactedTitle ?? title,
+							titleChanged: parsed.body.titleChanged === true,
+							report: parsed.body.report,
+						});
+					}
+				} catch {
+					// 扫描失败不阻塞分享主流程，忽略中止或旧版服务端无此接口的情况
+				} finally {
+					if (!controller.signal.aborted) setScanning(false);
+				}
+			})();
+		}, 220);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [conversationId, title, includeTools, includeCanvas, includeThinking, redactPii, customTermsText, t]);
+
+	useEffect(() => {
+		if (redactSecrets) setConfirmUnsafeCloud(false);
+	}, [redactSecrets]);
+
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key === "Escape") onClose();
@@ -594,11 +687,26 @@ export function ShareSessionDialog({
 		}
 	};
 
-	const createLink = async (target: ShareScope) => {
+	const createLink = async (target: ShareScope, opts?: { forceRaw?: boolean; forceRedact?: boolean }) => {
+		const useRedactSecrets = opts?.forceRedact === true ? true : redactSecrets;
+		if (
+			target === "cloud" &&
+			!useRedactSecrets &&
+			!opts?.forceRaw &&
+			(scanResult?.report.total ?? 0) > 0
+		) {
+			setConfirmUnsafeCloud(true);
+			return;
+		}
+		setConfirmUnsafeCloud(false);
+		if (opts?.forceRedact === true && !redactSecrets) {
+			setRedactSecrets(true);
+		}
 		setCreatingTarget(target);
 		setError(null);
 		try {
 			const expiresInHours = Number(expiry);
+			const customRedactTerms = parseCustomTermsInput(customTermsText);
 			const res = await fetch("/api/shares", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -609,6 +717,9 @@ export function ShareSessionDialog({
 					includeTools,
 					includeCanvas,
 					includeThinking,
+					redactSecrets: useRedactSecrets,
+					redactPii,
+					customRedactTerms,
 					expiresInHours,
 					replaceExisting: target === "cloud" && replaceExisting,
 				}),
@@ -616,6 +727,7 @@ export function ShareSessionDialog({
 			const parsed = await readJsonSafe<{
 				ok?: boolean;
 				share?: ShareItem;
+				redaction?: { applied?: boolean; total?: number };
 				account?: CloudAccount | null;
 				error?: { message?: string };
 			}>(res, t);
@@ -630,6 +742,7 @@ export function ShareSessionDialog({
 			}
 			const created = body.share;
 			setLatestShare(created);
+			setLatestRedactedCount(body.redaction?.applied ? Number(body.redaction.total ?? 0) : 0);
 			if (body.account) {
 				setCloud((prev) => ({ ...prev, account: body.account ?? prev.account, error: null }));
 			}
@@ -646,6 +759,7 @@ export function ShareSessionDialog({
 		setDownloading(true);
 		setError(null);
 		try {
+			const customRedactTerms = parseCustomTermsInput(customTermsText);
 			const res = await fetch("/api/shares/export-html", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -655,6 +769,9 @@ export function ShareSessionDialog({
 					includeTools,
 					includeCanvas,
 					includeThinking,
+					redactSecrets,
+					redactPii,
+					customRedactTerms,
 				}),
 			});
 			const contentDisposition = res.headers.get("content-disposition") ?? "";
@@ -875,6 +992,31 @@ export function ShareSessionDialog({
 				</div>
 
 				<div className="share-checks">
+					<label
+						className="share-check"
+						title={t(
+							"自动打码 API 密钥（如 sk-…）、Token、私钥、配置密码和本机家目录路径",
+							"Automatically mask API keys (e.g. sk-...), tokens, private keys, config passwords, and local home paths",
+						)}
+					>
+						<input
+							type="checkbox"
+							checked={redactSecrets}
+							onChange={(event) => setRedactSecrets(event.target.checked)}
+						/>
+						<span>🛡️ {t("自动脱敏密钥与路径", "Auto-redact secrets & paths")}</span>
+					</label>
+					<label
+						className="share-check"
+						title={t("同时打码邮箱地址、手机号与身份证号", "Also mask email addresses, phone numbers, and ID numbers")}
+					>
+						<input
+							type="checkbox"
+							checked={redactPii}
+							onChange={(event) => setRedactPii(event.target.checked)}
+						/>
+						<span>{t("脱敏邮箱/手机", "Redact emails/phones")}</span>
+					</label>
 					<label className="share-check">
 						<input type="checkbox" checked={includeCanvas} onChange={(event) => setIncludeCanvas(event.target.checked)} />
 						<span>{t("包含右侧画布", "Include canvas")}</span>
@@ -894,6 +1036,183 @@ export function ShareSessionDialog({
 						<span>{t("包含工具调用详情", "Include tool calls")}</span>
 					</label>
 				</div>
+
+				{/* 分享前敏感信息扫描与脱敏预览 */}
+				{(() => {
+					const total = scanResult?.report.total ?? 0;
+					const customCount = parseCustomTermsInput(customTermsText).length;
+					const stateClass =
+						total > 0 ? (redactSecrets ? "is-protected" : "is-danger") : "is-safe";
+					return (
+						<div className={`share-redact-box ${stateClass}`}>
+							<div className="share-redact-head">
+								<div className="share-redact-summary">
+									{scanning && !scanResult ? (
+										<span>🛡️ {t("正在扫描敏感信息…", "Scanning for sensitive info…")}</span>
+									) : total > 0 ? (
+										redactSecrets ? (
+											<span>
+												🛡️{" "}
+												{t(
+													`检测到 ${total} 处敏感信息，分享时将自动脱敏`,
+													`${total} sensitive item(s) detected — will be auto-redacted`,
+												)}
+											</span>
+										) : (
+											<span>
+												⚠️{" "}
+												{t(
+													`检测到 ${total} 处疑似敏感信息，已关闭自动脱敏，公网分享可能泄露！`,
+													`${total} sensitive item(s) detected while auto-redaction is OFF!`,
+												)}
+											</span>
+										)
+									) : (
+										<span>
+											🛡️{" "}
+											{redactSecrets
+												? t("敏感信息预检通过（未发现常见密钥或敏感路径）", "Pre-check passed (no common secrets or paths found)")
+												: t("未发现常见密钥或敏感路径（当前已关闭自动脱敏）", "No common secrets found (auto-redaction is off)")}
+										</span>
+									)}
+									{total > 0 && scanResult ? (
+										<span className="share-redact-chips">
+											{scanResult.report.byCategory.map((cat) => (
+												<span key={cat.category} className="share-redact-chip">
+													{t(cat.label, cat.labelEn)} ×{cat.count}
+												</span>
+											))}
+										</span>
+									) : null}
+								</div>
+								<div className="share-redact-ops">
+									{total > 0 && !redactSecrets ? (
+										<button
+											type="button"
+											className="btn btn-tiny btn-primary"
+											onClick={() => setRedactSecrets(true)}
+										>
+											{t("开启脱敏", "Enable")}
+										</button>
+									) : null}
+									{total > 0 ? (
+										<button
+											type="button"
+											className="btn btn-tiny"
+											onClick={() => setScanDetailsOpen((v) => !v)}
+										>
+											{scanDetailsOpen ? t("收起明细", "Hide") : t("查看明细", "Details")}
+										</button>
+									) : null}
+									<button
+										type="button"
+										className="btn btn-tiny"
+										onClick={() => setCustomTermsOpen((v) => !v)}
+									>
+										{customCount > 0
+											? t(`自定义词 (${customCount})`, `Custom (${customCount})`)
+											: t("自定义脱敏词", "Custom terms")}
+									</button>
+								</div>
+							</div>
+
+							{scanResult?.titleChanged ? (
+								<div className="share-redact-title-hint">
+									<span>
+										{redactSecrets
+											? t(
+													`标题含敏感信息，发布时将自动替换为：${scanResult.redactedTitle}`,
+													`Title contains sensitive info; will be redacted to: ${scanResult.redactedTitle}`,
+												)
+											: t(
+													"标题含疑似敏感信息，建议修改标题或开启自动脱敏",
+													"Title appears to contain sensitive info — edit it or enable redaction",
+												)}
+									</span>
+									<button
+										type="button"
+										className="btn btn-tiny"
+										onClick={() => setTitle(scanResult.redactedTitle)}
+									>
+										{t("替换标题", "Apply to title")}
+									</button>
+								</div>
+							) : null}
+
+							{scanDetailsOpen && scanResult && total > 0 ? (
+								<div className="share-redact-details">
+									{scanResult.report.byCategory.map((cat) => (
+										<div key={cat.category} className="share-redact-cat">
+											<div className="share-redact-cat-name">
+												{t(cat.label, cat.labelEn)}（{cat.count}）
+											</div>
+											{cat.samples.map((sample, idx) => (
+												<div key={`${cat.category}-${idx}`} className="share-redact-sample">
+													<span className="share-redact-loc">{sample.location}</span>
+													<code className="share-redact-before">{sample.preview}</code>
+													<span className="share-redact-arrow">→</span>
+													<code className="share-redact-after">{sample.replacement}</code>
+												</div>
+											))}
+										</div>
+									))}
+								</div>
+							) : null}
+
+							{customTermsOpen ? (
+								<div className="share-redact-custom">
+									<input
+										className="share-input"
+										value={customTermsText}
+										onChange={(event) => setCustomTermsText(event.target.value)}
+										placeholder={t(
+											"输入额外要替换成 [已脱敏] 的词（逗号分隔，如内部域名、公司名、账号）",
+											"Extra words to redact (comma-separated, e.g. internal domains, company names)",
+										)}
+										aria-label={t("自定义脱敏词", "Custom redaction terms")}
+									/>
+								</div>
+							) : null}
+
+							{confirmUnsafeCloud ? (
+								<div className="share-redact-confirm">
+									<span>
+										⚠️{" "}
+										{t(
+											`当前已关闭自动脱敏，公网发布将原样暴露已检测到的 ${total} 处敏感信息，确定继续？`,
+											`Auto-redaction is off. Publishing publicly will expose ${total} sensitive item(s). Continue?`,
+										)}
+									</span>
+									<div className="share-redact-confirm-ops">
+										<button
+											type="button"
+											className="btn btn-tiny btn-primary"
+											disabled={creatingTarget !== null}
+											onClick={() => void createLink("cloud", { forceRedact: true })}
+										>
+											{t("开启脱敏并发布", "Redact & Publish")}
+										</button>
+										<button
+											type="button"
+											className="btn btn-tiny btn-danger"
+											disabled={creatingTarget !== null}
+											onClick={() => void createLink("cloud", { forceRaw: true })}
+										>
+											{t("仍按原文发布", "Publish raw")}
+										</button>
+										<button
+											type="button"
+											className="btn btn-tiny"
+											onClick={() => setConfirmUnsafeCloud(false)}
+										>
+											{t("取消", "Cancel")}
+										</button>
+									</div>
+								</div>
+							) : null}
+						</div>
+					);
+				})()}
 
 				<div className="share-actions-bar">
 					<label className="share-expiry">
@@ -966,8 +1285,18 @@ export function ShareSessionDialog({
 							<span>
 								✅{" "}
 								{latestShare.scope === "cloud"
-									? t("已发布公网短链（已尝试复制）", "Public short link published")
-									: t("已生成只读链接（已尝试复制）", "Read-only link created")}
+									? latestRedactedCount > 0
+										? t(
+												`已发布公网短链（已自动脱敏 ${latestRedactedCount} 处敏感信息，已尝试复制）`,
+												`Public link published (${latestRedactedCount} item(s) redacted)`,
+											)
+										: t("已发布公网短链（已尝试复制）", "Public short link published")
+									: latestRedactedCount > 0
+										? t(
+												`已生成只读链接（已自动脱敏 ${latestRedactedCount} 处敏感信息，已尝试复制）`,
+												`Read-only link created (${latestRedactedCount} item(s) redacted)`,
+											)
+										: t("已生成只读链接（已尝试复制）", "Read-only link created")}
 							</span>
 						</div>
 						<div className="share-created-row">

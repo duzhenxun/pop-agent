@@ -363,6 +363,180 @@
 	background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
+/* 分享前敏感信息扫描与脱敏预检卡片 */
+.share-redact-box {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px 11px;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	font-size: 12px;
+}
+
+.share-redact-box.is-safe {
+	color: var(--text-dim);
+}
+
+.share-redact-box.is-protected {
+	border-color: color-mix(in srgb, var(--amber) 40%, transparent);
+	background: color-mix(in srgb, var(--amber) 7%, var(--bg));
+}
+
+.share-redact-box.is-danger {
+	border-color: color-mix(in srgb, var(--red) 45%, transparent);
+	background: color-mix(in srgb, var(--red) 8%, var(--bg));
+}
+
+.share-redact-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.share-redact-summary {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	min-width: 0;
+	flex: 1 1 220px;
+	line-height: 1.45;
+}
+
+.share-redact-box.is-danger .share-redact-summary {
+	color: var(--red);
+	font-weight: 500;
+}
+
+.share-redact-chips {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.share-redact-chip {
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+	background: color-mix(in srgb, var(--amber) 12%, transparent);
+	color: var(--text);
+	font-weight: 500;
+}
+
+.share-redact-box.is-danger .share-redact-chip {
+	border-color: color-mix(in srgb, var(--red) 40%, transparent);
+	background: color-mix(in srgb, var(--red) 14%, transparent);
+	color: var(--red);
+}
+
+.share-redact-ops {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+}
+
+.share-redact-title-hint {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding-top: 6px;
+	border-top: 1px dashed var(--border);
+	color: var(--text-dim);
+	font-size: 11.5px;
+}
+
+.share-redact-details {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 160px;
+	overflow: auto;
+	padding-top: 6px;
+	border-top: 1px dashed var(--border);
+}
+
+.share-redact-cat {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.share-redact-cat-name {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+.share-redact-sample {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 11.5px;
+	line-height: 1.4;
+}
+
+.share-redact-loc {
+	color: var(--text-dim);
+	flex: none;
+}
+
+.share-redact-before,
+.share-redact-after {
+	font-family: var(--mono);
+	font-size: 11px;
+	padding: 0 5px;
+	border-radius: 4px;
+	border: 1px solid var(--border);
+	background: var(--bg-elev);
+	word-break: break-all;
+}
+
+.share-redact-before {
+	color: var(--red);
+}
+
+.share-redact-after {
+	color: var(--accent);
+}
+
+.share-redact-arrow {
+	color: var(--text-dim);
+}
+
+.share-redact-custom {
+	padding-top: 6px;
+	border-top: 1px dashed var(--border);
+}
+
+.share-redact-confirm {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
+	background: color-mix(in srgb, var(--red) 10%, var(--bg));
+	color: var(--red);
+	font-size: 12px;
+}
+
+.share-redact-confirm-ops {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
 /* 四边与四角缩放手柄（右下角带斜纹视觉提示） */
 .share-resize-edge {
 	position: absolute;

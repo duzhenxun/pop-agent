@@ -25,6 +25,12 @@ export type ShareOptions = {
 	includeThinking: boolean;
 	includeTools: boolean;
 	includeCanvas: boolean;
+	/** 自动脱敏 API 密钥、Token、密码、私钥与本机路径（默认 true） */
+	redactSecrets?: boolean;
+	/** 同时脱敏邮箱、手机号与证件号（默认 false） */
+	redactPii?: boolean;
+	/** 用户自定义的额外脱敏词 */
+	customRedactTerms?: string[];
 };
 
 export type ShareSnapshot = {

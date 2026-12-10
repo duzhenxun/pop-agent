@@ -8,6 +8,11 @@
 import type { Express, Request, Response } from "express";
 import type { CloudShareClient } from "./cloud-share.js";
 import { renderShareHtml, renderShareUnavailableHtml } from "./share-html.js";
+import {
+	normalizeCustomRedactTerms,
+	redactShareSnapshot,
+	type RedactReport,
+} from "./share-redact.js";
 import { isValidShareToken, toShareMeta, type ShareMeta, type ShareOptions, type ShareSnapshot, type ShareStore } from "./share-store.js";
 
 const SHARE_CSP = [
@@ -56,11 +61,33 @@ function setPublicHtmlHeaders(res: Response): void {
 }
 
 function parseShareOptions(body: Record<string, unknown>): ShareOptions {
+	const customRedactTerms = normalizeCustomRedactTerms(body.customRedactTerms);
 	return {
 		includeThinking: body.includeThinking === true,
 		includeTools: body.includeTools !== false,
 		includeCanvas: body.includeCanvas !== false,
+		redactSecrets: body.redactSecrets !== false,
+		redactPii: body.redactPii === true,
+		...(customRedactTerms.length > 0 ? { customRedactTerms } : {}),
 	};
+}
+
+function applySnapshotRedaction(
+	snapshot: ShareSnapshot,
+	options: ShareOptions,
+): { snapshot: ShareSnapshot; applied: boolean; report: RedactReport } {
+	const redactSecrets = options.redactSecrets !== false;
+	const redactPii = options.redactPii === true;
+	const customTerms = normalizeCustomRedactTerms(options.customRedactTerms);
+	if (!redactSecrets && !redactPii && customTerms.length === 0) {
+		return { snapshot, applied: false, report: { total: 0, byCategory: [] } };
+	}
+	const { snapshot: redacted, report } = redactShareSnapshot(snapshot, {
+		redactSecrets,
+		redactPii,
+		customTerms,
+	});
+	return { snapshot: redacted, applied: true, report };
 }
 
 function parseExpiresAt(raw: unknown, now: number): number {
@@ -282,6 +309,36 @@ export function registerShareApiRoutes(
 		});
 	});
 
+	/** 分享前敏感信息扫描与脱敏预览（不创建分享，不落盘，不上传） */
+	app.post("/api/shares/scan", async (req: Request, res: Response) => {
+		const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+		const conversationId = typeof body.conversationId === "string" ? body.conversationId.trim() : "";
+		if (!conversationId) {
+			res.status(400).json({ ok: false, error: { code: "share.bad_request", message: "缺少会话 id" } });
+			return;
+		}
+		const options = parseShareOptions(body);
+		const titleOverride = typeof body.title === "string" && body.title.trim() !== "" ? body.title.trim() : undefined;
+		const captured = await deps.captureSnapshot({ conversationId, options, expiresAt: null, titleOverride });
+		if (!captured.ok) {
+			res.status(captured.status).json({ ok: false, error: { code: captured.code, message: captured.message } });
+			return;
+		}
+		// 扫描接口始终开启密钥检测，即便前端勾选关闭脱敏也能给出风险告警
+		const { snapshot: redacted, report } = redactShareSnapshot(captured.snapshot, {
+			redactSecrets: true,
+			redactPii: options.redactPii === true,
+			customTerms: options.customRedactTerms,
+		});
+		res.json({
+			ok: true,
+			originalTitle: captured.snapshot.title,
+			redactedTitle: redacted.title,
+			titleChanged: redacted.title !== captured.snapshot.title,
+			report,
+		});
+	});
+
 	app.post("/api/shares", async (req: Request, res: Response) => {
 		const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
 		const conversationId = typeof body.conversationId === "string" ? body.conversationId.trim() : "";
@@ -300,6 +357,8 @@ export function registerShareApiRoutes(
 			res.status(captured.status).json({ ok: false, error: { code: captured.code, message: captured.message } });
 			return;
 		}
+		const redaction = applySnapshotRedaction(captured.snapshot, options);
+		const finalSnapshot = redaction.snapshot;
 
 		if (useCloud) {
 			if (!deps.cloud?.isReady()) {
@@ -316,7 +375,7 @@ export function registerShareApiRoutes(
 					: DEFAULT_EXPIRES_HOURS;
 			const published = await deps.cloud.publish({
 				sessionId: conversationId,
-				snapshot: captured.snapshot,
+				snapshot: finalSnapshot,
 				expiresInHours,
 				replaceExisting: body.replaceExisting === true,
 			});
@@ -327,14 +386,15 @@ export function registerShareApiRoutes(
 			res.status(published.replaced ? 200 : 201).json({
 				ok: true,
 				replaced: published.replaced,
+				redaction: { applied: redaction.applied, ...redaction.report },
 				share: enrichShareItem(
 					{
 						...published.share,
 						conversationId,
 						scope: "cloud" as const,
-						...(captured.snapshot.workspace ? { workspace: captured.snapshot.workspace } : {}),
-						...(captured.snapshot.workspaceName ? { workspaceName: captured.snapshot.workspaceName } : {}),
-						...(captured.snapshot.sessionTitle ? { sessionTitle: captured.snapshot.sessionTitle } : {}),
+						...(finalSnapshot.workspace ? { workspace: finalSnapshot.workspace } : {}),
+						...(finalSnapshot.workspaceName ? { workspaceName: finalSnapshot.workspaceName } : {}),
+						...(finalSnapshot.sessionTitle ? { sessionTitle: finalSnapshot.sessionTitle } : {}),
 					},
 					deps.resolveConversationMeta,
 				),
@@ -343,11 +403,12 @@ export function registerShareApiRoutes(
 			return;
 		}
 
-		const record = deps.store.create({ conversationId, snapshot: captured.snapshot });
+		const record = deps.store.create({ conversationId, snapshot: finalSnapshot });
 		const origin = deps.publicOrigin(req);
 		const share = enrichShareItem(formatShareItem(toShareMeta(record, now()), origin), deps.resolveConversationMeta);
 		res.status(201).json({
 			ok: true,
+			redaction: { applied: redaction.applied, ...redaction.report },
 			share,
 			publicBaseUrl: origin.baseUrl,
 			isPublicRelay: origin.isPublicRelay,
@@ -407,8 +468,9 @@ export function registerShareApiRoutes(
 			res.status(captured.status).json({ ok: false, error: { code: captured.code, message: captured.message } });
 			return;
 		}
-		const html = renderShareHtml(captured.snapshot, { offlineDownload: true });
-		const filename = safeDownloadFilename(captured.snapshot.title);
+		const { snapshot: finalSnapshot } = applySnapshotRedaction(captured.snapshot, options);
+		const html = renderShareHtml(finalSnapshot, { offlineDownload: true });
+		const filename = safeDownloadFilename(finalSnapshot.title);
 		res.setHeader("Content-Type", "text/html; charset=utf-8");
 		res.setHeader(
 			"Content-Disposition",
