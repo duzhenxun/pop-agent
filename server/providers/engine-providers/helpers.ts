@@ -1,0 +1,380 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname } from "node:path";
+import type { EngineProviderApi, EngineProviderInput, EngineProviderModel } from "./types.js";
+
+/** 把绝对路径里的家目录缩写成 `~`，用于界面展示 */
+export function displayPath(absPath: string): string {
+	const home = homedir();
+	if (absPath === home) return "~";
+	if (absPath.startsWith(`${home}/`) || absPath.startsWith(`${home}\\`)) {
+		return `~${absPath.slice(home.length)}`;
+	}
+	return absPath;
+}
+
+/** 密钥脱敏提示（与 Pi 面板保持一致：`前4…后4` 或 `****`） */
+export function maskKey(raw: string | undefined | null): string | undefined {
+	const value = (raw ?? "").trim();
+	if (!value) return undefined;
+	if (value.length <= 8) return "••••";
+	return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+/** 校验并清洗 provider id（允许字母、数字、点、下划线、连字符） */
+export function normalizeProviderId(raw: string): string {
+	return raw.trim().replace(/\s+/g, "-");
+}
+
+export function isValidProviderId(id: string): boolean {
+	return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id);
+}
+
+/** 把 provider id 转成合法的环境变量名（如 `my-proxy` → `POP_AGENT_MY_PROXY_API_KEY`） */
+export function envVarNameFor(engine: string, providerId: string): string {
+	const clean = `${engine}_${providerId}`
+		.toUpperCase()
+		.replace(/[^A-Z0-9]+/g, "_")
+		.replace(/^_+|_+$/g, "");
+	return `POP_AGENT_${clean}_API_KEY`;
+}
+
+export function normalizeApi(raw: unknown): EngineProviderApi {
+	if (raw === "anthropic-messages" || raw === "anthropic") return "anthropic-messages";
+	if (raw === "openai-responses" || raw === "responses") return "openai-responses";
+	return "openai-completions";
+}
+
+export function normalizeModels(models: unknown): EngineProviderModel[] {
+	if (!Array.isArray(models)) return [];
+	const out: EngineProviderModel[] = [];
+	const seen = new Set<string>();
+	for (const entry of models) {
+		if (typeof entry === "string") {
+			const id = entry.trim();
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			out.push({ id });
+			continue;
+		}
+		if (entry && typeof entry === "object") {
+			const rec = entry as { id?: unknown; name?: unknown };
+			const id = typeof rec.id === "string" ? rec.id.trim() : "";
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			const name = typeof rec.name === "string" && rec.name.trim() !== "" ? rec.name.trim() : undefined;
+			out.push(name && name !== id ? { id, name } : { id });
+		}
+	}
+	return out;
+}
+
+export function validateProviderInput(
+	raw: unknown,
+): { ok: true; value: EngineProviderInput } | { ok: false; error: string } {
+	if (!raw || typeof raw !== "object") return { ok: false, error: "请求体不能为空" };
+	const obj = raw as Record<string, unknown>;
+	const id = normalizeProviderId(typeof obj.id === "string" ? obj.id : "");
+	if (!id || !isValidProviderId(id)) {
+		return { ok: false, error: "服务商标识只允许字母、数字、点、下划线和连字符（1~64 位）" };
+	}
+	const previousId =
+		typeof obj.previousId === "string" && obj.previousId.trim() !== ""
+			? normalizeProviderId(obj.previousId)
+			: undefined;
+	const name = typeof obj.name === "string" && obj.name.trim() !== "" ? obj.name.trim() : undefined;
+	const baseUrl = typeof obj.baseUrl === "string" ? obj.baseUrl.trim() : "";
+	if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+		return { ok: false, error: "Base URL 必须以 http:// 或 https:// 开头" };
+	}
+	const api = normalizeApi(obj.api);
+	const apiKey = typeof obj.apiKey === "string" && obj.apiKey.trim() !== "" ? obj.apiKey.trim() : undefined;
+	const apiKeyEnv =
+		typeof obj.apiKeyEnv === "string" && /^[A-Z_][A-Z0-9_]*$/i.test(obj.apiKeyEnv.trim())
+			? obj.apiKeyEnv.trim()
+			: undefined;
+	const models = normalizeModels(obj.models);
+	if (models.length === 0) {
+		return { ok: false, error: "至少需要填写一个模型 ID" };
+	}
+	const setAsDefault = obj.setAsDefault === true;
+	const defaultModelId =
+		typeof obj.defaultModelId === "string" && obj.defaultModelId.trim() !== "" ? obj.defaultModelId.trim() : undefined;
+	return {
+		ok: true,
+		value: { id, previousId, name, api, baseUrl, apiKey, apiKeyEnv, models, setAsDefault, defaultModelId },
+	};
+}
+
+/** 原子写文本文件（先写临时文件再 rename，避免写入中途损坏原生配置） */
+export function writeTextAtomic(filePath: string, content: string, mode?: number): void {
+	mkdirSync(dirname(filePath), { recursive: true });
+	const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+	writeFileSync(tmp, content, "utf8");
+	if (mode !== undefined) {
+		try {
+			chmodSync(tmp, mode);
+		} catch {
+			// ignore on platforms without chmod
+		}
+	}
+	renameSync(tmp, filePath);
+}
+
+export function writeJsonAtomic(filePath: string, data: unknown, mode?: number): void {
+	writeTextAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`, mode);
+}
+
+/**
+ * 去掉 JSONC 注释与尾逗号（不破坏字符串里的 `//` 如 `https://...`）。
+ */
+export function stripJsonComments(text: string): string {
+	let out = "";
+	let inString = false;
+	let quote = "";
+	let escaped = false;
+	let i = 0;
+	while (i < text.length) {
+		const ch = text[i]!;
+		const next = text[i + 1] ?? "";
+		if (inString) {
+			out += ch;
+			if (escaped) {
+				escaped = false;
+			} else if (ch === "\\") {
+				escaped = true;
+			} else if (ch === quote) {
+				inString = false;
+			}
+			i += 1;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inString = true;
+			quote = ch;
+			out += ch;
+			i += 1;
+			continue;
+		}
+		if (ch === "/" && next === "/") {
+			i += 2;
+			while (i < text.length && text[i] !== "\n") i += 1;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			i += 2;
+			while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+			i += 2;
+			continue;
+		}
+		out += ch;
+		i += 1;
+	}
+	return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+export function readJsonObject(filePath: string): Record<string, unknown> {
+	if (!existsSync(filePath)) return {};
+	try {
+		const parsed = JSON.parse(stripJsonComments(readFileSync(filePath, "utf8")));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 轻量无损 TOML 工具（只改目标 section 与顶层标量，原样保留文件其它段与注释）
+// ---------------------------------------------------------------------------
+
+export function formatTomlKey(segment: string): string {
+	return /^[A-Za-z0-9_-]+$/.test(segment) ? segment : JSON.stringify(segment);
+}
+
+export function formatTomlValue(value: string | number | boolean): string {
+	if (typeof value === "string") return JSON.stringify(value);
+	return String(value);
+}
+
+function unquoteTomlValue(raw: string): string {
+	const trimmed = raw.trim();
+	if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+		try {
+			return JSON.parse(trimmed) as string;
+		} catch {
+			return trimmed.slice(1, -1);
+		}
+	}
+	if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+		return trimmed.slice(1, -1);
+	}
+	// 去掉行尾注释（简单标量）
+	const hash = trimmed.indexOf("#");
+	return (hash >= 0 ? trimmed.slice(0, hash) : trimmed).trim();
+}
+
+function splitTomlHeader(headerText: string): string[] {
+	const parts: string[] = [];
+	let cur = "";
+	let inQuote = "";
+	for (let i = 0; i < headerText.length; i += 1) {
+		const ch = headerText[i]!;
+		if (inQuote) {
+			if (ch === "\\" && i + 1 < headerText.length) {
+				cur += ch + textChar(headerText, i + 1);
+				i += 1;
+				continue;
+			}
+			cur += ch;
+			if (ch === inQuote) inQuote = "";
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inQuote = ch;
+			cur += ch;
+			continue;
+		}
+		if (ch === ".") {
+			parts.push(unquoteTomlValue(cur));
+			cur = "";
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur.trim() !== "") parts.push(unquoteTomlValue(cur));
+	return parts;
+}
+
+function textChar(s: string, idx: number): string {
+	return s[idx] ?? "";
+}
+
+export type ParsedToml = {
+	top: Record<string, string>;
+	sections: Array<{ path: string[]; rawHeader: string; values: Record<string, string> }>;
+};
+
+export function parseSimpleToml(text: string): ParsedToml {
+	const top: Record<string, string> = {};
+	const sections: ParsedToml["sections"] = [];
+	let current: ParsedToml["sections"][number] | null = null;
+	for (const rawLine of text.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith("#")) continue;
+		const headerMatch = /^\[([^[\]]+)\]\s*(?:#.*)?$/.exec(line);
+		if (headerMatch) {
+			const rawHeader = headerMatch[1]!.trim();
+			current = { path: splitTomlHeader(rawHeader), rawHeader, values: {} };
+			sections.push(current);
+			continue;
+		}
+		const kvMatch = /^([A-Za-z0-9_.-]+|"[^"]+")\s*=\s*(.+)$/.exec(line);
+		if (!kvMatch) continue;
+		const key = unquoteTomlValue(kvMatch[1]!);
+		const value = unquoteTomlValue(kvMatch[2]!);
+		if (current) current.values[key] = value;
+		else top[key] = value;
+	}
+	return { top, sections };
+}
+
+/** 更新或插入 TOML 顶层键值（放在第一个 `[section]` 之前，保留其余所有行） */
+export function upsertTomlTopKey(text: string, key: string, value: string | number | boolean): string {
+	const lines = text === "" ? [] : text.split(/\r?\n/);
+	const rendered = `${key} = ${formatTomlValue(value)}`;
+	let firstSectionIdx = lines.length;
+	for (let i = 0; i < lines.length; i += 1) {
+		const trimmed = lines[i]!.trim();
+		if (trimmed.startsWith("[")) {
+			firstSectionIdx = i;
+			break;
+		}
+		const match = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
+		if (match && match[1] === key) {
+			lines[i] = rendered;
+			return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+		}
+	}
+	lines.splice(firstSectionIdx, 0, rendered);
+	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+}
+
+/** 删除 TOML 指定的 `[a.b]` section（及该 section 下的直接键值，不碰其它 section） */
+export function removeTomlSection(text: string, targetPath: string[]): string {
+	if (!text) return "";
+	const lines = text.split(/\r?\n/);
+	const out: string[] = [];
+	let skipping = false;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		const headerMatch = /^\[([^[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+		if (headerMatch) {
+			const parsedPath = splitTomlHeader(headerMatch[1]!.trim());
+			skipping =
+				parsedPath.length === targetPath.length && parsedPath.every((part, idx) => part === targetPath[idx]);
+			if (skipping) continue;
+		}
+		if (!skipping) out.push(line);
+	}
+	return `${out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "")}\n`;
+}
+
+/** 替换或追加一个 TOML `[a.b]` section */
+export function upsertTomlSection(
+	text: string,
+	targetPath: string[],
+	entries: Array<[string, string | number | boolean]>,
+): string {
+	const base = removeTomlSection(text, targetPath).trimEnd();
+	const header = `[${targetPath.map(formatTomlKey).join(".")}]`;
+	const body = entries.map(([k, v]) => `${formatTomlKey(k)} = ${formatTomlValue(v)}`).join("\n");
+	const block = `${header}\n${body}`;
+	return base ? `${base}\n\n${block}\n` : `${block}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// 轻量无损 YAML 顶层标量读写（用于 Goose 的 config.yaml / secrets.yaml）
+// ---------------------------------------------------------------------------
+
+export function readYamlTopScalars(text: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const rawLine of text.split(/\r?\n/)) {
+		if (!rawLine || rawLine.startsWith(" ") || rawLine.startsWith("\t") || rawLine.startsWith("#")) continue;
+		const match = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(rawLine);
+		if (!match) continue;
+		const key = match[1]!;
+		const val = match[2]!.trim();
+		if (val === "" || val === "|" || val === ">") continue;
+		out[key] = unquoteTomlValue(val);
+	}
+	return out;
+}
+
+export function upsertYamlTopScalar(text: string, key: string, value: string): string {
+	const lines = text === "" ? [] : text.split(/\r?\n/);
+	const safeValue = /^[A-Za-z0-9._/@:-]+$/.test(value) ? value : JSON.stringify(value);
+	const rendered = `${key}: ${safeValue}`;
+	for (let i = 0; i < lines.length; i += 1) {
+		const raw = lines[i]!;
+		if (raw.startsWith(" ") || raw.startsWith("\t") || raw.startsWith("#")) continue;
+		const match = /^([A-Za-z0-9_.-]+)\s*:/.exec(raw);
+		if (match && match[1] === key) {
+			lines[i] = rendered;
+			return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+		}
+	}
+	lines.unshift(rendered);
+	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+}
+
+export function removeYamlTopScalar(text: string, key: string): string {
+	if (!text) return "";
+	const lines = text.split(/\r?\n/).filter((raw) => {
+		if (raw.startsWith(" ") || raw.startsWith("\t") || raw.startsWith("#")) return true;
+		const match = /^([A-Za-z0-9_.-]+)\s*:/.exec(raw);
+		return !(match && match[1] === key);
+	});
+	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+}

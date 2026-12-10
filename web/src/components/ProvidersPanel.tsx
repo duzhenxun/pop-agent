@@ -3,6 +3,7 @@ import { useAppSelector } from "../store.ts";
 import { isModelEnabled } from "../model-enabled.ts";
 import { engineReadyProviderIds, isProviderListed } from "../provider-listed.ts";
 import { deleteProvider, requestProviders, setProviderEnabled } from "../ws.ts";
+import { showToast } from "../toast.ts";
 import type { ProviderView } from "../types.ts";
 import { ImportModels } from "./ImportModels.tsx";
 import { ModelEditor } from "./ModelEditor.tsx";
@@ -11,6 +12,7 @@ import { EngineModelsPanel } from "./EngineModelsPanel.tsx";
 import { SubscriptionDetail, type SubscriptionEntry } from "./SubscriptionDetail.tsx";
 import { AddProviderPane, type AddProviderTab } from "./AddProviderPane.tsx";
 import { useT } from "../use-language.ts";
+import { useArmed } from "../use-armed.ts";
 
 /**
  * 模型管理（左列表 + 右详情）。
@@ -162,6 +164,54 @@ export function ProvidersPanel() {
 		const engineOption = (snapshot?.engines ?? []).find((item) => item.name === snapshot?.engine);
 		return <EngineModelsPanel snapshot={snapshot} engineOption={engineOption} />;
 	}
+
+	const toggleEnabled = async (provider: string, enabled: boolean, modelId?: string) => {
+		const res = await setProviderEnabled(provider, enabled, modelId);
+		if (!res.ok) {
+			showToast({ text: t(`操作失败：${res.message}`, `Action failed: ${res.message}`), ttl: 4500 });
+			return;
+		}
+		if (provider === "*" && enabled) {
+			showToast({ text: t("已启用全部模型", "Enabled all models"), ttl: 2400 });
+			return;
+		}
+		if (modelId) {
+			showToast({
+				text: enabled
+					? t(`已启用模型 ${modelId}`, `Enabled model ${modelId}`)
+					: t(`已停用模型 ${modelId}`, `Disabled model ${modelId}`),
+				ttl: 2200,
+			});
+			return;
+		}
+		showToast({
+			text: enabled
+				? t(`已启用「${provider}」全部模型`, `Enabled all models for “${provider}”`)
+				: t(`已停用「${provider}」`, `Disabled “${provider}”`),
+			ttl: 2200,
+		});
+	};
+
+	const handleDeleteProvider = async (provider: string) => {
+		const res = await deleteProvider(provider);
+		if (!res.ok) {
+			showToast({ text: t(`删除失败：${res.message}`, `Delete failed: ${res.message}`), ttl: 5000 });
+			return;
+		}
+		const removed = (res.result as { removed?: boolean } | undefined)?.removed !== false;
+		if (!removed) {
+			showToast({
+				text: t(
+					`「${provider}」不在 ~/.pi/agent 配置文件里，无法从这里删除`,
+					`“${provider}” is not in ~/.pi/agent config files and cannot be deleted here`,
+				),
+				ttl: 4500,
+			});
+			return;
+		}
+		setSelected(null);
+		showToast({ text: t(`已删除服务商「${provider}」`, `Deleted provider “${provider}”`) });
+	};
 
 	/**
 	 * 左栏一行（官方内置与自定义两处复用同一份：名字、内置徽标、有无 key、
@@ -315,7 +365,7 @@ export function ProvidersPanel() {
 									aria-checked={enabled}
 									aria-label={`${enabled ? t("停用", "Disable") : t("启用", "Enable")} ${model.name}`}
 									title={enabled ? t("点击停用", "Click to disable") : t("点击启用", "Click to enable")}
-									onClick={() => setProviderEnabled(provider.provider, !enabled, model.id)}
+									onClick={() => void toggleEnabled(provider.provider, !enabled, model.id)}
 								>
 									<span className="prov-dot" />
 								</button>
@@ -338,7 +388,7 @@ export function ProvidersPanel() {
 				<button
 					type="button"
 					className="btn btn-tiny"
-					onClick={() => setProviderEnabled("*", true)}
+					onClick={() => void toggleEnabled("*", true)}
 					disabled={allowlist.length === 0}
 					title={t(
 						"清空 enabledModels 白名单 —— pi 的语义是「不限制」即全部可用",
@@ -580,7 +630,7 @@ export function ProvidersPanel() {
 											<input
 												type="checkbox"
 												checked={providerEnabled(current)}
-												onChange={(event) => setProviderEnabled(current.provider, event.target.checked)}
+												onChange={(event) => void toggleEnabled(current.provider, event.target.checked)}
 											/>
 											<span className="prov-switch-track" aria-hidden="true" />
 										</label>
@@ -589,37 +639,17 @@ export function ProvidersPanel() {
 								<button
 									type="button"
 									className="btn btn-tiny btn-primary prov-save-button"
-									onClick={() => providerFormRef.current?.save()}
+									onClick={() => void providerFormRef.current?.save()}
 								>
 									{t("保存", "Save")}
 								</button>
 								{current && !creating ? (
-									<button
-										type="button"
-										className="btn btn-tiny btn-danger"
-										onClick={() => {
-											const where =
-												current.source === "builtin"
-													? t(
-															"（会从 ~/.pi/agent/models.json 里整条删掉）",
-															" (the entry is removed from ~/.pi/agent/models.json)",
-														)
-													: "";
-											if (
-												!window.confirm(
-													t(
-														`删除 provider「${current.provider}」？它的 api key 也会一起删。${where}`,
-														`Delete provider “${current.provider}”? Its API key is deleted too.${where}`,
-													),
-												)
-											)
-												return;
-											deleteProvider(current.provider);
-											setSelected(null);
-										}}
-									>
-										{t("删除", "Delete")}
-									</button>
+									<DeleteProviderButton
+										key={current.provider}
+										provider={current.provider}
+										engineOnly={current.credential === "none" && engineReady.has(current.provider)}
+										onDelete={() => void handleDeleteProvider(current.provider)}
+									/>
 								) : null}
 							</div>
 
@@ -638,6 +668,53 @@ export function ProvidersPanel() {
 				</section>
 			</div>
 		</div>
+	);
+}
+
+/**
+ * 删除服务商的两步确认按钮（不用 `window.confirm`，避免被浏览器或桌面 WebView 静默拦截）。
+ * 调用方以 `key={current.provider}` 挂载，切换服务商时自动复位上膛态。
+ * 对仅由环境变量/引擎自动激活（不在 `~/.pi/agent` 配置文件里）的服务商直接禁用并提示原因。
+ */
+function DeleteProviderButton({
+	provider,
+	engineOnly,
+	onDelete,
+}: {
+	provider: string;
+	engineOnly: boolean;
+	onDelete: () => void;
+}) {
+	const t = useT();
+	const del = useArmed();
+	if (engineOnly) {
+		return (
+			<button
+				type="button"
+				className="btn btn-tiny btn-danger"
+				disabled
+				title={t(
+					`「${provider}」由环境变量或引擎自动提供，不在 ~/.pi/agent 配置文件里；取消对应环境变量并重启服务即可移除`,
+					`“${provider}” is provided by an environment variable or engine, not in ~/.pi/agent config; unset the env var and restart to remove it`,
+				)}
+			>
+				{t("删除", "Delete")}
+			</button>
+		);
+	}
+	return (
+		<button
+			type="button"
+			className={`btn btn-tiny btn-danger${del.armed ? " proj-menu-item-armed" : ""}`}
+			title={
+				del.armed
+					? t(`再次点击以删除服务商「${provider}」及其 API key`, `Click again to delete “${provider}” and its API key`)
+					: t("点击删除（需再点一次确认）", "Click to delete (confirm on second click)")
+			}
+			onClick={() => del.run(onDelete)}
+		>
+			{del.armed ? t("再点确认", "Confirm?") : t("删除", "Delete")}
+		</button>
 	);
 }
 

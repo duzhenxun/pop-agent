@@ -4,7 +4,8 @@
  * 已打开的会话直接用它的 sessionManager（同一个文件句柄）；没打开的临时 open 一次再追加。
  * 单独成文件：ADR-0003 规定只有 `server/engine` 能碰 SDK，而 pi-sdk.ts 已贴近行数上限。
  */
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionManagerInstance as SessionManagerType } from "./pi-sdk-types.js";
+import { requirePiBundle } from "./pi-loader.js";
 
 type Handle = { sessionManager: { getSessionFile: () => string | undefined } };
 
@@ -16,7 +17,7 @@ export async function renameSessionIn(
 ): Promise<void> {
 	const opened = [...sessions.values()].find((handle) => handle.sessionManager.getSessionFile() === sessionPath);
 	const manager = opened
-		? (opened.sessionManager as unknown as SessionManager)
-		: SessionManager.open(sessionPath, sessionDir);
+		? (opened.sessionManager as unknown as SessionManagerType)
+		: (await requirePiBundle()).codingAgent.SessionManager.open(sessionPath, sessionDir);
 	manager.appendSessionInfo(name);
 }

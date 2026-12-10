@@ -29,22 +29,30 @@ function errorMessage(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
 }
 
+export type ProviderAuthResolver = ProviderAuthPort | (() => ProviderAuthPort | undefined) | undefined;
+
 export function registerSubscriptionRoutes(
 	app: Express,
 	options: {
-		/** 引擎不实现订阅服务时传 undefined：列表返回空，登录/登出直接 501 */
-		providerAuth: ProviderAuthPort | undefined;
+		/**
+		 * 引擎不实现订阅服务时传 undefined（或动态 getter 返回 undefined）：
+		 * 列表返回空，登录/登出直接 501。传 getter 才能在多引擎切换后命中当前激活引擎。
+		 */
+		providerAuth: ProviderAuthResolver;
 		notify: (text: string, level?: "info" | "warn" | "error") => void;
 		/** 登录 / 登出后：重载模型表 + 重推快照（宿主装配） */
 		refresh: () => Promise<void>;
 		log?: (message: string, meta?: Record<string, unknown>) => void;
 	},
 ): void {
-	const providerAuth = options.providerAuth;
+	const currentProviderAuth = (): ProviderAuthPort | undefined =>
+		typeof options.providerAuth === "function" ? options.providerAuth() : options.providerAuth;
 
 	// GET /api/subscriptions —— 界面上一张卡片一条
 	app.get("/api/subscriptions", async (_request: Request, response: Response) => {
+		const providerAuth = currentProviderAuth();
 		if (!providerAuth) {
+			response.setHeader("cache-control", "no-store");
 			response.json({ providers: [] });
 			return;
 		}
@@ -60,6 +68,7 @@ export function registerSubscriptionRoutes(
 	// GET /api/subscriptions/:provider/login —— 登录全过程（SSE）
 	app.get("/api/subscriptions/:provider/login", async (request: Request, response: Response) => {
 		const provider = String(request.params.provider ?? "");
+		const providerAuth = currentProviderAuth();
 		if (!providerAuth) {
 			response.status(501).json({ error: { message: "当前引擎不支持订阅登录" } });
 			return;
@@ -195,6 +204,7 @@ export function registerSubscriptionRoutes(
 	// POST /api/subscriptions/:provider/logout —— 只删 OAuth 凭据，不动同名 provider 的 API key
 	app.post("/api/subscriptions/:provider/logout", async (request: Request, response: Response) => {
 		const provider = String(request.params.provider ?? "");
+		const providerAuth = currentProviderAuth();
 		if (!providerAuth) {
 			response.status(501).json({ error: { message: "当前引擎不支持订阅登录" } });
 			return;

@@ -12,6 +12,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PiProject } from "../protocol.js";
+import { GENERIC_ACP_AGENTS, type GenericAcpAgentKey } from "./acp-catalog.js";
+import { createGenericAcpSessionsProvider } from "./acp-generic.js";
+import { createGenericAcpClient, type GenericAcpClient } from "./acp-generic-transport.js";
 import { createAgySessionsProvider } from "./agy-sessions.js";
 import { createAgyClient, resolveAgyDataLocation } from "./agy-transport.js";
 import { createBuiltinEngineRegistry } from "./builtin.js";
@@ -29,6 +32,7 @@ import { createCodexSessionsProvider } from "./codex-sessions.js";
 import type { CodexClient } from "./codex-transport.js";
 import { createCodexClient } from "./codex-transport.js";
 import { createDshClient } from "./dsh-transport.js";
+import { readDshNativeDefaultModel } from "../providers/engine-providers/adapters-toml-yaml.js";
 import { writeDshSuggestionPatch } from "./dsh-prompt-patch.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
@@ -51,6 +55,8 @@ type EngineWiring = {
 	resolved: ReturnType<EngineRegistry["resolve"]>;
 	/** 退出时收掉外部引擎的子进程（codex app-server） */
 	close: () => void;
+	/** 按引擎名关闭并重置单个外部引擎子进程（配置变更后立即生效） */
+	reloadClient: (engine: string) => void;
 	/**
 	 * codex 的 app-server 客户端（与会话 / 引擎共用一个子进程）。
 	 * MCP / 插件面板要读 codex 自己的 `config/read`、`plugin/list` —— 复用这一个，
@@ -141,10 +147,13 @@ export function createEngineWiring(options: {
 	backgroundTasks?: () => import("../session/background-tasks.js").BackgroundTaskPort | null;
 	acpMcpServers?: (conversationId: string) => unknown[];
 	aliasSession?: (fromId: string, toId: string) => void;
+	/** 启动指定引擎子进程前动态读取额外环境变量（如工作台保存的 API Key 映射） */
+	extraEnvFor?: (engine: string) => Record<string, string>;
 }): EngineWiring {
 	const codexClient = createCodexClient({
 		bin: options.codexBin,
 		home: options.codexHome ?? undefined,
+		...(options.extraEnvFor ? { env: () => options.extraEnvFor!("codex") } : {}),
 		log: (text) => options.onLog(text, { engine: "codex" }),
 	});
 
@@ -184,13 +193,15 @@ export function createEngineWiring(options: {
 	if (initialPatches.length > 0) {
 		options.onLog(`dsh：加载 ${initialPatches.length} 个 patch 叠加层`, { files: initialPatches });
 	}
-	// 自定义 provider 的「默认模型」：patch 里的 agent-default-model 不会被 ACP 带到
-	// session/new 的 configOptions（实测），所以这里用一个伴随文件显式指定。
-	const defaultModel = options.dshModel ?? (patchDir ? readDshDefaultModel(patchDir) : null);
+	// 优先读 dsh 原生 `~/.dsh/profiles/acp/cordis.patch.yml` 的 `agent-default-model`，
+	// 再兜底旧的 `<patchDir>/default-model.json`（不强制依赖 `~/.pop-agent`）。
+	const defaultModel =
+		options.dshModel ?? readDshNativeDefaultModel(options.dshHome) ?? (patchDir ? readDshDefaultModel(patchDir) : null);
 
 	const dshClient = createDshClient({
 		bin: options.dshBin,
 		home: options.dshHome ?? undefined,
+		...(options.extraEnvFor ? { env: () => options.extraEnvFor!("dsh") } : {}),
 		patches: buildDshPatchFiles,
 		log: (text) => options.onLog(text, { engine: "dsh" }),
 	});
@@ -271,6 +282,25 @@ export function createEngineWiring(options: {
 		log: (text) => options.onLog(text, { engine: "agy" }),
 	});
 
+	/** 通用声明式 ACP 客户端（全部懒启动：本机没装不会拉起任何子进程，切到它才启动） */
+	const genericAcpClients = new Map<GenericAcpAgentKey, GenericAcpClient>();
+	const genericAcpOptions: Partial<Record<GenericAcpAgentKey, { client: GenericAcpClient }>> = {};
+	const genericAcpSessions: Record<string, () => Promise<PiProject[]>> = {};
+	for (const spec of GENERIC_ACP_AGENTS) {
+		const client = createGenericAcpClient(spec, {
+			cwd: options.workspace,
+			...(options.extraEnvFor ? { env: () => options.extraEnvFor!(spec.key) } : {}),
+			log: (text) => options.onLog(text, { engine: spec.key }),
+		});
+		genericAcpClients.set(spec.key, client);
+		genericAcpOptions[spec.key] = { client };
+		genericAcpSessions[spec.key] = createGenericAcpSessionsProvider(spec, {
+			client,
+			workspace: options.workspace,
+			log: (text) => options.onLog(text, { engine: spec.key }),
+		});
+	}
+
 	/**
 	 * codex 的子代理策略：**每次建会话现读**模板库（面板改完，下一条新会话就生效）。
 	 *
@@ -337,11 +367,13 @@ export function createEngineWiring(options: {
 			args: options.agyArgs,
 			model: options.agyModel ?? null,
 		},
+		genericAcp: genericAcpOptions,
 	});
 
 	const catalog = createEngineCatalog({
 		registry,
 		sessions: {
+			...genericAcpSessions,
 			pi: options.piSessions,
 			// fake 是「剧本回放」引擎：历史沿用 pi 的存储（本地演练 / 冒烟时侧栏不至于全空）
 			fake: options.piSessions,
@@ -384,6 +416,15 @@ export function createEngineWiring(options: {
 			opencodeClient.close();
 			claudeClient.close();
 			agyClient.close();
+			for (const client of genericAcpClients.values()) client.close();
+		},
+		reloadClient: (engine: string) => {
+			if (engine === "codex") codexClient.close();
+			else if (engine === "dsh") dshClient.close();
+			else if (engine === "opencode") opencodeClient.close();
+			else if (engine === "claude") claudeClient.close();
+			else if (engine === "agy") agyClient.close();
+			else genericAcpClients.get(engine as GenericAcpAgentKey)?.close();
 		},
 	};
 }

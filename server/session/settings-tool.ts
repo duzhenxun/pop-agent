@@ -13,6 +13,7 @@
  *   - 修改后落盘 `settings.json` 并递增 `clientPrefs.rev`，立即推送快照，浏览器 1 秒内无刷新生效。
  */
 import type { AppearanceView, ClientPrefsView, SettingsView } from "../protocol.js";
+import { GENERIC_ACP_AGENTS } from "../engine/acp-catalog.js";
 import {
 	cloneClientPrefs,
 	DEFAULT_APPEARANCE,
@@ -445,6 +446,11 @@ function resolveEngineName(raw: string, catalog: EngineCatalogItem[]): string | 
 		"claude code": "claude",
 		claudecode: "claude",
 	};
+	for (const spec of GENERIC_ACP_AGENTS) {
+		aliases[spec.key] = spec.key;
+		aliases[spec.label.toLowerCase()] = spec.key;
+		for (const alias of spec.aliases) aliases[alias.toLowerCase()] = spec.key;
+	}
 	const mapped = aliases[needle];
 	if (mapped && (catalog.length === 0 || catalog.some((e) => e.name === mapped))) return mapped;
 	const exact = catalog.find((e) => e.name.toLowerCase() === needle || e.label.toLowerCase() === needle);
@@ -568,7 +574,7 @@ function formatReadReport(settings: SettingsView, catalog: EngineCatalogItem[], 
 				`- 跑完自动折叠（processAutoCollapse）：${cp?.processAutoCollapse ?? CLIENT_PREFS_DEFAULTS.processAutoCollapse}`,
 				`- 跑时自动折叠（processAutoFoldRunning）：${cp?.processAutoFoldRunning ?? CLIENT_PREFS_DEFAULTS.processAutoFoldRunning}`,
 				`- 划词标注浮层（selectionToolbar）：${cp?.selectionToolbar ?? CLIENT_PREFS_DEFAULTS.selectionToolbar}`,
-				`- 输入框工具条（composerItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.composerItems, ...(cp?.composerItems ?? {}) })}`,
+				`- 输入框工具条（composerItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.composerItems, ...cp?.composerItems })}`,
 			].join("\n"),
 		);
 	}
@@ -578,16 +584,16 @@ function formatReadReport(settings: SettingsView, catalog: EngineCatalogItem[], 
 				"【界面】",
 				`- 每项目显示会话数（sessionsPerProject，1–50）：${cp?.sessionsPerProject ?? CLIENT_PREFS_DEFAULTS.sessionsPerProject}`,
 				`- 顶栏临时会话按钮（appbarTempChat）：${cp?.appbarTempChat ?? CLIENT_PREFS_DEFAULTS.appbarTempChat}`,
-				`- 顶栏入口显隐（appbarItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.appbarItems, ...(cp?.appbarItems ?? {}) })}`,
-				`- 顶栏文字/图标（appbarParts）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.appbarParts, ...(cp?.appbarParts ?? {}) })}`,
-				`- 底部状态栏显隐（statusbarItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.statusbarItems, ...(cp?.statusbarItems ?? {}) })}`,
+				`- 顶栏入口显隐（appbarItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.appbarItems, ...cp?.appbarItems })}`,
+				`- 顶栏文字/图标（appbarParts）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.appbarParts, ...cp?.appbarParts })}`,
+				`- 底部状态栏显隐（statusbarItems）：${JSON.stringify({ ...CLIENT_PREFS_DEFAULTS.statusbarItems, ...cp?.statusbarItems })}`,
 				`- 顶栏名称与 Logo：shown=${cp?.brandShown ?? CLIENT_PREFS_DEFAULTS.brandShown}, logoShown=${cp?.brandLogoShown ?? CLIENT_PREFS_DEFAULTS.brandLogoShown}, mode=${cp?.brandMode ?? CLIENT_PREFS_DEFAULTS.brandMode}, name=${JSON.stringify(cp?.brandName ?? "")}`,
 				`- 分栏方向（splitChatSide）：${cp?.splitChatSide ?? CLIENT_PREFS_DEFAULTS.splitChatSide}`,
 			].join("\n"),
 		);
 	}
 	if (show("shortcuts")) {
-		const merged = { ...SHORTCUT_DEFAULTS, ...(cp?.shortcuts ?? {}) };
+		const merged = { ...SHORTCUT_DEFAULTS, ...cp?.shortcuts };
 		blocks.push(
 			[
 				"【快捷键】",

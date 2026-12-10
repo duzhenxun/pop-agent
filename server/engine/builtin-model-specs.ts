@@ -5,11 +5,14 @@
  * 非 `pi` 引擎（agy / codex / claude / opencode / dsh）复用这份离线内置目录自动补全规格与价格，
  * 启动不打外网，且随依赖升级自动同步新模型（如 `gemini-4-*`、`claude-opus-5-5`、`gpt-6.*`、`deepseek-*`）。
  */
-import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
+import { getLoadedPiBundle, onPiBundleLoaded } from "./pi-loader.js";
 import { isChatModel } from "../providers/model-kind.js";
 import type { BuiltinModelSpecInput } from "../util/model-specs.js";
 
 let cached: BuiltinModelSpecInput[] | null = null;
+onPiBundleLoaded(() => {
+	cached = null;
+});
 
 function positiveInt(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
@@ -19,9 +22,12 @@ function nonNeg(value: unknown): number | null {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/** 读取 `@earendil-works/pi-ai` 内置的全部聊天模型规格（进程内只提取一次） */
+/** 读取 `@earendil-works/pi-ai` 内置的全部聊天模型规格（本机未装 pi 时返回空表，不影响兜底规格） */
 export function loadBuiltinModelSpecs(): BuiltinModelSpecInput[] {
 	if (cached) return cached;
+	const aiProvidersAll = getLoadedPiBundle()?.aiProvidersAll;
+	if (!aiProvidersAll) return [];
+	const { getBuiltinModels, getBuiltinProviders } = aiProvidersAll;
 	const out: BuiltinModelSpecInput[] = [];
 	const providers = getBuiltinProviders();
 	for (const provider of providers) {

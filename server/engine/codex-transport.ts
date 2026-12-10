@@ -27,6 +27,8 @@ type CodexClientOptions = {
 	bin?: string;
 	/** 单独的 CODEX_HOME（测试用；不传就用用户自己的 ~/.codex） */
 	home?: string;
+	/** 额外环境变量（每次 spawn 动态求值，用于注入通过工作台保存的 API Key） */
+	env?: () => Record<string, string>;
 	/** 客户端名（进 userAgent，方便在 codex 日志里认出来） */
 	clientName?: string;
 	clientVersion?: string;
@@ -46,7 +48,13 @@ export function createCodexClient(options: CodexClientOptions = {}): CodexClient
 	return createJsonRpcStdioClient({
 		bin: options.bin ?? "codex",
 		args: ["app-server"],
-		env: options.home ? { CODEX_HOME: options.home } : undefined,
+		env:
+			options.home || options.env
+				? () => ({
+						...(options.env ? options.env() : {}),
+						...(options.home ? { CODEX_HOME: options.home } : {}),
+					})
+				: undefined,
 		name: "codex",
 		log,
 		timeoutMs: options.timeoutMs,

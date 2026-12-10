@@ -143,7 +143,7 @@ console.log(
 	`[pkg] 裁掉 sourcemap / 类型 / 文档 / 测试：${(removed.bytes / 1048576).toFixed(1)}MB（${removed.count} 个文件）`,
 );
 
-for (const required of ["express", "ws", "node-pty", "@earendil-works/pi-coding-agent"]) {
+for (const required of ["express", "ws", "node-pty"]) {
 	if (!existsSync(join(STAGE, "node_modules", required))) {
 		throw new Error(`生产依赖里缺 ${required} —— 打出来的包会起不来`);
 	}

@@ -19,8 +19,13 @@
  */
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
-import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { PackageSource, ResolvedPaths, ResolvedResource } from "@earendil-works/pi-coding-agent";
+import type {
+	PackageSource,
+	ResolvedPaths,
+	ResolvedResource,
+	SettingsManagerInstance as SettingsManagerType,
+} from "./pi-sdk-types.js";
+import { requirePiBundle } from "./pi-loader.js";
 
 const RESOURCE_KEYS = ["extensions", "skills", "prompts", "themes"] as const;
 export type ResourceKey = (typeof RESOURCE_KEYS)[number];
@@ -214,7 +219,8 @@ export function createPluginStore(options: { agentDir: string }): PluginStore {
 		return run;
 	};
 
-	function open(workspace: string) {
+	async function open(workspace: string) {
+		const { DefaultPackageManager, SettingsManager } = (await requirePiBundle()).codingAgent;
 		// 与 SDK 会话同一个 cwd + 默认信任：面板看到的就是这个项目里真正加载的
 		const settings = SettingsManager.create(workspace, agentDir);
 		const manager = new DefaultPackageManager({ cwd: workspace, agentDir, settingsManager: settings });
@@ -222,9 +228,9 @@ export function createPluginStore(options: { agentDir: string }): PluginStore {
 	}
 
 	async function readView(workspace: string): Promise<PluginsResult> {
-		let opened: ReturnType<typeof open>;
+		let opened: Awaited<ReturnType<typeof open>>;
 		try {
-			opened = open(workspace);
+			opened = await open(workspace);
 		} catch (error) {
 			return {
 				packages: [],
@@ -328,7 +334,7 @@ export function createPluginStore(options: { agentDir: string }): PluginStore {
 	}
 
 	/** 改一条 package 的启停；只动目标条目，其它条目与管理器里的其它键原样保留 */
-	function setDisabled(settings: SettingsManager, source: string, scope: PluginScope, wanted: boolean): boolean {
+	function setDisabled(settings: SettingsManagerType, source: string, scope: PluginScope, wanted: boolean): boolean {
 		const current =
 			scope === "global"
 				? [...(settings.getGlobalSettings().packages ?? [])]
@@ -376,7 +382,7 @@ export function createPluginStore(options: { agentDir: string }): PluginStore {
 		try {
 			if (input.action === "install" || input.action === "remove" || input.action === "update") {
 				await serialize(async () => {
-					const { manager } = open(input.workspace);
+					const { manager } = await open(input.workspace);
 					if (input.action === "install") {
 						await manager.installAndPersist(source, { local: scope === "project" });
 						notice = "装好了（对新会话生效）";
@@ -389,7 +395,7 @@ export function createPluginStore(options: { agentDir: string }): PluginStore {
 					}
 				});
 			} else {
-				const { settings } = open(input.workspace);
+				const { settings } = await open(input.workspace);
 				const changed = setDisabled(settings, source, scope, input.action === "disable");
 				await settings.flush();
 				const writeError = settings.drainErrors()[0];

@@ -11,7 +11,8 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { McpClient, StdioTransport, StreamableHttpTransport, type McpTransport } from "@earendil-works/pi-mcp";
+import type { McpTransport, PiMcpModule } from "../engine/pi-sdk-types.js";
+import { ensurePiBundle, PI_INSTALL_HINT } from "../engine/pi-loader.js";
 import { packageMeta } from "../util/version.js";
 import { shellCommand } from "../util/spawn-cli.js";
 import type { McpProbeResult } from "./mcp-store.js";
@@ -87,11 +88,15 @@ function inheritedEnv(): Record<string, string> {
 	return out;
 }
 
-function stdioTransport(config: McpServerConfig, workspace: string): McpTransport {
+function stdioTransport(
+	StdioTransportCtor: PiMcpModule["StdioTransport"],
+	config: McpServerConfig,
+	workspace: string,
+): McpTransport {
 	// 先铺一层**过滤过的**继承环境（PATH / HOME / LANG 这些得留），再叠上配置里显式声明的
 	const env: Record<string, string> = inheritedEnv();
 	for (const [key, value] of Object.entries(config.env ?? {})) env[key] = resolveValue(value).value;
-	return new StdioTransport({
+	return new StdioTransportCtor({
 		command: resolveValue(config.command ?? "").value,
 		args: (config.args ?? []).map((arg) => resolveValue(arg).value),
 		cwd: resolveCwd(config.cwd, workspace),
@@ -103,14 +108,18 @@ function stdioTransport(config: McpServerConfig, workspace: string): McpTranspor
 	});
 }
 
-function httpTransport(config: McpServerConfig, accessToken?: string): McpTransport {
+function httpTransport(
+	StreamableHttpTransportCtor: PiMcpModule["StreamableHttpTransport"],
+	config: McpServerConfig,
+	accessToken?: string,
+): McpTransport {
 	const headers: Record<string, string> = {};
 	for (const [key, value] of Object.entries(config.headers ?? {})) headers[key] = resolveValue(value).value;
 	// 配置里自己写了 Authorization 就以它为准；否则用 pi 存下来的 OAuth token
 	if (accessToken !== undefined && headers.Authorization === undefined && headers.authorization === undefined) {
 		headers.Authorization = `Bearer ${accessToken}`;
 	}
-	return new StreamableHttpTransport({ url: config.url ?? "", headers, openGetStream: false });
+	return new StreamableHttpTransportCtor({ url: config.url ?? "", headers, openGetStream: false });
 }
 
 export async function probeServer(
@@ -121,6 +130,17 @@ export async function probeServer(
 	accessToken?: string,
 ): Promise<McpProbeResult> {
 	const started = Date.now();
+	const mcp = (await ensurePiBundle())?.mcp;
+	if (!mcp) {
+		return {
+			ok: false,
+			at: Date.now(),
+			ms: Date.now() - started,
+			tools: [],
+			error: `测试 MCP 连接需要本机安装 Pi Agent：${PI_INSTALL_HINT}`,
+		};
+	}
+	const { McpClient, StdioTransport, StreamableHttpTransport } = mcp;
 	const budget = Math.min(timeoutSec * 1000, PROBE_CEILING_MS);
 	let transport: McpTransport | undefined;
 	const meta = packageMeta();
@@ -138,8 +158,8 @@ export async function probeServer(
 	try {
 		transport =
 			entry.config.url !== undefined
-				? httpTransport(entry.config, accessToken)
-				: stdioTransport(entry.config, workspace);
+				? httpTransport(StreamableHttpTransport, entry.config, accessToken)
+				: stdioTransport(StdioTransport, entry.config, workspace);
 		await client.connect(transport);
 		const tools = await client.listTools();
 		return {

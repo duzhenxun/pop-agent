@@ -358,7 +358,7 @@ export function registerWebSocketRoutes(
 		const bucket = map.get(key);
 		if (!bucket) return 0;
 		let closed = 0;
-		for (const ws of [...bucket]) {
+		for (const ws of Array.from(bucket)) {
 			if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
 				ws.close(4001, reason);
 				closed += 1;

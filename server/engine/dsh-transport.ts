@@ -18,6 +18,8 @@ type DshClientOptions = {
 	bin?: string;
 	/** 单独的 DSH_HOME（测试用；不传就用 ~/.dsh） */
 	home?: string;
+	/** 额外环境变量（每次 spawn 动态求值，用于注入通过工作台保存的 API Key） */
+	env?: () => Record<string, string>;
 	/**
 	 * 额外的 patch 叠加层（`dsh --patch <file>`，可多个）。
 	 * 用途：把自定义 provider / 默认模型带给 **acp** profile —— 用户通常只在 web profile
@@ -44,7 +46,13 @@ export function createDshClient(options: DshClientOptions = {}): DshClient {
 			const patches = typeof options.patches === "function" ? options.patches() : (options.patches ?? []);
 			return ["--profile", "acp", ...patches.flatMap((file) => ["--patch", file])];
 		},
-		env: options.home ? { DSH_HOME: options.home } : undefined,
+		env:
+			options.home || options.env
+				? () => ({
+						...(options.env ? options.env() : {}),
+						...(options.home ? { DSH_HOME: options.home } : {}),
+					})
+				: undefined,
 		name: "dsh",
 		log: options.log ?? (() => {}),
 		timeoutMs: options.timeoutMs,

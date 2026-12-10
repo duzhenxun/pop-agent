@@ -12,8 +12,8 @@
  *   2. 默认 `allow_writes: false`：无人值守的写入必须由用户显式打开（和编辑器里的勾选同义）；
  *   3. 只碰任务定义，不替用户「先跑一次看看」—— 要立刻跑用 `action: "run_now"` 明说。
  */
-import { Type } from "typebox";
-import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension } from "./pi-sdk-types.js";
+import { requireLoadedPiBundle } from "./pi-loader.js";
 import {
 	cronDraftFromArgs,
 	cronPatchFromArgs,
@@ -100,13 +100,27 @@ function failure(error: unknown): {
 	};
 }
 
+type CronParams = {
+	action: string;
+	job_id?: string;
+	name?: string;
+	prompt?: string;
+	schedule?: string;
+	timezone?: string;
+	mode?: string;
+	allow_writes?: boolean;
+	scope?: string;
+	model?: string;
+	workspace?: string;
+};
+
 export function makeCronToolExtension(options: CronToolOptions): InlineExtension {
 	return {
 		name: "pop-agent-cron",
 		hidden: true,
 		factory: (pi) => {
 			pi.registerTool(
-				defineTool({
+				requireLoadedPiBundle().codingAgent.defineTool<CronParams>({
 					name: "cron",
 					label: "cron",
 					description: [
@@ -128,50 +142,45 @@ export function makeCronToolExtension(options: CronToolOptions): InlineExtension
 						"After add/update, report the task id, the schedule and the next run time from the tool result; do not invent them.",
 					],
 					executionMode: "parallel",
-					parameters: Type.Object({
-						action: Type.String({ description: `One of: ${ACTIONS}. Default: list.` }),
-						job_id: Type.Optional(Type.String({ description: "Task id (from action=list or the add result)." })),
-						name: Type.Optional(
-							Type.String({ description: "Short title shown in the Tasks panel. Default: first line of prompt." }),
-						),
-						prompt: Type.Optional(
-							Type.String({ description: "What the task should do on every run. Required for add." }),
-						),
-						schedule: Type.Optional(
-							Type.String({
+					parameters: {
+						type: "object",
+						required: ["action"],
+						properties: {
+							action: { type: "string", description: `One of: ${ACTIONS}. Default: list.` },
+							job_id: { type: "string", description: "Task id (from action=list or the add result)." },
+							name: { type: "string", description: "Short title shown in the Tasks panel. Default: first line of prompt." },
+							prompt: { type: "string", description: "What the task should do on every run. Required for add." },
+							schedule: {
+								type: "string",
 								description: "5-field cron expression, e.g. `0 9 * * *`. Required for add and preview.",
-							}),
-						),
-						timezone: Type.Optional(
-							Type.String({
+							},
+							timezone: {
+								type: "string",
 								description: `IANA timezone, e.g. Asia/Shanghai. Default: this machine's (${hostTimezone()}).`,
-							}),
-						),
-						mode: Type.Optional(
-							Type.String({
+							},
+							mode: {
+								type: "string",
 								description:
 									"`agent` (runs a real session, can use tools; default) or `text` (model only, no tools, no files).",
-							}),
-						),
-						allow_writes: Type.Optional(
-							Type.Boolean({ description: "Agent tasks only: allow changing files. Default false (read-only)." }),
-						),
-						scope: Type.Optional(
-							Type.String({
+							},
+							allow_writes: {
+								type: "boolean",
+								description: "Agent tasks only: allow changing files. Default false (read-only).",
+							},
+							scope: {
+								type: "string",
 								description: "`session` (default: resume this conversation) or `new` (fresh session each run).",
-							}),
-						),
-						model: Type.Optional(
-							Type.String({
+							},
+							model: {
+								type: "string",
 								description: "Agent tasks only: model id. Default: this conversation's / project default.",
-							}),
-						),
-						workspace: Type.Optional(
-							Type.String({
+							},
+							workspace: {
+								type: "string",
 								description: "Absolute directory the task works in. Default: this conversation's workspace.",
-							}),
-						),
-					}),
+							},
+						},
+					},
 					async execute(_toolCallId, params) {
 						const port = options.port();
 						if (!port) return failure(new Error("定时任务服务还没就绪，过一会儿再看"));

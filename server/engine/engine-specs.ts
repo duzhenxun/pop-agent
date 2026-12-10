@@ -28,8 +28,10 @@
  * 唯一「自带」的引擎是 pi：它是本项目的依赖，随工作台一起发（不是第三方安装）。
  * 这个文件只有纯数据与文案，能被纯映射模块直接引。
  */
+import { GENERIC_ACP_AGENTS, GENERIC_ACP_KEYS, type GenericAcpAgentKey } from "./acp-catalog.js";
+
 /** 第三方引擎（可切换、可能要装） */
-export type EngineKey = "codex" | "agy" | "dsh" | "opencode" | "claude";
+export type EngineKey = "codex" | "agy" | "dsh" | "opencode" | "claude" | GenericAcpAgentKey;
 /** 全部引擎：pi 是默认那个，也在同一个「缺了就装」的机制里（ADR-0052 §4） */
 export type AnyEngineKey = "pi" | EngineKey;
 
@@ -58,6 +60,8 @@ export type EngineSpec = {
 	 * 没有单行 CLI 安装命令的引擎（如 Antigravity 桌面端）留空，改用 `guide` + `docsUrl`。
 	 */
 	commands: EngineInstallCommand[];
+	/** 卸载命令（供设置页已安装项一键在终端卸载） */
+	uninstallCommand?: string;
 	/**
 	 * 安装引导：**给用户看的**，不是我们要执行的动作（ADR-0052）。
 	 * 每条都是用户自己去终端里跑的命令 / 自己的安装渠道。
@@ -84,12 +88,15 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		packages: ["@earendil-works/pi-coding-agent"],
 		commands: [
 			{
-				label: "安装到 ~/.pop-agent（推荐，无需 sudo）",
-				labelEn: "Install into ~/.pop-agent (recommended, no sudo)",
-				command: "npm install -g --prefix ~/.pop-agent @earendil-works/pi-coding-agent",
+				label: "npm 全局安装",
+				labelEn: "Install globally via npm",
+				command: "npm install -g @earendil-works/pi-coding-agent",
 			},
 		],
-		guide: ["npm install -g --prefix ~/.pop-agent @earendil-works/pi-coding-agent"],
+		uninstallCommand: "npm uninstall -g @earendil-works/pi-coding-agent",
+		guide: ["npm install -g @earendil-works/pi-coding-agent"],
+		afterInstall: "安装完成后即可直接切换使用，或在「模型」面板配置 API Key / 订阅登录",
+		afterInstallEn: "Once installed, switch to Pi Agent directly and configure API keys or subscriptions in Models.",
 		inProcess: true,
 	},
 	codex: {
@@ -109,6 +116,7 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 				command: "brew install --cask codex",
 			},
 		],
+		uninstallCommand: "npm uninstall -g @openai/codex",
 		guide: ["npm install -g @openai/codex（macOS 也可用 brew install --cask codex）"],
 		docsUrl: "https://github.com/openai/codex",
 		afterInstall: "装好后在终端运行 codex 登录账号，或在环境变量里配置 OPENAI_API_KEY",
@@ -136,15 +144,11 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		commands: [
 			{
 				label: "npm 全局安装",
-				labelEn: "Install via npm",
+				labelEn: "Install globally via npm",
 				command: "npm install -g @deepseek-ai/dsh",
 			},
-			{
-				label: "安装到 ~/.pop-agent（不碰系统全局）",
-				labelEn: "Install into ~/.pop-agent (isolated prefix)",
-				command: "npm install -g --prefix ~/.pop-agent @deepseek-ai/dsh",
-			},
 		],
+		uninstallCommand: "npm uninstall -g @deepseek-ai/dsh",
 		guide: ["npm install -g @deepseek-ai/dsh（需要 Node ≥ 22）"],
 		docsUrl: "https://github.com/deepseek-ai/deepseek-harness",
 		afterInstall: "装好后在终端运行 dsh web 登录 DeepSeek 账号，或在环境里配置 DEEPSEEK_API_KEY",
@@ -167,6 +171,7 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 				command: "curl -fsSL https://opencode.ai/install | bash",
 			},
 		],
+		uninstallCommand: "npm uninstall -g opencode-ai",
 		guide: ["npm install -g opencode-ai（或 curl -fsSL https://opencode.ai/install | bash）"],
 		docsUrl: "https://opencode.ai/docs",
 		afterInstall: "装好后在终端运行 opencode 完成模型与供应商凭据配置",
@@ -179,25 +184,38 @@ export const ENGINE_SPECS: Record<AnyEngineKey, EngineSpec> = {
 		packages: ["@agentclientprotocol/claude-agent-acp", "@zed-industries/claude-code-acp"],
 		commands: [
 			{
-				label: "1. 安装 Claude Code 本体",
-				labelEn: "1. Install Claude Code CLI",
-				command: "npm install -g @anthropic-ai/claude-code",
-			},
-			{
-				label: "2. 安装 ACP 适配器",
-				labelEn: "2. Install ACP adapter",
-				command: "npm install -g @agentclientprotocol/claude-agent-acp",
+				label: "npm 全局安装（本体 + ACP 适配器）",
+				labelEn: "Install Claude Code + ACP adapter via npm",
+				command: "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
 			},
 		],
+		uninstallCommand: "npm uninstall -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
 		// 适配器改过名：新名在前、旧名在后，两个都写给人看
 		guide: ["npm install -g @anthropic-ai/claude-code && npm install -g @agentclientprotocol/claude-agent-acp（旧名 @zed-industries/claude-code-acp）"],
 		docsUrl: "https://docs.anthropic.com/en/docs/claude-code",
 		afterInstall: "Claude Code 本体（`claude`）也要装好并登录一次，适配器只是它的 ACP 外壳",
 		afterInstallEn: "Install and sign in to Claude Code (`claude`) as well — the adapter is only its ACP wrapper.",
 	},
+	...(Object.fromEntries(
+		GENERIC_ACP_AGENTS.map((agent) => [
+			agent.key,
+			{
+				label: agent.label,
+				bins: agent.bins,
+				binEnv: agent.binEnv,
+				packages: agent.packages,
+				commands: agent.commands,
+				...(agent.uninstallCommand ? { uninstallCommand: agent.uninstallCommand } : {}),
+				guide: agent.guide,
+				docsUrl: agent.docsUrl,
+				afterInstall: agent.afterInstall,
+				afterInstallEn: agent.afterInstallEn,
+			} satisfies EngineSpec,
+		]),
+	) as Record<GenericAcpAgentKey, EngineSpec>),
 };
 
-export const ENGINE_KEYS: EngineKey[] = ["codex", "agy", "dsh", "opencode", "claude"];
+export const ENGINE_KEYS: EngineKey[] = ["codex", "agy", "dsh", "opencode", "claude", ...GENERIC_ACP_KEYS];
 
 export function isEngineKey(value: string): value is EngineKey {
 	return (ENGINE_KEYS as string[]).includes(value);
@@ -215,8 +233,8 @@ export function missingEngineMessage(engine: EngineKey): string {
 	const spec = ENGINE_SPECS[engine];
 	const bins = spec.bins.join(" / ");
 	const parts = [`没有找到 ${bins}：这台机器上没有 ${spec.label}`];
-	if (spec.packages.length > 0) {
-		parts.push(`在引擎切换面板里点「安装」即可（装到 ~/.pop-agent，你自己的 npm 目录：不碰系统、不用 sudo）`);
+	if (spec.commands.length > 0) {
+		parts.push(`可在「设置 → Agent」点击「一键安装」打开终端执行全局安装`);
 	}
 	const manual =
 		spec.commands.length > 0

@@ -51,7 +51,7 @@ export function SessionRowHint({
 	/** 要求收起（列表滚动 / 窗口缩放时坐标就过期了） */
 	onHide: () => void;
 }) {
-	const t = useT();
+	useT();
 	const boxRef = useRef<HTMLDivElement>(null);
 	/** 先量再摆：没量出来之前不显示，免得先出现在左上角再跳过去（闪一下） */
 	const [pos, setPos] = useState<{ left: number; top: number } | null>(null);

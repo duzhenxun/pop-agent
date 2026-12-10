@@ -62,8 +62,8 @@
 	flex: 0 0 auto;
 }
 
-/* 顶栏最右侧的删除按钮再往里收一点，不贴着详情区右边 / 滚动条。 */
-.prov-tabs > .btn-danger {
+/* 顶栏最右侧的删除按钮再往里收一点，不贴着详情区右边 / 滚动条（仅作为最后一个按钮时生效，避免把后面的「关闭」顶远）。 */
+.prov-tabs > .btn-danger:last-child {
 	margin-right: 24px;
 }
 

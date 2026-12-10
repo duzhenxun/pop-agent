@@ -9,6 +9,7 @@
  * 列表来自快照（`snapshot.engines`），不是再来一条接口 —— 遵守「快照是唯一事实源」。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { onAgentInstallChanged } from "../agent-install.ts";
 import { belowPopoverAnchor, centeredPopoverAnchor } from "../popover-anchor.ts";
 import { useAppSelector } from "../store.ts";
 import { setEngine } from "../ws.ts";
@@ -135,9 +136,10 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 		return req;
 	};
 
-	// 挂载时预拉一次 + 每次打开面板刷新：避免首次点开菜单还没回包时点到未安装引擎绕过安装引导
+	// 挂载时预拉一次 + 后台安装/卸载完成后自动刷新 + 每次打开面板刷新
 	useEffect(() => {
 		void refreshEngineStatus();
+		return onAgentInstallChanged(() => void refreshEngineStatus());
 	}, []);
 
 	useEffect(() => {
@@ -146,15 +148,15 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 
 	const handleSelectEngine = async (engine: EngineOption) => {
 		setOpen(false);
-		if (engine.name === activeName) return;
 		const latestMissing = statusLoadedRef.current
 			? missing
 			: await (statusPromiseRef.current ?? refreshEngineStatus());
-		// 没装就先引导安装 —— 直接切过去只会报错，等于白跑一趟
+		// 没装就先引导安装（即使当前正好停在这个未安装引擎上，点它也弹出安装引导）
 		if (latestMissing[engine.name]) {
 			setInstallFor(engine);
 			return;
 		}
+		if (engine.name === activeName) return;
 		setEngine(engine.name);
 	};
 
@@ -255,10 +257,14 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 					`Agent engine: ${activeVersion ? `${label} ${activeVersion}` : label}`,
 				)}
 			>
-				{/* 与下拉列表完全一致：显示统一引擎 Logo、全称与版本号 */}
+				{/* 与下拉列表完全一致：显示统一引擎 Logo、全称与版本号（未安装时直接提示） */}
 				<EngineLogo engine={activeName} size={placement === "statusbar" ? 15 : 16} className="engine-picker-logo" />
 				<span className="engine-picker-badge">{label}</span>
-				{activeVersion ? <span className="engine-picker-version">{activeVersion}</span> : null}
+				{missing[activeName] ? (
+					<span className="engine-picker-version">{t("未安装", "not installed")}</span>
+				) : activeVersion ? (
+					<span className="engine-picker-version">{activeVersion}</span>
+				) : null}
 				{otherPendingApproval ? (
 					<span className="engine-picker-dot engine-picker-dot-approval" aria-hidden="true" />
 				) : otherRunningCount > 0 ? (
@@ -279,15 +285,15 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 					{/* 小尾巴：指着胶囊中心（顶栏那份朝上、状态栏那份朝下，见 CSS）。
 					    它必须留在**滚动层外面** —— 浮层自己是 overflow: visible，一裁尾巴就没了。 */}
 					{anchor ? <span className="engine-pop-arrow" style={{ left: anchor.arrow }} aria-hidden="true" /> : null}
+					<div className="engine-pop-head">
+						<span className="engine-pop-title">{t("智能体引擎")}</span>
+						<span className="engine-pop-note">
+							{t("仅切本标签页，原引擎后台继续运行", "Switches this tab only; other engines keep running")}
+						</span>
+					</div>
 					{/* 滚动只在这一层：浮层本身不能 overflow: hidden / auto，否则朝下的小尾巴会被裁掉
 					    （和子代理浮层同一套做法） */}
 					<div className="engine-pop-scroll">
-						<div className="engine-pop-head">
-							<span className="engine-pop-title">{t("智能体引擎")}</span>
-							<span className="engine-pop-note">
-								{t("仅切本标签页，原引擎后台继续运行", "Switches this tab only; other engines keep running")}
-							</span>
-						</div>
 						{engines.map((engine) => {
 							const isActive = engine.name === activeName;
 							const versionText = versionLabelOf(engine, isActive, snapshot?.versions.engine);

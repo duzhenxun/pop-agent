@@ -210,7 +210,7 @@ export function VoicePanel() {
 	 * 点下去到原生进程连回来之间有几十毫秒到几秒，这段空档不给反馈就是「点了没反应」。
 	 */
 	const startAsr = () => {
-		setAsr((current) => ({ ...(current ?? {}), state: "starting", message: undefined }));
+		setAsr((current) => ({ ...current, state: "starting", message: undefined }));
 		refreshAsr(true);
 	};
 	/**

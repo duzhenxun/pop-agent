@@ -43,7 +43,9 @@ import { checkForUpdate, describeUpdate } from "./update-check.js";
 import { offerUpgrade } from "./update-prompt.js";
 import { defaultIsAlive, describeHolder, readLock } from "./session/lock.js";
 import { applyDesktopEnv, isDesktopMode, nodeExec, readyLine } from "./util/desktop.js";
-import { piMissing, startPiGate } from "./pi-gate.js";
+import { suppressSqliteExperimentalWarning } from "./util/sqlite.js";
+
+suppressSqliteExperimentalWarning();
 
 const USAGE = `用法: pop-agent [命令] [选项]        （pop-agent / pop 两个命令完全等价）
 
@@ -643,21 +645,6 @@ async function main(): Promise<void> {
 	else process.env.POP_AGENT_UPDATE_NOTICE = "1";
 	// 启动提示里的命令名（pop / pop-agent / pop-agent）由实际敲的那个决定
 	process.env.POP_AGENT_CLI_NAME = invokedName();
-	/**
-	 * 没有 pi 就不进 index.ts（ADR-0052 §4）：它是模块依赖，静态 import 失败的话
-	 * 服务根本起不来，也就没有界面能让人点「安装」。这里先起一个只做安装的小页面，
-	 * 装完用户重开一次即可 —— 比在终端里甩一条 ENOENT 有用得多。
-	 */
-	if (piMissing()) {
-		await startPiGate({
-			port: Number(process.env.POP_AGENT_PORT ?? 9090) || 9090,
-			host: process.env.POP_AGENT_HOST ?? "127.0.0.1",
-			dataDir: dataDir(),
-			openUrl: parsed.open ? openBrowser : undefined,
-			log: (line) => console.log(line),
-		});
-		return;
-	}
 	await import("./index.js");
 	// 前台的「有新版本」提示由 index.ts 印在启动那屏（banner）下面：
 	// 这里再印一次就会跑到 banner 上面去、还容易被启动日志淹没。

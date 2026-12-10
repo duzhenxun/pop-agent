@@ -1332,33 +1332,49 @@ export async function fetchEngineQuota(force = false): Promise<{
 	}
 }
 
-/** 写回单个模型的规格（ADR-0026 A 期）：数值用字符串传，服务端做校验与归一化 */
-export function updateModel(provider: string, model: Record<string, unknown>): void {
-	send({ id: `req-${++seq}`, type: "update_model", payload: { provider, model } });
-}
+export type WsReply = { ok: true; result?: unknown } | { ok: false; message: string; code?: string };
 
-/** 启用 / 停用 provider，或（传 modelId 时）单个模型；写 pi settings.json 的 enabledModels */
-export function setProviderEnabled(provider: string, enabled: boolean, modelId?: string): void {
-	send({
-		id: `req-${++seq}`,
-		type: "set_enabled_models",
-		payload: { provider, enabled, ...(modelId ? { modelId } : {}) },
+const pendingReplies = new Map<string, { resolve: (reply: WsReply) => void; timer: number }>();
+
+function sendWithReply(build: (id: string) => ClientRequest, timeoutMs = 15_000): Promise<WsReply> {
+	const id = `req-${++seq}`;
+	return new Promise<WsReply>((resolve) => {
+		const timer = window.setTimeout(() => {
+			pendingReplies.delete(id);
+			resolve({ ok: false, message: "请求超时，请检查服务连接" });
+		}, timeoutMs);
+		pendingReplies.set(id, { resolve, timer });
+		send(build(id));
 	});
 }
 
+/** 写回单个模型的规格（ADR-0026 A 期）：数值用字符串传，服务端做校验与归一化 */
+export function updateModel(provider: string, model: Record<string, unknown>): Promise<WsReply> {
+	return sendWithReply((id) => ({ id, type: "update_model", payload: { provider, model } }));
+}
+
+/** 启用 / 停用 provider，或（传 modelId 时）单个模型；写 pi settings.json 的 enabledModels */
+export function setProviderEnabled(provider: string, enabled: boolean, modelId?: string): Promise<WsReply> {
+	return sendWithReply((id) => ({
+		id,
+		type: "set_enabled_models",
+		payload: { provider, enabled, ...(modelId ? { modelId } : {}) },
+	}));
+}
+
 /** 从 provider 下移除一个模型（不动凭证） */
-export function removeModel(provider: string, modelId: string): void {
-	send({ id: `req-${++seq}`, type: "remove_model", payload: { provider, modelId } });
+export function removeModel(provider: string, modelId: string): Promise<WsReply> {
+	return sendWithReply((id) => ({ id, type: "remove_model", payload: { provider, modelId } }));
 }
 
 /** 删除 provider（B 期）：模型表与凭证一起删；界面负责二次确认 */
-export function deleteProvider(provider: string): void {
-	send({ id: `req-${++seq}`, type: "delete_provider", provider });
+export function deleteProvider(provider: string): Promise<WsReply> {
+	return sendWithReply((id) => ({ id, type: "delete_provider", provider }));
 }
 
-/** 保存 provider 配置：apiKey 留空表示不改动已有 key（结果走提示条） */
-export function upsertProvider(payload: UpsertProviderPayload): void {
-	send({ id: `req-${++seq}`, type: "upsert_provider", payload });
+/** 保存 provider 配置：apiKey 留空表示不改动已有 key */
+export function upsertProvider(payload: UpsertProviderPayload): Promise<WsReply> {
+	return sendWithReply((id) => ({ id, type: "upsert_provider", payload }));
 }
 
 export function setSettings(payload: {
@@ -1389,6 +1405,16 @@ export function approve(requestId: string, decision: "once" | "always" | "deny")
 
 function handle(message: ServerMessage): void {
 	if (message.type === "reply") {
+		const waiter = pendingReplies.get(message.id);
+		if (waiter) {
+			pendingReplies.delete(message.id);
+			window.clearTimeout(waiter.timer);
+			waiter.resolve(
+				message.ok
+					? { ok: true, result: message.result }
+					: { ok: false, message: message.error.message, code: message.error.code },
+			);
+		}
 		/**
 		 * 新会话界面的第一条消息：`new_chat` 回来了就把它发出去。
 		 * 发在这里（而不是快照之后）是因为服务端在建会话那一刻就把本客户端的视图指过去了，

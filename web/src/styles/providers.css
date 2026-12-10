@@ -1114,3 +1114,218 @@
 	height: 10px;
 	background: #fff;
 }
+
+/* ---- 非 Pi 引擎自定义服务商管理（原生配置读写 + 从 Pi 一键导入 + 登录快捷入口） ---- */
+.engine-prov-nav-section {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	padding-bottom: 8px;
+	margin-bottom: 4px;
+	border-bottom: 1px solid var(--border);
+	flex: none;
+}
+
+.engine-prov-account-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 12px;
+	margin-bottom: 12px;
+	border-radius: 10px;
+	border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+	background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--text);
+}
+
+.engine-prov-pane {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.engine-prov-tabs-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.engine-prov-head-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+
+.engine-prov-head-actions .btn.btn-tiny {
+	height: 28px;
+	padding: 0 11px;
+	border-radius: 8px;
+	font-size: 13.5px;
+	line-height: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	white-space: nowrap;
+}
+
+.engine-prov-tabs {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.engine-prov-tab {
+	padding: 5px 12px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text-dim);
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.engine-prov-tab.is-on {
+	border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.engine-prov-feedback {
+	padding: 8px 10px;
+	border-radius: 8px;
+	font-size: 12.5px;
+	line-height: 1.45;
+}
+
+.engine-prov-feedback.is-ok {
+	border: 1px solid color-mix(in srgb, var(--ok, #16a34a) 35%, var(--border));
+	background: color-mix(in srgb, var(--ok, #16a34a) 9%, var(--bg));
+	color: var(--ok, #16a34a);
+}
+
+.engine-prov-feedback.is-err {
+	border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 35%, var(--border));
+	background: color-mix(in srgb, var(--danger, #dc2626) 9%, var(--bg));
+	color: var(--danger, #dc2626);
+}
+
+.engine-prov-pi-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.engine-prov-pi-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+
+.engine-prov-hint {
+	font-size: 12px;
+	color: var(--text-dim);
+}
+
+.engine-prov-pi-card {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+}
+
+.engine-prov-pi-card-main {
+	min-width: 0;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.engine-prov-pi-card-top {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	font-size: 13px;
+}
+
+.engine-prov-pi-url {
+	font-size: 11.5px;
+	color: var(--text-dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.engine-prov-chip {
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	color: var(--text-dim);
+	background: color-mix(in srgb, var(--text-dim) 11%, transparent);
+}
+
+.engine-prov-chip.is-ok {
+	color: var(--ok, #16a34a);
+	background: color-mix(in srgb, var(--ok, #16a34a) 13%, transparent);
+}
+
+.engine-prov-chip.is-warn {
+	color: var(--warn, #d97706);
+	background: color-mix(in srgb, var(--warn, #d97706) 13%, transparent);
+}
+
+.engine-model-editor .side-field {
+	gap: 5px;
+	min-width: 0;
+	font-size: 12.5px;
+	color: var(--text-dim);
+}
+
+.engine-model-editor .side-field > span {
+	font-weight: 500;
+	line-height: 1.35;
+}
+
+.engine-model-editor .side-field input {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 7px 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	color: var(--text);
+	font-size: 13px;
+	line-height: 1.45;
+	transition:
+		border-color 0.14s ease,
+		box-shadow 0.14s ease;
+}
+
+.engine-model-editor .side-field input:focus {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.engine-prov-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12.5px;
+	color: var(--text);
+	cursor: pointer;
+}

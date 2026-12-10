@@ -14,6 +14,7 @@
  * 依赖也现成：Node ≥22.19 自带 `node:sqlite`（实验性，但不需要装包）。
  */
 import { existsSync } from "node:fs";
+import { importNodeSqlite } from "../util/sqlite.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -36,7 +37,7 @@ export async function readOpencodeSessionDirs(
 	const dbFile = options.dbFile ?? opencodeDbFile();
 	if (!existsSync(dbFile)) return [];
 	try {
-		const { DatabaseSync } = await import("node:sqlite");
+		const { DatabaseSync } = await importNodeSqlite();
 		const db = new DatabaseSync(dbFile, { readOnly: true });
 		try {
 			// 只读连接也可能撞上写锁（opencode 正在写 WAL）：等一下就走，别把侧栏刷新卡住
@@ -91,7 +92,7 @@ export async function readOpencodeSessionInstructions(
 	const dbFile = options.dbFile ?? opencodeDbFile();
 	if (!existsSync(dbFile) || !sessionId.trim()) return empty;
 	try {
-		const { DatabaseSync } = await import("node:sqlite");
+		const { DatabaseSync } = await importNodeSqlite();
 		const db = new DatabaseSync(dbFile, { readOnly: true });
 		try {
 			try {

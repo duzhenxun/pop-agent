@@ -166,7 +166,7 @@ async function defaultDeliver(
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					...(extraRelayHeaders?.() ?? {}),
+					...extraRelayHeaders?.(),
 				},
 				body: JSON.stringify({
 					platform: device.platform,

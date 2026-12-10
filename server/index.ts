@@ -2,13 +2,16 @@
  * 入口：一个 HTTP 端口 + 实时通道（WS 或 SSE/RPC，ADR-0032）。
  */
 import { defaultSkillsDir } from "./skills/skill-store.js";
+import { suppressSqliteExperimentalWarning } from "./util/sqlite.js";
+
+suppressSqliteExperimentalWarning();
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { createServer } from "node:http";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { createEngineWiring } from "./engine/wiring.js";
-import type { EnginePort, EngineProviderCatalogEntry } from "./engine/port.js";
+import type { EngineProviderCatalogEntry } from "./engine/port.js";
 import { createFileRuleStore } from "./approval/rules.js";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
@@ -23,6 +26,7 @@ import { createProviderWiring } from "./providers/provider-handlers.js";
 import { providerPool } from "./providers/provider-pool.js";
 import { probeProvider } from "./providers/probe.js";
 import { createProviderStore } from "./providers/provider-store.js";
+import { createEngineProviderRegistry } from "./providers/engine-providers/registry.js";
 import { completeOnce } from "./providers/one-shot.js";
 import { createCronRouter, createCronService } from "./cron/index.js";
 import { createCronToolPort, type CronToolPort } from "./cron/tool.js";
@@ -84,13 +88,14 @@ import { createLogger } from "./util/log.js";
 import { createRotatingFileSink, logFileName, type RotatingFileSink } from "./util/log-file.js";
 import { refreshPriceIndex } from "./util/pricing-index.js";
 import { loadBuiltinModelSpecs } from "./engine/builtin-model-specs.js";
+import { onPiBundleLoaded, warmupPiBundle } from "./engine/pi-loader.js";
 import { createAgyUsageFetcher } from "./engine/agy-usage.js";
 import { createCodexUsageFetcher } from "./engine/codex-usage.js";
 import { loadModelSpecOverrides, setBuiltinModelSpecs } from "./util/model-specs.js";
 import { pickExisting, webDistCandidates } from "./util/paths.js";
 import { applyDesktopEnv, readyLine } from "./util/desktop.js";
-import { registerEngineRoutes } from "./engine/engine-routes.js";
-import { ensurePrefixOnPath } from "./engine/engine-install.js";
+import { describeEngines, registerEngineRoutes } from "./engine/engine-routes.js";
+import { engineStatus, ensurePrefixOnPath } from "./engine/engine-install.js";
 import { isLoopbackHostname } from "./util/origin.js";
 import { authMiddleware } from "./http/auth.js";
 import { createPasswordStore } from "./http/password-store.js";
@@ -375,16 +380,35 @@ const canvasMcpBridge = createCanvasMcpBridge({
 const explicitEngineEnv = (process.env.POP_AGENT_ENGINE ?? "").trim();
 const bootLastView = readLastView(config.dataDir);
 const bootSettings = readSettingsSync(config.dataDir);
-const bootEngineName = resolveBootEngine({
+let bootEngineName = resolveBootEngine({
 	explicitEnv: explicitEngineEnv,
 	configEngine: config.engine,
 	lastEngine: bootLastView.engine,
 	enabledEngines: bootSettings.enabledEngines,
 });
+// 首次启动且未显式指定引擎时：若本机未装 pi，优先选第一个本机已安装的启用引擎；
+// 若所有引擎都未安装，则留在 pi 由工作台界面弹出安装引导。
+if (
+	explicitEngineEnv === "" &&
+	!bootLastView.engine &&
+	bootEngineName === "pi" &&
+	!engineStatus("pi", { dataDir: config.dataDir }).installed
+) {
+	const enabled = (bootSettings.enabledEngines ?? []).map((item) => item.trim()).filter((item) => item !== "");
+	const fallbackInstalled = describeEngines(config.dataDir).find(
+		(item) => item.name !== "pi" && item.installed && (enabled.length === 0 || enabled.includes(item.name)),
+	);
+	if (fallbackInstalled) bootEngineName = fallbackInstalled.name;
+}
+const engineProviderRegistry = createEngineProviderRegistry({
+	codexHome: config.codexHome,
+	dshHome: config.dshHome,
+});
 const engineWiring = createEngineWiring({
 	engineName: bootEngineName,
 	codexBin: config.codexBin,
 	codexHome: config.codexHome,
+	extraEnvFor: (engine) => engineProviderRegistry.extraEnvFor(engine),
 	dshBin: config.dshBin,
 	dshHome: config.dshHome,
 	dshModel: config.dshModel,
@@ -434,7 +458,6 @@ const engineWiring = createEngineWiring({
 });
 const engineCatalog = engineWiring.catalog;
 const resolved = engineWiring.resolved;
-const engine: EnginePort = resolved.engine;
 
 /** 引擎在 runtime 建好之前就会创建，用一个 ref 把「通知」转发给界面 */
 /** provider 配置存储（ADR-0025）：复用 pi 自己的 models-store.json / auth.json */
@@ -1280,8 +1303,8 @@ const auxRoutes = registerAuxRoutes(app, {
 	searchSessions: (query, searchOptions) => activeRuntime().searchSessions(query, searchOptions),
 	pushStore,
 	mobilePushStore,
-	// 订阅服务（OAuth）：引擎没有这个能力时界面上那一块不画
-	providerAuth: engine.providerAuth,
+	// 订阅服务（OAuth）：按当前激活引擎动态取；引擎没有这个能力时界面上那一块不画
+	providerAuth: () => engineCatalog.get(activeRuntime().state().engine)?.engine.providerAuth,
 	// 模型测速（模型面板的「测速」按钮）：交给当前请求对应引擎开一次性会话跑 ping
 	probeModel: (modelId) => activeRuntime().probeModel(modelId),
 	// 提示词模板的「AI 生成」：当前引擎跑一次一次性问答（标准提示词的系统提示词在服务端）
@@ -1313,6 +1336,15 @@ const auxRoutes = registerAuxRoutes(app, {
 		rt.pushSnapshot();
 	},
 	onModelSpecsChange: () => runtimePool.refreshAllModelSpecs(),
+	engineProviderRegistry,
+	onReloadEngine: async (targetEngine) => {
+		engineWiring.reloadClient(targetEngine);
+		const rt = activeRuntime();
+		if (rt.state().engine === targetEngine) {
+			await rt.reloadModels();
+			rt.pushSnapshot();
+		}
+	},
 	engineQuota: async ({ force }) => {
 		const currentEngine = activeRuntime().state().engine;
 		if (currentEngine === "agy") return agyUsageFetcher({ force });
@@ -1543,6 +1575,18 @@ async function main(): Promise<void> {
 		logger.warn("接管陈旧锁（上一个进程已不在）", { previous: describeHolder(acquired.previous) });
 	}
 
+	// 若本机已装 pi，提前预热本机 Pi SDK；未装则静默跳过（后续用户在界面装好后通过监听自动刷新模型规格）
+	onPiBundleLoaded(() => {
+		setBuiltinModelSpecs(loadBuiltinModelSpecs());
+	});
+	const loadedPi = await warmupPiBundle({ dataDir: config.dataDir });
+	if (loadedPi) {
+		logger.info("已加载本机 Pi SDK", {
+			source: loadedPi.info.source,
+			version: loadedPi.info.version,
+			root: loadedPi.info.root,
+		});
+	}
 	// 模型规格与价格索引（内置目录 + 用户覆写 + pi 配置）：在 runtime.init() 之前就绪，
 	// 确保首个快照里的非 pi 模型（agy / codex / claude / opencode / dsh）就能带上窗口上限与单价
 	setBuiltinModelSpecs(loadBuiltinModelSpecs());

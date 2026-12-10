@@ -36,6 +36,7 @@ export function TerminalPanel({
 	initialCommand = null,
 	standalone = false,
 	active = true,
+	onOutput,
 	onClose,
 }: {
 	/** 终端 id：多终端互不干扰，切换标签不重建 */
@@ -50,6 +51,8 @@ export function TerminalPanel({
 	standalone?: boolean;
 	/** 是否当前激活的标签：切回来时要 refit + 抢回焦点（否则键盘打不进去） */
 	active?: boolean;
+	/** 可选：收到终端输出片段时回调（用 ref 保存，变更不会重建终端） */
+	onOutput?: (chunk: string) => void;
 	onClose: () => void;
 }) {
 	const t = useT();
@@ -80,6 +83,8 @@ export function TerminalPanel({
 	const fitRef = useRef<FitAddon | null>(null);
 	const fontPxRef = useRef(fontPx);
 	fontPxRef.current = fontPx;
+	const onOutputRef = useRef(onOutput);
+	onOutputRef.current = onOutput;
 
 	// 切回这个标签时：重新 fit（隐藏期间容器宽高是 0）+ 把焦点还给终端
 	const refitRef = useRef<(() => void) | null>(null);
@@ -356,11 +361,14 @@ export function TerminalPanel({
 							retry = 0;
 						},
 						onMessage: (data) => {
+							let text: string;
 							try {
-								term.write(JSON.parse(data) as string);
+								text = JSON.parse(data) as string;
 							} catch {
-								term.write(data);
+								text = data;
 							}
+							term.write(text);
+							onOutputRef.current?.(text);
 						},
 						// 服务端重启 / 终端被别的标签页关掉：自己按退避再连几次（最多 5 次），
 						// 别让这一屏变成「黑着但还显示 PTY 已启动」的假状态

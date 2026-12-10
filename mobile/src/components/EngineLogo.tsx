@@ -9,6 +9,12 @@ const ENGINE_ICONS = {
 	deepseek: require("../../assets/engines/dsh.png"),
 	claude: require("../../assets/engines/claude.png"),
 	opencode: require("../../assets/engines/opencode.png"),
+	qwen: require("../../assets/engines/qwen.png"),
+	kimi: require("../../assets/engines/kimi.png"),
+	copilot: require("../../assets/engines/copilot.png"),
+	grok: require("../../assets/engines/grok.png"),
+	goose: require("../../assets/engines/goose.png"),
+	cline: require("../../assets/engines/cline.png"),
 } as const;
 
 export function EngineLogo({ engine, size = 18 }: { engine?: string | null; size?: number }) {

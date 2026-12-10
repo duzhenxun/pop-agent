@@ -17,11 +17,12 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { appendToPath, pathSeparator } from "../util/desktop.js";
 import { findExecutable, resolveCli } from "../util/spawn-cli.js";
 import { ENGINE_SPECS, type AnyEngineKey, type EngineInstallCommand } from "./engine-specs.js";
+import { reloadPiBundle } from "./pi-loader.js";
+import { resolvePiPackage, type PiResolveOptions } from "./pi-resolve.js";
 
 /** 安装目标就是工作台自己的 npm prefix（与 install.sh 一致） */
 export function npmPrefix(dataDir: string): string {
@@ -44,17 +45,12 @@ export function npmInstallArgs(packages: string[], prefix: string): string[] {
 }
 
 /**
- * pi 的模块路径（拿不到 = 这份工作台里没有 pi）。
+ * pi 的模块路径（拿不到 = 本机与 ~/.pop-agent 目录里都没有 pi）。
  *
- * 为什么不查 PATH：pi 是以 **SDK 模块**被使用的（`pi-sdk.ts`），进程内跑；
- * 用户装没装全局 `pi` 命令跟这里能不能用是两件事。
+ * 按本机优先策略定位：`POP_AGENT_PI_BIN` → `PATH` → `~/.pop-agent` prefix。
  */
-export function piModulePath(): string | null {
-	try {
-		return fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
-	} catch {
-		return null;
-	}
+export function piModulePath(options?: PiResolveOptions): string | null {
+	return resolvePiPackage(options)?.entry ?? null;
 }
 
 /**
@@ -93,6 +89,8 @@ export type EngineStatus = {
 	binEnv: string;
 	/** 推荐的终端安装命令清单（可直接复制） */
 	commands: EngineInstallCommand[];
+	/** 卸载命令（供设置页已安装项一键卸载） */
+	uninstallCommand?: string;
 	/** 用户不想点按钮时的自己动手版 */
 	guide: string[];
 	/** 官方文档或下载页链接 */
@@ -128,6 +126,7 @@ export function engineStatus(
 		bins: spec.bins,
 		binEnv: spec.binEnv,
 		commands: spec.commands,
+		...(spec.uninstallCommand ? { uninstallCommand: spec.uninstallCommand } : {}),
 		guide: spec.guide,
 		...(spec.docsUrl ? { docsUrl: spec.docsUrl } : {}),
 		...(spec.afterInstall ? { afterInstall: spec.afterInstall } : {}),
@@ -135,7 +134,7 @@ export function engineStatus(
 	};
 
 	if (spec.inProcess) {
-		const path = options.piPath === undefined ? piModulePath() : options.piPath;
+		const path = options.piPath === undefined ? piModulePath({ dataDir: options.dataDir, env, platform }) : options.piPath;
 		return { ...base, installed: path !== null, path };
 	}
 
@@ -218,16 +217,31 @@ export async function installEngine(
 			failures.push(`${name}：npm 退出码 ${code}`);
 			continue;
 		}
-		// 装好了：把 prefix 的 bin 追加进 PATH，同进程里马上就能被找到（pi 除外，见下）
+		// 装好了：把 prefix 的 bin 追加进 PATH，同进程里马上就能被找到
 		env.PATH = appendToPath(env.PATH ?? env.Path, [prefixBinDir(prefix, platform)], platform);
-		const path = spec.inProcess ? piModulePath() : findInstalled(engine, env, prefix, platform);
+		if (spec.inProcess) {
+			const loaded = await reloadPiBundle({ dataDir: options.dataDir, env, platform });
+			const path = loaded?.info.entry ?? piModulePath({ dataDir: options.dataDir, env, platform });
+			const restartRequired = loaded === null;
+			return {
+				ok: true,
+				engine,
+				package: name,
+				path,
+				restartRequired,
+				message: restartRequired
+					? `${spec.label} 已装好，重启工作台后生效`
+					: `${spec.label} 已装好并加载完成，切过去就能用`,
+			};
+		}
+		const path = findInstalled(engine, env, prefix, platform);
 		return {
 			ok: true,
 			engine,
 			package: name,
 			path,
-			restartRequired: spec.inProcess === true,
-			message: spec.inProcess ? `${spec.label} 已装好，重启工作台后生效` : `${spec.label} 已装好，切过去就能用`,
+			restartRequired: false,
+			message: `${spec.label} 已装好，切过去就能用`,
 		};
 	}
 

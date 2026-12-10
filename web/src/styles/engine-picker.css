@@ -82,7 +82,7 @@
 	display: flex;
 	flex-direction: column;
 	max-height: min(65vh, 460px);
-	padding: 8px;
+	padding: 0;
 	border: 1px solid var(--border);
 	border-radius: 12px;
 	background: var(--popover-bg, var(--bg-elev));
@@ -91,13 +91,16 @@
 	white-space: normal;
 }
 
-/* 真正滚动的那一层：内容（抬头 / 选项 / 提示）在这里排 */
+/* 真正滚动的那一层：padding 放在滚动层内部，滚动条贴在浮层最外侧右边缘，不再压住卡片右边框 */
 .engine-pop-scroll {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
 	min-height: 0;
-	overflow: auto;
+	padding: 6px 10px 8px 8px;
+	overflow-y: auto;
+	overflow-x: hidden;
+	border-radius: 0 0 11px 11px;
 }
 
 /* 朝上的小尾巴：与模型菜单 / 子代理浮层同一套做法（旋转 45° 的方块 + 两条与描边同色的边），
@@ -118,10 +121,11 @@
 }
 
 .engine-pop-head {
+	flex: none;
 	display: flex;
 	align-items: baseline;
 	gap: 8px;
-	padding: 2px 4px 4px;
+	padding: 10px 12px 6px;
 	min-width: 0;
 }
 

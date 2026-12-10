@@ -5,8 +5,12 @@
  * `require.resolve("…/package.json")` 会报 ERR_PACKAGE_PATH_NOT_EXPORTED。
  * 单独一个文件是为了守住 ADR-0003（只有 server/engine 能碰 SDK）与 400 行护栏。
  */
-import { VERSION } from "@earendil-works/pi-coding-agent";
+import { getLoadedPiBundle } from "./pi-loader.js";
+import { resolvePiPackage } from "./pi-resolve.js";
 
 export function piSdkVersion(): string | null {
-	return typeof VERSION === "string" && VERSION.trim() !== "" ? VERSION.trim() : null;
+	const loaded = getLoadedPiBundle();
+	const fromSdk = loaded?.codingAgent.VERSION;
+	if (typeof fromSdk === "string" && fromSdk.trim() !== "") return fromSdk.trim();
+	return loaded?.info.version ?? resolvePiPackage()?.version ?? null;
 }

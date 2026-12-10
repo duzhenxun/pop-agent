@@ -19,6 +19,12 @@ const ENGINE_BRAND_NAMES: Record<string, string> = {
 	dsh: "DeepSeek",
 	claude: "Claude Code",
 	agy: "Antigravity",
+	qwen: "Qwen Code",
+	kimi: "Kimi CLI",
+	copilot: "GitHub Copilot",
+	grok: "Grok Build",
+	goose: "Goose",
+	cline: "Cline",
 };
 
 /** 顶栏默认产品 logo（没切到引擎模式且未自定义时使用） */
@@ -36,6 +42,12 @@ const ENGINE_BRAND_LOGOS: Record<string, string> = {
 	agy: "/icons/engines/agy.svg?v=2",
 	dsh: "/icons/engines/dsh.svg?v=2",
 	opencode: "/icons/engines/opencode.svg?v=2",
+	qwen: "/icons/engines/qwen.svg?v=2",
+	kimi: "/icons/engines/kimi.svg?v=3",
+	copilot: "/icons/engines/copilot.svg?v=3",
+	grok: "/icons/engines/grok.svg?v=1",
+	goose: "/icons/engines/goose.svg?v=3",
+	cline: "/icons/engines/cline.svg?v=3",
 };
 
 /** 引擎 → 统一图标路径（未收录的新引擎返回 null，由调用方回落首字母徽标或默认产品 logo） */

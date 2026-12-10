@@ -339,18 +339,30 @@ export const EN: Record<string, string> = {
 	"拉取中…": "Fetching…",
 	市场: "Market",
 	"pi 原生引擎": "pi native engine",
-	"完整插件与技能生态、工具延迟加载、审批门禁、目标模式与子代理":
-		"Full plugin and skill ecosystem, lazy tool loading, approval gate, goal mode and subagents",
-	"codex 官方 agent：独立 loop 与沙箱，会话与 Codex Desktop / CLI 共用":
-		"Official codex agent: its own loop and sandbox; conversations shared with Codex Desktop / CLI",
-	"DeepSeek 官方 agent（ACP）：模型与思考档可切、权限逐次确认，会话与 dsh web/tui 共用":
-		"Official DeepSeek agent (ACP): switchable model and thinking level, per-action permission, conversations shared with dsh web/tui",
-	"opencode 官方 agent（ACP）：自带工具与 MCP/插件生态，模型与思考档可切，会话与 opencode CLI / TUI 共用；审批取决于 opencode 自身 permission 配置":
-		"Official opencode agent (ACP): built-in tools plus MCP/plugin ecosystem, switchable model and thinking level, conversations shared with the opencode CLI / TUI; approvals depend on opencode's own permission config",
-	"Claude Code（ACP）：Anthropic 官方 agent，模型可切、工具逐次确认，会话与 claude CLI 共用；思考档与子代理面板不暴露":
-		"Claude Code (ACP): the official Anthropic agent with switchable models and per-action permissions, conversations shared with the claude CLI; no thinking level and no subagent panel",
-	"Google Antigravity（ACP）：官方 agy acp 引擎，模型与推理档可切、权限逐次确认，会话与 Antigravity 桌面端互通":
-		"Google Antigravity (ACP): official agy acp engine with switchable models and thinking levels, per-action permissions, and conversations shared with the Antigravity desktop app",
+	"高自由度全能引擎：自带多服务商与订阅登录管理、插件/技能生态、精细审批门禁与原生多子代理，适合深度定制工作流":
+		"Highly customizable all-rounder: built-in multi-provider & subscription login, rich plugins/skills, fine-grained approvals, and native subagents",
+	"OpenAI 官方代码代理：强在复杂重构、自动跑测试与系统级沙箱隔离，支持多代理协作，会话与 Codex 桌面端/CLI 互通":
+		"OpenAI's official coding agent: excels at complex refactors, test-driven loops, and OS sandboxing with multi-agent support, shared with Codex Desktop/CLI",
+	"DeepSeek 官方代理：极致性价比与强中文推理能力，支持深度思考档位与灵活配置叠加，适合高频日常研发":
+		"DeepSeek's official agent: standout cost-efficiency and strong Chinese/reasoning capability with thinking levels, ideal for high-frequency daily coding",
+	"开源多模型枢纽：一套工具无缝接通数十家模型服务商，插件/MCP 生态丰富，会话与 opencode TUI/CLI 共用":
+		"Open-source multi-model hub: connects dozens of model providers with rich plugin/MCP ecosystem, sharing sessions with opencode TUI/CLI",
+	"Anthropic 官方旗舰：顶尖代码品味与大型仓库架构理解，工具执行稳健、逐次权限确认，会话与 claude CLI 互通":
+		"Anthropic's flagship coding agent: top-tier code quality and large-codebase reasoning with reliable per-action approvals, shared with claude CLI",
+	"Google 官方智能体：强在超长上下文理解、多模态交互与多模型推理档切换，支持浏览器/工作流联动，会话与桌面端互通":
+		"Google's official agent: excels at long-context comprehension, multimodal workflows, and switchable reasoning models, synced with Antigravity Desktop",
+	"阿里通义代码代理：提供友好免费额度与出色中文代码理解，支持通义账号登录与 OpenAI 兼容模型，上手门槛低":
+		"Alibaba Qwen Code: generous free quota and strong Chinese code comprehension, supporting Qwen OAuth and OpenAI-compatible models",
+	"月之暗面长文本专家：擅长超长文档/大仓库全局分析与流畅中文表达，配合 Kimi Coding 订阅使用体验顺滑":
+		"Moonshot's long-context specialist: excels at whole-repo analysis and long documents, running smoothly with Kimi Coding subscriptions",
+	"GitHub 生态直连：直接复用现有 Copilot 订阅额度，内置多厂商旗舰模型切换，深度贴合 GitHub 研发与 PR 工作流":
+		"Native GitHub integration: reuses your existing Copilot subscription with multi-vendor flagship models tailored to GitHub workflows",
+	"xAI（原 Cursor）代码代理：融合原 Cursor 招牌代码编辑流与 Grok 强推理能力，内置标准 ACP 协议，多文件重构与终端协作流畅":
+		"xAI's coding agent (formerly Cursor): combines Cursor's signature editing flow with Grok reasoning and native ACP support",
+	"Block 开源可扩展代理：以 MCP 插件化与本地自动化配方见长，不绑定单一模型厂商，适合串联脚本与本地工程流程":
+		"Block's extensible open-source agent: excels at MCP toolchains, local automation recipes, and vendor-neutral multi-provider setups",
+	"开源自主规划代理：强在分步拆解、Plan/Act 透明执行与任意模型接入，每步变更清晰可控，深受开源社区信赖":
+		"Open-source autonomous planner: excels at transparent step-by-step Plan/Act execution and bring-your-own-model flexibility",
 	审批拦截: "Approval gate",
 	自行授权: "Self-approved",
 	模型可切: "switchable models",

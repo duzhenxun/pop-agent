@@ -75,6 +75,17 @@ import { moveStatusbarItem, useStatusbarOrder } from "../statusbar-order.ts";
 import { useLanguage, useT } from "../use-language.ts";
 import { LANGUAGES, type Language } from "../language.ts";
 import { PanelIcon } from "./PanelIcon.tsx";
+import { EngineLogo } from "./EngineLogo.tsx";
+import { EngineInstallDialog, type EngineInstallStatus } from "./EngineInstallDialog.tsx";
+import {
+	cancelQueuedInstall,
+	getAgentInstallState,
+	onAgentInstallChanged,
+	requestAgentInstall,
+	setAgentInstallMinimized,
+	subscribeAgentInstall,
+	type AgentInstallState,
+} from "../agent-install.ts";
 import { SettingsTabStrip } from "./SettingsTabStrip.tsx";
 import { defaultSettingsTab, useSettingsTabOrder, type SettingsTabId } from "../settings-tabs.ts";
 import { consumePendingSettingsTab, onSettingsTabRequest } from "../open-panel.ts";
@@ -444,10 +455,48 @@ function UiSettings() {
  * 「可用 Agent」白名单：决定前台顶栏引擎切换器与手机 App 抽屉里显示哪些 Agent。
  * 写服务端 `settings.enabledEngines`（空数组 = 全部显示），多端实时同步。
  */
+function engineVersionText(version: string | null | undefined): string {
+	if (!version) return "";
+	return /^\d/.test(version) ? `v${version}` : version;
+}
+
 function EnabledEnginesSettings() {
 	const t = useT();
 	const snapshot = useAppSelector((state) => state.snapshot);
 	const allEngines = snapshot?.engines ?? [];
+	const activeEngine = snapshot?.engine ?? "";
+	const liveVersion = snapshot?.versions?.engine ?? null;
+	const [statusMap, setStatusMap] = useState<Record<string, EngineInstallStatus>>({});
+	const [statusLoaded, setStatusLoaded] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
+	const [guideEngine, setGuideEngine] = useState<{ name: string; label: string } | null>(null);
+	const [installState, setInstallState] = useState<AgentInstallState>(() => getAgentInstallState());
+
+	const loadStatus = async () => {
+		setRefreshing(true);
+		try {
+			const res = await fetch("/api/engines");
+			if (!res.ok) return;
+			const body = (await res.json()) as { engines?: EngineInstallStatus[] };
+			if (!body?.engines) return;
+			const next: Record<string, EngineInstallStatus> = {};
+			for (const item of body.engines) next[item.name] = item;
+			setStatusMap(next);
+			setStatusLoaded(true);
+		} catch {
+			// ignore
+		} finally {
+			setRefreshing(false);
+		}
+	};
+
+	useEffect(() => {
+		void loadStatus();
+	}, [allEngines.length]);
+
+	useEffect(() => onAgentInstallChanged(() => void loadStatus()), []);
+	useEffect(() => subscribeAgentInstall(setInstallState), []);
+
 	if (allEngines.length === 0) {
 		return (
 			<div className="settings-panel">
@@ -461,6 +510,7 @@ function EnabledEnginesSettings() {
 
 	const allowlist = snapshot?.settings.enabledEngines ?? [];
 	const isChecked = (name: string) => allowlist.length === 0 || allowlist.includes(name);
+	const installedNames = allEngines.filter((eng) => statusMap[eng.name]?.installed === true).map((eng) => eng.name);
 
 	const toggleEngine = (name: string, checked: boolean) => {
 		const currentSet = new Set(allowlist.length === 0 ? allEngines.map((e) => e.name) : allowlist);
@@ -477,29 +527,168 @@ function EnabledEnginesSettings() {
 		setSettings({ enabledEngines: allSelected ? [] : [...currentSet] });
 	};
 
+	const selectInstalled = () => {
+		if (installedNames.length === 0) return;
+		const allSelected = allEngines.every((e) => installedNames.includes(e.name));
+		setSettings({ enabledEngines: allSelected ? [] : installedNames });
+	};
+
 	return (
 		<div className="settings-panel">
 			<div className="settings-head">
 				<span>{t("可用 Agent", "Enabled Agents")}</span>
 				<span className="settings-sub">
 					{t("勾选的才会显示在前台和手机端", "Only checked Agents appear in Web and Mobile")}
+					{installedNames.length > 0 ? (
+						<>
+							{" · "}
+							<button type="button" className="settings-agent-quick" onClick={selectInstalled}>
+								{t(`仅勾选本机已装 (${installedNames.length})`, `Select installed (${installedNames.length})`)}
+							</button>
+						</>
+					) : null}
+					{" · "}
+					<button
+						type="button"
+						className="settings-agent-quick"
+						disabled={refreshing}
+						onClick={() => void loadStatus()}
+					>
+						{refreshing ? t("检测中…", "Checking…") : t("重新检测", "Re-check")}
+					</button>
 				</span>
 			</div>
-			<div className="settings-checks">
+			<div className="settings-agent-list">
 				{allEngines.map((eng) => {
 					const checked = isChecked(eng.name);
+					const st = statusMap[eng.name];
+					const installed = st?.installed;
+					const primaryCmd = st?.commands?.[0]?.command ?? null;
+					const uninstallCmd = st?.uninstallCommand ?? null;
+					const ver = engineVersionText((eng.name === activeEngine ? liveVersion : null) ?? eng.version ?? null);
+					const runningItem = installState.items.find(
+						(item) => item.status === "running" && item.engine.name === eng.name,
+					);
+					const queuedList = installState.items.filter((item) => item.status === "queued");
+					const queuedIndex = queuedList.findIndex((item) => item.engine.name === eng.name);
+					const queuedItem = queuedIndex >= 0 ? queuedList[queuedIndex] : null;
 					return (
-						<label className="settings-toggle settings-check" key={eng.name}>
+						<label
+							className={`settings-agent-row${checked ? " settings-agent-row-on" : ""}`}
+							key={eng.name}
+						>
 							<input
+								className="settings-agent-check"
 								type="checkbox"
 								checked={checked}
 								onChange={(event) => toggleEngine(eng.name, event.target.checked)}
 							/>
-							{t(eng.label)}
+							<div className="settings-agent-body">
+								<div className="settings-agent-top">
+									<EngineLogo engine={eng.name} size={20} />
+									<span className="settings-agent-label">{t(eng.label)}</span>
+									{ver ? <span className="settings-agent-version">{ver}</span> : null}
+									{statusLoaded && installed === true ? (
+										<span className="settings-agent-pill settings-agent-pill-ok">
+											{t("已安装", "Installed")}
+										</span>
+									) : null}
+									{statusLoaded && installed === false ? (
+										<span className="settings-agent-pill">{t("未安装", "Not installed")}</span>
+									) : null}
+									{runningItem ? (
+										<button
+											type="button"
+											className="settings-agent-running-btn"
+											title={t("点击查看终端进度", "Click to view terminal progress")}
+											onClick={(event) => {
+												event.preventDefault();
+												event.stopPropagation();
+												setAgentInstallMinimized(false);
+											}}
+										>
+											<span className="agent-install-pill-dot" aria-hidden="true" />
+											{runningItem.mode === "uninstall"
+												? t("卸载中…", "Uninstalling…")
+												: t("安装中…", "Installing…")}
+										</button>
+									) : queuedItem ? (
+										<span className="settings-agent-queued-wrap">
+											<span className="settings-agent-queued-tag">
+												{t(`排队 #${queuedIndex + 1}`, `Queued #${queuedIndex + 1}`)}
+											</span>
+											<button
+												type="button"
+												className="settings-agent-cancel-btn"
+												onClick={(event) => {
+													event.preventDefault();
+													event.stopPropagation();
+													cancelQueuedInstall(queuedItem.id);
+												}}
+											>
+												{t("取消", "Cancel")}
+											</button>
+										</span>
+									) : statusLoaded && installed === true && uninstallCmd ? (
+										<button
+											type="button"
+											className="settings-agent-uninstall-btn"
+											title={t(`打开终端执行：${uninstallCmd}`, `Run in terminal: ${uninstallCmd}`)}
+											onClick={(event) => {
+												event.preventDefault();
+												event.stopPropagation();
+												requestAgentInstall({
+													engine: { name: eng.name, label: eng.label },
+													mode: "uninstall",
+													command: uninstallCmd,
+												});
+											}}
+										>
+											{t("卸载", "Uninstall")}
+										</button>
+									) : statusLoaded && installed === false ? (
+										<button
+											type="button"
+											className="settings-agent-install-btn"
+											title={
+												primaryCmd
+													? t(`打开终端执行：${primaryCmd}`, `Run in terminal: ${primaryCmd}`)
+													: t(`查看 ${eng.label} 安装指引`, `View install guide for ${eng.label}`)
+											}
+											onClick={(event) => {
+												event.preventDefault();
+												event.stopPropagation();
+												if (primaryCmd) {
+													requestAgentInstall({
+														engine: { name: eng.name, label: eng.label },
+														mode: "install",
+														command: primaryCmd,
+														afterInstall: st?.afterInstall
+															? t(st.afterInstall, st.afterInstallEn ?? st.afterInstall)
+															: undefined,
+													});
+												} else {
+													setGuideEngine({ name: eng.name, label: eng.label });
+												}
+											}}
+										>
+											{primaryCmd ? t("安装", "Install") : t("安装方式", "Guide")}
+										</button>
+									) : null}
+								</div>
+								{eng.description ? <div className="settings-agent-desc">{t(eng.description)}</div> : null}
+							</div>
 						</label>
 					);
 				})}
 			</div>
+			{guideEngine ? (
+				<EngineInstallDialog
+					engine={guideEngine}
+					onClose={() => setGuideEngine(null)}
+					onInstalled={() => void loadStatus()}
+				/>
+			) : null}
 		</div>
 	);
 }

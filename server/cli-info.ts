@@ -10,7 +10,8 @@ import process from "node:process";
 import { defaultIsAlive, readLock } from "./session/lock.js";
 import { resolveCli, findExecutable } from "./util/spawn-cli.js";
 import { isDesktopMode } from "./util/desktop.js";
-import { ENGINE_KEYS, ENGINE_SPECS, isEngineKey, missingEngineMessage, type EngineKey } from "./engine/engine-specs.js";
+import { ENGINE_KEYS, ENGINE_SPECS, isEngineKey, missingEngineMessage, type AnyEngineKey, type EngineKey } from "./engine/engine-specs.js";
+import { engineStatus } from "./engine/engine-install.js";
 import { packageMeta, resetPackageMetaCache } from "./util/version.js";
 
 type Health = {
@@ -167,24 +168,29 @@ export function showEngines(argv: string[] = [], env: NodeJS.ProcessEnv = proces
 	// `install` / `list` 这类动词不算引擎名：人多半是顺手敲的
 	const words = argv.filter((word) => !["install", "add", "list", "ls", "status"].includes(word.toLowerCase()));
 	const asked = words[0];
-	if (asked !== undefined && !isEngineKey(asked)) {
+	const allKeys: readonly AnyEngineKey[] = ["pi", ...ENGINE_KEYS];
+	if (asked !== undefined && asked !== "pi" && !isEngineKey(asked)) {
 		console.error(`没有这个引擎：${asked}`);
-		console.error(`  可选：${ENGINE_KEYS.join(" / ")}（pi 是自带的，不用装）`);
+		console.error(`  可选：${allKeys.join(" / ")}`);
 		return;
 	}
 
-	const targets = asked === undefined ? ENGINE_KEYS : [asked];
+	const targets: readonly AnyEngineKey[] = asked === undefined ? allKeys : [asked as AnyEngineKey];
 	for (const key of targets) {
 		const spec = ENGINE_SPECS[key];
-		const bin = engineBinOf(key, env);
+		const bin = key === "pi" ? engineStatus("pi", { dataDir: "", env }).path : engineBinOf(key, env);
 		if (bin) {
 			console.log(`  ✓ ${key.padEnd(9)} ${spec.label}  ${bin}`);
 			continue;
 		}
 		console.log(`  · ${key.padEnd(9)} ${spec.label}  未安装`);
-		console.log(`      ${missingEngineMessage(key)}`);
+		if (key === "pi") {
+			console.log(`      未检测到本机 Pi Agent，请执行：${spec.guide.join("；")}`);
+		} else {
+			console.log(`      ${missingEngineMessage(key)}`);
+		}
 	}
 	if (asked === undefined) {
-		console.log("\n  pi 是自带的（工作台的依赖），不需要安装；上面这几个用你自己的，我们不装也不改你的环境。");
+		console.log("\n  所有引擎均使用你本机安装的版本（也可在工作台界面里一键安装到 ~/.pop-agent）。");
 	}
 }

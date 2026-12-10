@@ -6,17 +6,13 @@
  *
  * 与 SDK 的对接方式（M3 侦察结论）：
  */
-import {
-	CONFIG_DIR_NAME,
-	CURRENT_SESSION_VERSION,
-	DefaultResourceLoader,
-	SessionManager,
-	createAgentSession,
-	getAgentDir,
-	getPackageDir,
-	initTheme,
-} from "@earendil-works/pi-coding-agent";
-import type { AgentSession, ExtensionAPI, InlineExtension, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import type {
+	AgentSession,
+	ExtensionAPI,
+	InlineExtension,
+	SessionManagerInstance,
+	ToolCallEventResult,
+} from "./pi-sdk-types.js";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -24,7 +20,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { patchExportHtml } from "./export-html-tree-patch.js";
-import { getBuiltinClassifierModels, getBuiltinImageModels, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import { ensurePiBundle, getLoadedPiBundle, requireLoadedPiBundle, requirePiBundle } from "./pi-loader.js";
+import { piAgentDir } from "../session/pi-sessions-provider.js";
 import { chatModels, isChatModel } from "../providers/model-kind.js";
 import { classifyScope } from "../approval/scope.js";
 import { mapSessionEvent } from "./pi-events.js";
@@ -192,7 +189,7 @@ function resourceWatchFor(workspace: string, agentDir: string, skillPaths: reado
 		{ path: join(agentDir, "agents"), depth: 2 },
 	];
 	// 项目作用域：`<workspace>/.pi/` 里的那几份（项目覆盖全局）
-	const projectDir = join(workspace, CONFIG_DIR_NAME);
+	const projectDir = join(workspace, getLoadedPiBundle()?.codingAgent.CONFIG_DIR_NAME ?? ".pi");
 	for (const name of ["AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md", "mcp.json"]) {
 		watched.push({ path: join(projectDir, name) });
 	}
@@ -302,7 +299,7 @@ export function writeSlicedSessionFile(manager: SessionHandle["sessionManager"],
 	const file = join(dirname(sourcePath), `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`);
 	const header = {
 		type: "session",
-		version: CURRENT_SESSION_VERSION,
+		version: getLoadedPiBundle()?.codingAgent.CURRENT_SESSION_VERSION ?? 3,
 		id: sessionId,
 		timestamp,
 		cwd,
@@ -395,7 +392,7 @@ export function writeSelectedTurnsSessionFile(
 	const file = join(dirname(sourcePath), `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`);
 	const header = {
 		type: "session",
-		version: CURRENT_SESSION_VERSION,
+		version: getLoadedPiBundle()?.codingAgent.CURRENT_SESSION_VERSION ?? 3,
 		id: sessionId,
 		timestamp,
 		cwd,
@@ -599,23 +596,15 @@ import { renameSessionIn } from "./pi-rename.js";
 import { keepAbortingUntilSettled } from "./pi-stop.js";
 
 export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort {
-	/**
-	 * pi 的 `theme` 是个全局 Proxy：没调过 `initTheme()` 就抛
-	 * `Theme not initialized. Call initTheme() first.`（import 本身**不会**初始化它）。
-	 *
-	 * TUI 启动时自己会初始化，而这个无界面的工作台不会 —— 但扩展里那些「给终端画东西」的代码
-	 * （`getMarkdownTheme().heading()`、`new Text(..., theme.fg(...))`）照样会被调用，尤其是
-	 * 塞在 `setTimeout` 里的渲染：那个异常没人接，**直接把这个服务进程带走**（同事机器上真踩过：
-	 * 扩展 `token-speed.ts` 的定时渲染崩了整个 pop-agent）。
-	 *
-	 * 所以宿主这边先初始化一次，让这类渲染退化成「画了个没人看的东西」，而不是崩服务。
-	 * 顺带也是所有 `@earendil-works/*` 导入的唯一出口（本文件）。
-	 */
-	initTheme();
+	// 注意：`initTheme()` 已移至 `pi-loader.ts` 在成功加载本机 pi 后立刻执行，
+	// 这里不触碰任何 SDK 导出，保证本机未装 pi 时也能正常构造引擎并启动工作台。
 
 	const sessions = new Map<string, SessionHandle>();
 	const thinking = createPiThinking(sessions as unknown as Map<string, { session: unknown }>);
 	let approvalHandler: ApprovalHandler | null = null;
+
+	const resolveAgentDir = (): string =>
+		options.agentDir ?? getLoadedPiBundle()?.codingAgent.getAgentDir() ?? piAgentDir();
 
 	/**
 	 * pi 的 HTML 导出器（`pi --export` 那套模板）。
@@ -630,7 +619,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	}> | null = null;
 	const loadExportHtml = () => {
 		exportHtmlModule ??= (async () => {
-			const entry = pathToFileURL(join(getPackageDir(), "dist", "core", "export-html", "index.js")).href;
+			const { codingAgent } = await requirePiBundle();
+			const entry = pathToFileURL(join(codingAgent.getPackageDir(), "dist", "core", "export-html", "index.js")).href;
 			return (await import(entry)) as Awaited<NonNullable<typeof exportHtmlModule>>;
 		})();
 		return exportHtmlModule;
@@ -642,7 +632,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	const log: EngineLog = (level, text, ctx) => options.log?.(level, text, ctx);
 
 	// 子代理运行时（ADR：多开 + 面板管理）：会话文件放在父会话旁边，工具白名单来自模板
-	const resolvedAgentDir = options.agentDir ?? getAgentDir();
+	const resolvedAgentDir = resolveAgentDir();
 	const subagentSettings = readSubagentSettings(resolvedAgentDir);
 	const subagents = createPiSubagents({
 		agentDir: resolvedAgentDir,
@@ -699,6 +689,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	 * 完全一致。自己拼文件名的话，一旦 pi 改了格式，侧栏扫描器就找不到这些会话。
 	 */
 	function sessionFileFor(workspace: string, id: string): string {
+		const { SessionManager } = requireLoadedPiBundle().codingAgent;
 		const file = SessionManager.create(workspace, options.sessionDir, { id }).getSessionFile();
 		if (!file) throw new Error("无法确定会话文件路径（会话目录不可写）");
 		return file;
@@ -713,12 +704,13 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	async function startSession(
 		sessionId: string,
 		workspace: string,
-		sessionManager: ReturnType<typeof SessionManager.inMemory>,
+		sessionManager: SessionManagerInstance,
 		sessionPath: string | null = null,
 		sessionFlags: { readOnly?: boolean } = {},
 	): Promise<SessionHandle> {
+		const { DefaultResourceLoader, createAgentSession } = (await requirePiBundle()).codingAgent;
 		const readOnly = sessionFlags.readOnly === true;
-		const agentDir = options.agentDir ?? getAgentDir();
+		const agentDir = resolveAgentDir();
 		// 子会话要按父会话归档：会话文件名在 createAgentSession 之后才确定，所以用一个懒引用
 		const parentSessionPath = () => sessionManager.getSessionFile() ?? sessionPath;
 		const extensionFactories: InlineExtension[] = [makeApprovalExtension(workspace, sessionId)];
@@ -845,7 +837,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			const next = await startSession(
 				sessionId,
 				handle.workspace,
-				handle.sessionManager as unknown as ReturnType<typeof SessionManager.inMemory>,
+				handle.sessionManager as unknown as SessionManagerInstance,
 				handle.sessionPath,
 			);
 			handle.unsubscribe();
@@ -869,8 +861,10 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 
 	async function warmUp() {
 		if (sessions.has(PREWARM_ID)) return;
+		const bundle = await ensurePiBundle();
+		if (!bundle) return;
 		try {
-			await startSession(PREWARM_ID, process.cwd(), SessionManager.inMemory());
+			await startSession(PREWARM_ID, process.cwd(), bundle.codingAgent.SessionManager.inMemory());
 		} catch (error) {
 			options.onNotice?.(`模型表预热失败：${error instanceof Error ? error.message : String(error)}`, "warn");
 		}
@@ -959,7 +953,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				 * 而且同一家还混着 anthropic / openai / gemini 三种协议）。
 				 * 运行时拿到的模型对象不一定带这些字段，所以再拿 pi 的静态目录按 id 补一份。
 				 */
-				const builtin = getBuiltinModels(provider.id as Parameters<typeof getBuiltinModels>[0]);
+				const aiProvidersAll = getLoadedPiBundle()?.aiProvidersAll;
+				const builtin = aiProvidersAll ? aiProvidersAll.getBuiltinModels(provider.id) : [];
 				const specById = new Map<string, { api?: string; baseUrl?: string }>();
 				for (const model of builtin) {
 					specById.set(model.id, {
@@ -998,16 +993,11 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	return {
 		/** 预热：pi 的 modelRuntime 挂在会话上，没会话就列不出模型（内存会话，不落盘） */
 		async prewarm() {
-			if (sessions.has(PREWARM_ID)) return;
-			try {
-				await startSession(PREWARM_ID, process.cwd(), SessionManager.inMemory());
-			} catch (error) {
-				options.onNotice?.(`模型表预热失败：${error instanceof Error ? error.message : String(error)}`, "warn");
-			}
+			await warmUp();
 		},
 
 		version: piSdkVersion,
-		reloadModels: () => reloadModelRegistry(sessions, PREWARM_ID, warmUp, options.agentDir ?? getAgentDir()),
+		reloadModels: () => reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir()),
 		/** 子代理：起子会话 / 停掉它 / 状态订阅（宿主投影进快照） */
 		subagents,
 
@@ -1015,6 +1005,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			list: () => listProviderAuth(),
 
 			async login(providerId, interaction) {
+				await requirePiBundle();
 				const runtime = await authRuntime();
 				if (!runtime) throw new Error("引擎还没拿到模型运行时（先开一次会话，或稍后重试）");
 				if (!runtime.getProviders().find((provider) => provider.id === providerId)?.auth.oauth) {
@@ -1026,18 +1017,20 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					...(interaction.signal ? { signal: interaction.signal } : {}),
 				});
 				// 凭据已写进引擎的 auth.json：重载模型表，不然新 provider 的模型要等下次重启才出现
-				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, options.agentDir ?? getAgentDir());
+				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir());
 			},
 
 			async logout(providerId) {
+				await requirePiBundle();
 				const runtime = await authRuntime();
 				if (!runtime) throw new Error("引擎还没拿到模型运行时");
 				await runtime.logout(providerId);
-				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, options.agentDir ?? getAgentDir());
+				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir());
 			},
 		},
 
 		async createSession(sessionOptions: EngineSessionOptions) {
+			const { SessionManager } = (await requirePiBundle()).codingAgent;
 			const { sessionId, workspace, ephemeral, readOnly, fork } = sessionOptions;
 
 			// ── 派生（分支）：与 pi 自己 `/fork` 的做法一致（见 SDK 的 agent-session-runtime）──
@@ -1128,6 +1121,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		 * （看着已经存了，其实一个字没进文件）。重开后上下文不变：历史就在文件里。
 		 */
 		async persistSession(sessionId: string) {
+			const { SessionManager } = (await requirePiBundle()).codingAgent;
 			const handle = sessions.get(sessionId);
 			if (!handle) return { sessionPath: null };
 			const manager = handle.sessionManager;
@@ -1156,6 +1150,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		},
 
 		async openSession(openOptions) {
+			const { SessionManager } = (await requirePiBundle()).codingAgent;
 			const sessionPath = openOptions.sessionPath ?? openOptions.engineSessionId;
 			if (!sessionPath) throw new Error("pi 打开会话需要 sessionPath（文件路径）");
 			const sessionManager = SessionManager.open(sessionPath, options.sessionDir); // header 里的 cwd + 同一个文件续写
@@ -1585,13 +1580,16 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				 * 引擎报上来的对象不一定带 `api` / `type`，所以再查一眼 pi 的静态目录：
 				 * 目录里登记成分类器 / 出图模型的 id，一律不算聊天模型。
 				 */
+				const aiProvidersAll = getLoadedPiBundle()?.aiProvidersAll;
 				const nonChatIds = new Set<string>();
-				for (const providerId of new Set(models.map((model) => String(model.provider ?? "")))) {
-					const builtin = [
-						...getBuiltinClassifierModels(providerId as Parameters<typeof getBuiltinModels>[0]),
-						...getBuiltinImageModels(providerId as Parameters<typeof getBuiltinModels>[0]),
-					];
-					for (const model of builtin) nonChatIds.add(`${providerId}/${String(model.id)}`);
+				if (aiProvidersAll) {
+					for (const providerId of new Set(models.map((model) => String(model.provider ?? "")))) {
+						const builtin = [
+							...aiProvidersAll.getBuiltinClassifierModels(providerId),
+							...aiProvidersAll.getBuiltinImageModels(providerId),
+						];
+						for (const model of builtin) nonChatIds.add(`${providerId}/${String(model.id)}`);
+					}
 				}
 				return models
 					.filter((model) => isChatModel(model))

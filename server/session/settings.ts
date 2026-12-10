@@ -529,7 +529,7 @@ export function normalizeClientPrefs(input: unknown, current: ClientPrefsView | 
 	}
 	if ("appbarParts" in r && typeof r.appbarParts === "object" && r.appbarParts !== null) {
 		const src = r.appbarParts as Record<string, unknown>;
-		const merged: Partial<Record<"label" | "icon", boolean>> = { ...(base.appbarParts ?? {}) };
+		const merged: Partial<Record<"label" | "icon", boolean>> = { ...base.appbarParts };
 		if (typeof src.label === "boolean") merged.label = src.label;
 		if (typeof src.icon === "boolean") merged.icon = src.icon;
 		if (Object.keys(merged).length > 0) next.appbarParts = merged;

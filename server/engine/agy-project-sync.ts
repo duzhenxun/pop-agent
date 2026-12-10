@@ -19,6 +19,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalCwd } from "../util/canonical-cwd.js";
+import { importNodeSqlite } from "../util/sqlite.js";
 import type { AgyDataLocation } from "./agy-transport.js";
 import { isScratchCwd } from "./scratch.js";
 
@@ -367,7 +368,7 @@ async function resolveProjectIdFromSummaries(dataRoot: string, cwd: string): Pro
 	const summaryDb = join(dataRoot, "conversation_summaries.db");
 	if (!existsSync(summaryDb)) return null;
 	try {
-		const { DatabaseSync } = await import("node:sqlite");
+		const { DatabaseSync } = await importNodeSqlite();
 		const db = new DatabaseSync(summaryDb);
 		try {
 			db.exec("PRAGMA busy_timeout = 1000");
@@ -405,7 +406,7 @@ export async function resolveAgyProjectId(location: AgyDataLocation, cwd: string
 // ---------------------------------------------------------------------------
 
 async function applyProjectIdToSessionFiles(dataRoot: string, sessionId: string, projectId: string): Promise<boolean> {
-	const { DatabaseSync } = await import("node:sqlite");
+	const { DatabaseSync } = await importNodeSqlite();
 	let updated = false;
 
 	const convDbPath = join(dataRoot, "conversations", `${sessionId}.db`);
@@ -503,7 +504,7 @@ export async function backfillAgySessionProjects(
 	if (projects.length === 0) return 0;
 
 	try {
-		const { DatabaseSync } = await import("node:sqlite");
+		const { DatabaseSync } = await importNodeSqlite();
 		const candidates: Array<{ sessionId: string; projectId: string }> = [];
 		const db = new DatabaseSync(summaryDbPath);
 		try {

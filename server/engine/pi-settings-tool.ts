@@ -1,8 +1,8 @@
 /**
  * 会话里的 `app_settings` 工具（Pi 内置扩展壳）：把参数转交给 `session/settings-tool.ts`。
  */
-import { Type } from "typebox";
-import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension } from "./pi-sdk-types.js";
+import { requireLoadedPiBundle } from "./pi-loader.js";
 import {
 	executeSettingsAction,
 	SETTINGS_TOOL_DESCRIPTION,
@@ -14,13 +14,19 @@ type SettingsToolExtensionOptions = {
 	port: () => SettingsToolPort | null;
 };
 
+type SettingsToolParams = {
+	action: "read" | "set" | "reset";
+	section?: string;
+	patch?: Record<string, unknown>;
+};
+
 export function makeSettingsToolExtension(options: SettingsToolExtensionOptions): InlineExtension {
 	return {
 		name: "pop-agent-settings",
 		hidden: true,
 		factory: (pi) => {
 			pi.registerTool(
-				defineTool({
+				requireLoadedPiBundle().codingAgent.defineTool<SettingsToolParams>({
 					name: SETTINGS_TOOL_NAME,
 					label: SETTINGS_TOOL_NAME,
 					description: SETTINGS_TOOL_DESCRIPTION,
@@ -31,23 +37,31 @@ export function makeSettingsToolExtension(options: SettingsToolExtensionOptions)
 						"改完后把工具返回的精确「改前 → 改后」结果如实报给用户（浏览器 1 秒内实时生效）。",
 					],
 					executionMode: "parallel",
-					parameters: Type.Object({
-						action: Type.Union([Type.Literal("read"), Type.Literal("set"), Type.Literal("reset")], {
-							description: "操作类型：read（读取）/ set（部分修改）/ reset（恢复默认）",
-						}),
-						section: Type.Optional(
-							Type.String({
+					parameters: {
+						type: "object",
+						required: ["action"],
+						properties: {
+							action: {
+								anyOf: [
+									{ type: "string", const: "read" },
+									{ type: "string", const: "set" },
+									{ type: "string", const: "reset" },
+								],
+								description: "操作类型：read（读取）/ set（部分修改）/ reset（恢复默认）",
+							},
+							section: {
+								type: "string",
 								description:
 									"read 时的过滤分组，或 reset 时的恢复分组：all / agents / ui / chat / appearance / theme / language / shortcuts",
-							}),
-						),
-						patch: Type.Optional(
-							Type.Record(Type.String(), Type.Unknown(), {
+							},
+							patch: {
+								type: "object",
+								patternProperties: { "^.*$": {} },
 								description:
 									"action=set 时要修改的设置字段集合（如 theme / language / chatPx / enabledEngines / composerEnterSend / shortcuts 等）",
-							}),
-						),
-					}),
+							},
+						},
+					},
 					async execute(_id, params) {
 						const result = await executeSettingsAction(options.port(), params);
 						return result.ok

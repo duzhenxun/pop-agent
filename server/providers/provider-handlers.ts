@@ -157,7 +157,7 @@ async function handleProviderRequest(
 		deps.notify(
 			result.removed
 				? `provider「${provider}」已删除`
-				: `provider「${provider}」不在这两份配置文件里（可能是插件注册的），无法从这里删除`,
+				: `provider「${provider}」不在 ~/.pi/agent 配置文件里（由环境变量或插件自动提供），无法从这里删除`,
 			result.removed ? "info" : "warn",
 		);
 		return { ok: true, result: { removed: result.removed } };
@@ -355,6 +355,7 @@ export function createProviderWiring(options: {
 		builtinProviders: () =>
 			providerPool({ models: runtime().state().models, ...(options.catalog ? { catalog: options.catalog } : {}) }),
 		refresh: async () => {
+			await runtime().reloadModels();
 			const live = runtime().state();
 			live.providers = await options.store.list(
 				await providerPool({ models: live.models, ...(options.catalog ? { catalog: options.catalog } : {}) }),
@@ -363,7 +364,6 @@ export function createProviderWiring(options: {
 			if (options.enabled) {
 				live.enabledModels = (live.engine ?? "pi") === "pi" ? await options.enabled.read() : [];
 			}
-			await runtime().reloadModels();
 			runtime().pushSnapshot();
 		},
 	});

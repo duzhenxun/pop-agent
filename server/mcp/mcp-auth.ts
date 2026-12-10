@@ -15,10 +15,10 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { killTree } from "../util/spawn-cli.js";
 import { nodeExec } from "../util/desktop.js";
+import { resolvePiCliPath } from "../engine/pi-resolve.js";
 
 /** access token 提前多久算过期（pi 用的是 60s，这里保持一致） */
 const EXPIRY_SKEW_MS = 60_000;
@@ -109,15 +109,9 @@ export type McpLogin = {
 	dispose: () => void;
 };
 
-/** pi 自带的 CLI 入口：从 SDK 的模块路径推过去（不依赖全局装没装 `pi`） */
+/** pi 自带的 CLI 入口：与 pi-loader 用同一套优先级（本机优先，兜底内置） */
 function cliPath(): string | null {
-	try {
-		const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
-		const candidate = join(dirname(entry), "bundle", "cli.js");
-		return existsSync(candidate) ? candidate : null;
-	} catch {
-		return null;
-	}
+	return resolvePiCliPath();
 }
 
 export function createMcpLogin(options: { agentDir: string }): McpLogin {

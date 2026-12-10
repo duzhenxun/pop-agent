@@ -52,7 +52,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 		...init,
 		headers: {
 			...(init?.body ? { "content-type": "application/json" } : {}),
-			...(init?.headers ?? {}),
+			...init?.headers,
 		},
 	});
 	const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } | string };

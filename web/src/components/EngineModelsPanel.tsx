@@ -14,6 +14,14 @@
  * 所以按个确认、顺序跑、可随时停。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { requestAgentInstall } from "../agent-install.ts";
+import {
+	fetchEngineProviders,
+	reloadEngineAfterConfig,
+	type EngineProviderConfigSummary,
+	type EngineProviderModel,
+	type EngineProviderRecord,
+} from "../engine-providers-api.ts";
 import {
 	fetchEngineQuota,
 	getCachedEngineQuota,
@@ -26,6 +34,12 @@ import {
 import { groupEngineModels, modelShortLabel } from "../engine-model-groups.ts";
 import type { ModelOption, Snapshot } from "../types.ts";
 import { useT } from "../use-language.ts";
+import {
+	EngineModelDetailEditor,
+	EngineProviderAddView,
+	EngineProviderForm,
+	type EngineProviderFormHandle,
+} from "./EngineProviderEditor.tsx";
 import { EngineQuotaSection } from "./EngineQuotaSection.tsx";
 
 type SpecForm = {
@@ -61,6 +75,8 @@ function formatRate(value: number): string {
 }
 
 const QUOTA_TAB_ID = "__quota__";
+const ADD_PROVIDER_TAB_ID = "__add_provider__";
+const CONFIG_PREFIX = "__cfg__:";
 const QUOTA_ENGINES = new Set(["agy", "codex"]);
 
 export function EngineModelsPanel(props: {
@@ -165,10 +181,66 @@ export function EngineModelsPanel(props: {
 	const hasQuota =
 		engine === "agy" || (engine === "codex" && quotaState.engine === "codex" && quotaState.supported);
 
-	/** 右栏看的是哪一组（`__quota__` = 账户剩余额度；否则为对应供应商，切引擎回到默认） */
+	/** 原生服务商配置摘要（8 个可编辑引擎 + Copilot/Cursor/Antigravity 登录描述） */
+	const [providerSummary, setProviderSummary] = useState<EngineProviderConfigSummary | null>(null);
+	const [reloadingEngine, setReloadingEngine] = useState(false);
+	/** 左栏里展开的已配置服务商 id（与 Pi 一致：点服务商展开其下模型） */
+	const [expandedConfigId, setExpandedConfigId] = useState<string | null>(null);
+	/** 右栏选中的单模型编辑目标（与 Pi 截图 1 一致：`模型 <provider>`） */
+	const [editingConfigModel, setEditingConfigModel] = useState<{ providerId: string; modelId: string } | null>(null);
+	const provFormRef = useRef<EngineProviderFormHandle>(null);
+
+	useEffect(() => {
+		let cancelled = false;
+		setProviderSummary(null);
+		setExpandedConfigId(null);
+		setEditingConfigModel(null);
+		if (!engine) return;
+		void fetchEngineProviders(engine).then((res) => {
+			if (!cancelled) {
+				setProviderSummary(res);
+				if (res?.providers[0]) setExpandedConfigId(res.providers[0].id);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [engine]);
+
+	const handleReloadEngine = useCallback(async () => {
+		if (!engine || reloadingEngine) return;
+		setReloadingEngine(true);
+		const res = await reloadEngineAfterConfig(engine);
+		setReloadingEngine(false);
+		if (res.ok) setProviderSummary(res.summary);
+	}, [engine, reloadingEngine]);
+
+	/** 右栏看的是哪一组（`__quota__` / `__add_provider__` / `__cfg__:<id>` / 引擎运行模型分组） */
 	const [selected, setSelected] = useState<string | null>(null);
 	const quotaSelected = hasQuota && selected === QUOTA_TAB_ID;
-	const current = quotaSelected ? null : (groups.find((group) => group.id === selected) ?? groups[0] ?? null);
+	const addSelected = providerSummary?.editable === true && selected === ADD_PROVIDER_TAB_ID;
+	const configuredId =
+		providerSummary?.editable === true && selected?.startsWith(CONFIG_PREFIX)
+			? selected.slice(CONFIG_PREFIX.length)
+			: null;
+	const selectedConfigProvider = configuredId
+		? (providerSummary?.providers.find((item) => item.id === configuredId) ?? null)
+		: null;
+	const autoConfigProvider =
+		selected === null && groups.length === 0 && providerSummary?.editable === true
+			? (providerSummary.providers[0] ?? null)
+			: null;
+	const activeConfigProvider = selectedConfigProvider ?? autoConfigProvider;
+	const autoAddView =
+		selected === null &&
+		groups.length === 0 &&
+		providerSummary?.editable === true &&
+		providerSummary.providers.length === 0;
+	const showingAdd = addSelected || autoAddView;
+	const current =
+		quotaSelected || showingAdd || activeConfigProvider
+			? null
+			: (groups.find((group) => group.id === selected) ?? groups[0] ?? null);
 	/** 左栏里展开模型的那一组（pi 的交互：点一下选中并展开，再点只收起） */
 	const [expanded, setExpanded] = useState<string | null>(null);
 	/** 整列服务商可以收起（与 pi 的左栏同一个开关） */
@@ -344,126 +416,319 @@ export function EngineModelsPanel(props: {
 	};
 
 	const engineLabel = props.engineOption?.label ?? engine;
+	const openLoginTerminal = () => {
+		if (!providerSummary?.loginCommand) return;
+		requestAgentInstall({
+			engine: { name: engine, label: engineLabel },
+			mode: "login",
+			command: providerSummary.loginCommand,
+		});
+	};
+	const activeModelTarget: { provider: EngineProviderRecord; model: EngineProviderModel } | null = (() => {
+		if (!editingConfigModel || !providerSummary?.editable) return null;
+		const prov = providerSummary.providers.find((p) => p.id === editingConfigModel.providerId);
+		if (!prov) return null;
+		const mod = prov.models.find((m) => m.id === editingConfigModel.modelId);
+		return mod ? { provider: prov, model: mod } : null;
+	})();
+	const findLiveModel = (providerId: string, modelId: string): ModelOption | null =>
+		models.find((m) => m.id === `${providerId}/${modelId}` || m.id === modelId) ?? null;
 
 	return (
-		<div className="prov-shell engine-models" style={{ "--prov-list-width": `${listWidth}px` } as React.CSSProperties}>
-			<aside className="prov-list">
-				{hasQuota ? (
-					<div className="prov-quota-nav">
-						<button
-							type="button"
-							className={`prov-item${quotaSelected ? " prov-item-on" : ""}`}
-							onClick={() => setSelected(QUOTA_TAB_ID)}
-							title={t("查看当前账户的剩余额度与刷新倒计时", "View account quota and reset countdown")}
-						>
-							<span className="prov-item-name">
-								<span className="prov-quota-icon" aria-hidden="true">
-									◔
-								</span>
-								<span className="prov-item-label">{t("账户剩余额度", "Account quota")}</span>
-							</span>
-						</button>
+		<div className="prov-page">
+			<div className="prov-global-bar">
+				<span className="mono prov-global-path">
+					{providerSummary?.configPath ?? `${engineLabel}`}
+				</span>
+				{providerSummary?.editable ? (
+					<span className="side-panel-count">
+						{t("已配置服务商", "Providers")} {providerSummary.providers.length}
+					</span>
+				) : null}
+				<span className="topbar-spacer" />
+				{providerSummary?.loginCommand || providerSummary?.needsReloadOnChange ? (
+					<div className="engine-prov-head-actions">
+						{providerSummary?.loginCommand ? (
+							<button
+								type="button"
+								className="btn btn-tiny"
+								title={t(`打开终端执行：${providerSummary.loginCommand}`, `Run in terminal: ${providerSummary.loginCommand}`)}
+								onClick={openLoginTerminal}
+							>
+								{t(providerSummary.loginLabel ?? "终端登录", providerSummary.loginLabelEn ?? "Terminal login")}
+							</button>
+						) : null}
+						{providerSummary?.needsReloadOnChange ? (
+							<button
+								type="button"
+								className="btn btn-tiny"
+								disabled={reloadingEngine}
+								title={t("重启该引擎子进程以立即加载最新模型配置", "Reload this engine process to pick up updated models")}
+								onClick={() => void handleReloadEngine()}
+							>
+								{reloadingEngine ? t("重载中…", "Reloading…") : t("重载引擎", "Reload")}
+							</button>
+						) : null}
 					</div>
 				) : null}
-				<button
-					type="button"
-					className="prov-list-head prov-list-toggle"
-					title={
-						listOpen
-							? t("收起服务商列表", "Collapse the provider list")
-							: t("展开服务商列表", "Expand the provider list")
-					}
-					onClick={() => setListOpen((open) => !open)}
-				>
-					<span className="prov-list-toggle-label">
-						<span className={`sidebar-title-caret${listOpen ? " sidebar-title-caret-open" : ""}`} aria-hidden="true" />
-						{t("供应商", "Providers")}
-					</span>
-				</button>
-				<div className={`prov-list-body${listOpen ? "" : " prov-list-body-closed"}`}>
-					<div className="prov-list-scroll">
-						{groups.length === 0 ? (
-							<div className="side-panel-hint">
-								{t(
-									"引擎还没报上来模型：先新建一个会话",
-									"The engine has not reported any models yet — create a conversation first",
-								)}
-							</div>
-						) : null}
-						{groups.map((group) => {
-							const active = current?.id === group.id;
-							const open = expanded === group.id && group.models.length > 0;
-							return (
-								<div className={`prov-block${active ? " prov-block-on" : ""}`} key={group.id}>
-									<button
-										type="button"
-										className={`prov-item${active ? " prov-item-on" : ""}`}
-										aria-expanded={open}
-										title={group.id}
-										onClick={() => {
-											// 点一下：选中 + 展开模型；再点同一行：只收起（右栏不变）
-											setSelected(group.id);
-											setExpanded(open ? null : group.id);
-										}}
-									>
-										<span className="prov-item-name">
-											{group.models.length > 0 ? (
-												<span className={`prov-caret${open ? " prov-caret-open" : ""}`} aria-hidden="true" />
-											) : (
-												<span className="prov-caret prov-caret-empty" aria-hidden="true" />
-											)}
-											<span className="prov-item-label">{group.label}</span>
-										</span>
-										<span className="prov-item-state">{`${group.models.length} ${t("个模型", "models")}`}</span>
-									</button>
-									{open ? (
-										<div className="prov-models-inline">
-											{group.models.map((model) => (
-												<button
-													type="button"
-													key={model.id}
-													className="prov-inline-row"
-													title={model.id}
-													onClick={() => setSelected(group.id)}
-												>
-													<span className="prov-inline-name">{modelShortLabel(model)}</span>
-													{model.id === currentModelId ? (
-														<span className="prov-sub-badge">{t("当前", "current")}</span>
-													) : null}
-												</button>
-											))}
-										</div>
-									) : null}
+			</div>
+
+			<div className="prov-shell engine-models" style={{ "--prov-list-width": `${listWidth}px` } as React.CSSProperties}>
+				<aside className="prov-list">
+					{hasQuota ? (
+						<div className="prov-quota-nav">
+							<button
+								type="button"
+								className={`prov-item${quotaSelected ? " prov-item-on" : ""}`}
+								onClick={() => {
+									setEditingConfigModel(null);
+									setSelected(QUOTA_TAB_ID);
+								}}
+								title={t("查看当前账户的剩余额度与刷新倒计时", "View account quota and reset countdown")}
+							>
+								<span className="prov-item-name">
+									<span className="prov-quota-icon" aria-hidden="true">
+										◔
+									</span>
+									<span className="prov-item-label">{t("账户剩余额度", "Account quota")}</span>
+								</span>
+							</button>
+						</div>
+					) : null}
+
+					{providerSummary?.editable && providerSummary.providers.length > 0 ? (
+						<div className="engine-prov-nav-section">
+							<div className="prov-list-head">{t("服务商", "Providers")}</div>
+							{providerSummary.providers.map((prov) => {
+								const isSelected = activeConfigProvider?.id === prov.id && !activeModelTarget;
+								const isOpen = expandedConfigId === prov.id && prov.models.length > 0;
+								return (
+									<div className={`prov-block${isSelected ? " prov-block-on" : ""}`} key={prov.id}>
+										<button
+											type="button"
+											className={`prov-item${isSelected ? " prov-item-on" : ""}`}
+											aria-expanded={isOpen}
+											title={prov.baseUrl || prov.id}
+											onClick={() => {
+												setEditingConfigModel(null);
+												setSelected(`${CONFIG_PREFIX}${prov.id}`);
+												setExpandedConfigId(isOpen ? null : prov.id);
+											}}
+										>
+											<span className="prov-item-name">
+												{prov.models.length > 0 ? (
+													<span className={`prov-caret${isOpen ? " prov-caret-open" : ""}`} aria-hidden="true" />
+												) : (
+													<span className="prov-caret prov-caret-empty" aria-hidden="true" />
+												)}
+												<span className="prov-item-label">{prov.name ?? prov.id}</span>
+											</span>
+											<span className={`prov-item-state${prov.active || prov.hasKey ? " prov-item-state-on" : ""}`}>
+												{prov.active
+													? t("默认", "default")
+													: prov.hasKey
+														? t("已配", "set")
+														: `${prov.models.length}`}
+											</span>
+										</button>
+										{isOpen ? (
+											<div className="prov-models-inline">
+												{prov.models.map((mod) => {
+													const isModSel =
+														activeModelTarget?.provider.id === prov.id && activeModelTarget.model.id === mod.id;
+													const isDef =
+														providerSummary.defaultModel === mod.id ||
+														providerSummary.defaultModel === `${prov.id}/${mod.id}`;
+													return (
+														<div
+															className={`prov-inline-row${isModSel ? " prov-inline-row-on" : ""}`}
+															key={mod.id}
+														>
+															<button
+																type="button"
+																className="prov-inline-open"
+																title={mod.id}
+																onClick={() => {
+																	setSelected(`${CONFIG_PREFIX}${prov.id}`);
+																	setEditingConfigModel({ providerId: prov.id, modelId: mod.id });
+																}}
+															>
+																<span className="prov-inline-name">{mod.name ?? mod.id}</span>
+																{mod.name && mod.name !== mod.id ? (
+																	<span className="prov-inline-id mono">{mod.id}</span>
+																) : null}
+															</button>
+															{isDef ? <span className="prov-sub-badge">{t("默认", "default")}</span> : null}
+														</div>
+													);
+												})}
+											</div>
+										) : null}
+									</div>
+								);
+							})}
+						</div>
+					) : null}
+
+					<button
+						type="button"
+						className="prov-list-head prov-list-toggle"
+						title={
+							listOpen
+								? t("收起引擎模型列表", "Collapse engine models")
+								: t("展开引擎模型列表", "Expand engine models")
+						}
+						onClick={() => setListOpen((open) => !open)}
+					>
+						<span className="prov-list-toggle-label">
+							<span className={`sidebar-title-caret${listOpen ? " sidebar-title-caret-open" : ""}`} aria-hidden="true" />
+							{t("引擎模型", "Engine models")}
+						</span>
+					</button>
+					<div className={`prov-list-body${listOpen ? "" : " prov-list-body-closed"}`}>
+						<div className="prov-list-scroll">
+							{groups.length === 0 ? (
+								<div className="side-panel-hint">
+									{t(
+										"引擎还没报上来模型：先配置服务商或新建一个会话",
+										"No live models reported yet — configure a provider or start a session",
+									)}
 								</div>
-							);
-						})}
+							) : null}
+							{groups.map((group) => {
+								const active = current?.id === group.id;
+								const open = expanded === group.id && group.models.length > 0;
+								return (
+									<div className={`prov-block${active ? " prov-block-on" : ""}`} key={group.id}>
+										<button
+											type="button"
+											className={`prov-item${active ? " prov-item-on" : ""}`}
+											aria-expanded={open}
+											title={group.id}
+											onClick={() => {
+												setEditingConfigModel(null);
+												setSelected(group.id);
+												setExpanded(open ? null : group.id);
+											}}
+										>
+											<span className="prov-item-name">
+												{group.models.length > 0 ? (
+													<span className={`prov-caret${open ? " prov-caret-open" : ""}`} aria-hidden="true" />
+												) : (
+													<span className="prov-caret prov-caret-empty" aria-hidden="true" />
+												)}
+												<span className="prov-item-label">{group.label}</span>
+											</span>
+											<span className="prov-item-state">{`${group.models.length} ${t("个模型", "models")}`}</span>
+										</button>
+										{open ? (
+											<div className="prov-models-inline">
+												{group.models.map((model) => (
+													<button
+														type="button"
+														key={model.id}
+														className="prov-inline-row"
+														title={model.id}
+														onClick={() => {
+															setEditingConfigModel(null);
+															setSelected(group.id);
+														}}
+													>
+														<span className="prov-inline-name">{modelShortLabel(model)}</span>
+														{model.id === currentModelId ? (
+															<span className="prov-sub-badge">{t("当前", "current")}</span>
+														) : null}
+													</button>
+												))}
+											</div>
+										) : null}
+									</div>
+								);
+							})}
+						</div>
 					</div>
-				</div>
-			</aside>
 
-			<div
-				className="prov-resizer"
-				role="separator"
-				aria-orientation="vertical"
-				title={t("拖动调整宽度（双击复位）", "Drag to resize (double-click to reset)")}
-				onPointerDown={startResize}
-				onDoubleClick={() => setListWidth(190)}
-			/>
+					{providerSummary?.editable ? (
+						<button
+							type="button"
+							className="btn btn-tiny prov-add"
+							onClick={() => {
+								setEditingConfigModel(null);
+								setSelected(ADD_PROVIDER_TAB_ID);
+							}}
+						>
+							+ {t("添加服务商", "Add provider")}
+						</button>
+					) : null}
+				</aside>
 
-			<section className="prov-detail">
-				<div className="prov-tabs">
-					<span className="prov-engine-badge">{props.engineOption?.badge ?? engine.toUpperCase()}</span>
-					<strong className="prov-detail-title">
-						{quotaSelected ? t("账户剩余额度", "Account quota") : (current?.label ?? engineLabel)}
-					</strong>
-					<span className="topbar-spacer" />
-					{quotaSelected ? null : (
+				<div
+					className="prov-resizer"
+					role="separator"
+					aria-orientation="vertical"
+					title={t("拖动调整宽度（双击复位）", "Drag to resize (double-click to reset)")}
+					onPointerDown={startResize}
+					onDoubleClick={() => setListWidth(190)}
+				/>
+
+				<section className="prov-detail">
+					{activeModelTarget && providerSummary ? (
+						<EngineModelDetailEditor
+							engine={engine}
+							engineLabel={engineLabel}
+							provider={activeModelTarget.provider}
+							model={activeModelTarget.model}
+							liveModel={findLiveModel(activeModelTarget.provider.id, activeModelTarget.model.id)}
+							configPath={providerSummary.configPath}
+							defaultModel={providerSummary.defaultModel}
+							needsReload={providerSummary.needsReloadOnChange}
+							onUpdated={(next, nextModelId) => {
+								setProviderSummary(next);
+								if (nextModelId) {
+									setEditingConfigModel({ providerId: activeModelTarget.provider.id, modelId: nextModelId });
+								}
+							}}
+							onClose={() => setEditingConfigModel(null)}
+							onReload={handleReloadEngine}
+						/>
+					) : (
+						<>
+							<div className="prov-tabs">
+								<strong className="prov-detail-title">
+									{quotaSelected
+										? t("账户剩余额度", "Account quota")
+										: showingAdd
+											? t("添加服务商", "Add provider")
+											: activeConfigProvider
+												? t("配置", "Configuration")
+												: (current?.label ?? engineLabel)}
+								</strong>
+								<span className="topbar-spacer" />
+								{activeConfigProvider ? (
+									<div className="engine-prov-head-actions">
+										<button
+											type="button"
+											className="btn btn-tiny btn-primary"
+											onClick={() => void provFormRef.current?.save()}
+										>
+											{t("保存", "Save")}
+										</button>
+										<button
+											type="button"
+											className="btn btn-tiny btn-danger"
+											onClick={() => void provFormRef.current?.remove()}
+										>
+											{t("删除", "Delete")}
+										</button>
+									</div>
+								) : null}
+								{quotaSelected || showingAdd || activeConfigProvider ? null : (
 						<>
 							<span className="side-panel-count">
 								{current ? current.models.length : 0} {t("个模型", "models")}
 							</span>
 							{canProbe && current && current.models.length > 0 ? (
-								<>
+								<div className="engine-prov-head-actions">
 									<button
 										type="button"
 										className="btn btn-tiny"
@@ -502,7 +767,7 @@ export function EngineModelsPanel(props: {
 											■ {t("停止", "Stop")}
 										</button>
 									) : null}
-								</>
+								</div>
 							) : null}
 						</>
 					)}
@@ -518,14 +783,68 @@ export function EngineModelsPanel(props: {
 							error={quotaState.engine === engine ? quotaState.error : null}
 							onRefresh={() => void loadQuota(engine, true)}
 						/>
+					) : showingAdd && providerSummary ? (
+						<>
+							{providerSummary.note ? (
+								<p className="prov-engine-note">{t(providerSummary.note, providerSummary.noteEn ?? providerSummary.note)}</p>
+							) : null}
+							<EngineProviderAddView
+								engine={engine}
+								engineLabel={engineLabel}
+								summary={providerSummary}
+								onUpdated={(next, selectProviderId) => {
+									setProviderSummary(next);
+									if (selectProviderId) setSelected(`${CONFIG_PREFIX}${selectProviderId}`);
+								}}
+								onReload={handleReloadEngine}
+							/>
+						</>
+					) : activeConfigProvider && providerSummary ? (
+						<EngineProviderForm
+							formRef={provFormRef}
+							engine={engine}
+							engineLabel={engineLabel}
+							needsReload={providerSummary.needsReloadOnChange}
+							initial={activeConfigProvider}
+							defaultModel={providerSummary.defaultModel}
+							onSaved={(next, savedId) => {
+								setProviderSummary(next);
+								setSelected(`${CONFIG_PREFIX}${savedId}`);
+								setExpandedConfigId(savedId);
+							}}
+							onDeleted={(next) => {
+								setProviderSummary(next);
+								setEditingConfigModel(null);
+								setSelected(next.providers[0] ? `${CONFIG_PREFIX}${next.providers[0].id}` : ADD_PROVIDER_TAB_ID);
+							}}
+							onSelectModel={(prov, mod) => {
+								setExpandedConfigId(prov.id);
+								setEditingConfigModel({ providerId: prov.id, modelId: mod.id });
+							}}
+							onReload={handleReloadEngine}
+						/>
 					) : (
 						<>
-							<p className="prov-engine-note">
-								{t(
-									"模型列表来自引擎本身（agy / codex / claude / opencode / dsh），上下文窗口、最大输出与价格会自动匹配内置目录；点每行「编辑」可查 models.dev 或手动覆写，只保存在本机工作台，不改引擎自身配置。",
-									"Models come from the engine (agy / codex / claude / opencode / dsh); context window, max output and pricing are auto-matched from the built-in catalog. Click Edit on any model to fetch from models.dev or override locally without touching the engine's own config.",
-								)}
-							</p>
+							{providerSummary?.note ? (
+								<div className="engine-prov-account-banner">
+									<span>{t(providerSummary.note, providerSummary.noteEn ?? providerSummary.note)}</span>
+									{providerSummary.loginCommand ? (
+										<button type="button" className="btn btn-tiny btn-primary" onClick={openLoginTerminal}>
+											{t(
+												providerSummary.loginLabel ?? "终端登录",
+												providerSummary.loginLabelEn ?? "Terminal login",
+											)}
+										</button>
+									) : null}
+								</div>
+							) : (
+								<p className="prov-engine-note">
+									{t(
+										"模型列表来自当前引擎，上下文窗口、最大输出与价格会自动匹配内置目录；点每行「编辑」可查 models.dev 或手动覆写。",
+										"Models come from the active engine; context window, max output and pricing are auto-matched from the built-in catalog. Click Edit on any model to override locally.",
+									)}
+								</p>
+							)}
 							{current === null ? (
 								<div className="side-panel-hint">
 									{models.length === 0
@@ -631,60 +950,60 @@ export function EngineModelsPanel(props: {
 										{isEditing ? (
 											<div className="engine-model-editor">
 												<div className="engine-model-editor-grid">
-													<label className="field">
-														<span className="field-label">{t("上下文窗口（tokens）", "Context window (tokens)")}</span>
+													<label className="side-field">
+														<span>{t("上下文窗口（tokens）", "Context window (tokens)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="numeric"
 															placeholder="1048576"
 															value={form.contextWindow}
 															onChange={(event) => setField("contextWindow", event.target.value)}
 														/>
 													</label>
-													<label className="field">
-														<span className="field-label">{t("最大输出（tokens）", "Max output (tokens)")}</span>
+													<label className="side-field">
+														<span>{t("最大输出（tokens）", "Max output (tokens)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="numeric"
 															placeholder="65536"
 															value={form.maxTokens}
 															onChange={(event) => setField("maxTokens", event.target.value)}
 														/>
 													</label>
-													<label className="field">
-														<span className="field-label">{t("输入价格（$/1M）", "Input ($/1M)")}</span>
+													<label className="side-field">
+														<span>{t("输入价格（$/1M）", "Input ($/1M)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="decimal"
 															placeholder="0"
 															value={form.input}
 															onChange={(event) => setField("input", event.target.value)}
 														/>
 													</label>
-													<label className="field">
-														<span className="field-label">{t("输出价格（$/1M）", "Output ($/1M)")}</span>
+													<label className="side-field">
+														<span>{t("输出价格（$/1M）", "Output ($/1M)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="decimal"
 															placeholder="0"
 															value={form.output}
 															onChange={(event) => setField("output", event.target.value)}
 														/>
 													</label>
-													<label className="field">
-														<span className="field-label">{t("缓存读（$/1M）", "Cache read ($/1M)")}</span>
+													<label className="side-field">
+														<span>{t("缓存读（$/1M）", "Cache read ($/1M)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="decimal"
 															placeholder="0"
 															value={form.cacheRead}
 															onChange={(event) => setField("cacheRead", event.target.value)}
 														/>
 													</label>
-													<label className="field">
-														<span className="field-label">{t("缓存写（$/1M）", "Cache write ($/1M)")}</span>
+													<label className="side-field">
+														<span>{t("缓存写（$/1M）", "Cache write ($/1M)")}</span>
 														<input
-															className="input mono"
+															className="mono"
 															inputMode="decimal"
 															placeholder="0"
 															value={form.cacheWrite}
@@ -749,7 +1068,10 @@ export function EngineModelsPanel(props: {
 						</>
 					)}
 				</div>
-			</section>
+						</>
+					)}
+				</section>
+			</div>
 		</div>
 	);
 }

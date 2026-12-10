@@ -7,6 +7,9 @@
  * 加一个引擎的完整动作仍然是：写 `server/engine/<name>.ts` + 在这个数组里加一项
  * （ADR-0024 §1）；前端不需要改 —— 切换面板读的是注册表。
  */
+import { GENERIC_ACP_AGENTS, type GenericAcpAgentKey } from "./acp-catalog.js";
+import { createGenericAcpEngine } from "./acp-generic.js";
+import { resolveGenericAcpBin, type GenericAcpClient } from "./acp-generic-transport.js";
 import type { AgyClient } from "./agy-transport.js";
 import { createAgyEngine } from "./agy.js";
 import type { ClaudeClient } from "./claude-transport.js";
@@ -97,13 +100,25 @@ export function createBuiltinEngineRegistry(options: {
 		model?: string | null;
 		description?: string;
 	};
+	/** 通用声明式 ACP 引擎（Gemini CLI / Qwen Code / Kimi CLI / Copilot / Cursor / Goose / Cline 等） */
+	genericAcp?: Partial<
+		Record<
+			GenericAcpAgentKey,
+			{
+				client: GenericAcpClient;
+				bin?: string;
+				args?: string[];
+				model?: string | null;
+			}
+		>
+	>;
 }): EngineRegistry {
 	return createEngineRegistry([
 		{
 			name: "pi",
 			label: "Pi",
 			badge: "Pi",
-			description: "完整插件与技能生态、工具延迟加载、审批门禁、目标模式与子代理",
+			description: "高自由度全能引擎：自带多服务商与订阅登录管理、插件/技能生态、精细审批门禁与原生多子代理，适合深度定制工作流",
 			providerConfig: true, // 模型 / provider 配置由本工作台管理（models-store.json + auth.json）
 			// 版本同步就有（SDK 导出的 VERSION），不用探测
 			version: () => piSdkVersion(),
@@ -136,7 +151,8 @@ export function createBuiltinEngineRegistry(options: {
 						badge: "Codex",
 						// 能力如实写：审批是命令/文件级的（比 pi 粗一档），没有 provider 面板
 						description:
-							options.codex.description ?? "codex 官方 agent：独立 loop 与沙箱，会话与 Codex Desktop / CLI 共用",
+							options.codex.description ??
+							"OpenAI 官方代码代理：强在复杂重构、自动跑测试与系统级沙箱隔离，支持多代理协作，会话与 Codex 桌面端/CLI 互通",
 						providerConfig: false,
 						// 版本号跟本机的 codex CLI 走（`codex --version` → `codex-cli 0.162.1`）
 						version: () => probeCliVersion(options.codex?.bin ?? "codex"),
@@ -181,7 +197,7 @@ export function createBuiltinEngineRegistry(options: {
 						badge: "Agy",
 						description:
 							options.agy.description ??
-							"Google Antigravity（ACP）：官方 agy acp 引擎，模型与推理档可切、权限逐次确认，会话与 Antigravity 桌面端互通",
+							"Google 官方智能体：强在超长上下文理解、多模态交互与多模型推理档切换，支持浏览器/工作流联动，会话与桌面端互通",
 						providerConfig: false,
 						version: () => probeCliVersion(options.agy?.bin ?? "agy"),
 						capabilities: {
@@ -223,7 +239,7 @@ export function createBuiltinEngineRegistry(options: {
 						badge: "Dsh",
 						description:
 							options.dsh.description ??
-							"DeepSeek 官方 agent（ACP）：模型与思考档可切、权限逐次确认，会话与 dsh web/tui 共用",
+							"DeepSeek 官方代理：极致性价比与强中文推理能力，支持深度思考档位与灵活配置叠加，适合高频日常研发",
 						providerConfig: false,
 						// 版本号跟本机的 dsh CLI 走（`dsh --version` → `0.2.0-rc.2`）
 						version: () => probeCliVersion(options.dsh?.bin ?? "dsh"),
@@ -268,7 +284,7 @@ export function createBuiltinEngineRegistry(options: {
 						// 如实写：审批能不能真的拦住，取决于 opencode 自己的权限配置（见 engine/opencode.ts 头注释）
 						description:
 							options.opencode.description ??
-							"opencode 官方 agent（ACP）：自带工具与 MCP/插件生态，模型与思考档可切，会话与 opencode CLI / TUI 共用；审批取决于 opencode 自身 permission 配置",
+							"开源多模型枢纽：一套工具无缝接通数十家模型服务商，插件/MCP 生态丰富，会话与 opencode TUI/CLI 共用",
 						providerConfig: false,
 						// 版本号跟本机的 opencode CLI 走（`opencode --version` → `1.19.0`）
 						version: () => probeCliVersion(options.opencode?.bin ?? "opencode"),
@@ -313,7 +329,7 @@ export function createBuiltinEngineRegistry(options: {
 						// 能力如实写：模型可切（session/set_model），**没有思考档**（协议不暴露），没有子代理面板
 						description:
 							options.claude.description ??
-							"Claude Code（ACP）：Anthropic 官方 agent，模型可切、工具逐次确认、支持自定义子代理模板，会话与 claude CLI 共用；思考档不暴露",
+							"Anthropic 官方旗舰：顶尖代码品味与大型仓库架构理解，工具执行稳健、逐次权限确认，会话与 claude CLI 互通",
 						providerConfig: false,
 						// 版本 = ACP 适配器（claude-code-acp）的版本，与握手给的 "agentInfo.version" 一致
 						version: () => claudeVersionOf(options.claude?.bin),
@@ -348,6 +364,49 @@ export function createBuiltinEngineRegistry(options: {
 					},
 				]
 			: []),
+		...GENERIC_ACP_AGENTS.flatMap((spec) => {
+			const entry = options.genericAcp?.[spec.key];
+			if (!entry) return [];
+			const resolvedBin = entry.bin ?? resolveGenericAcpBin(spec);
+			return [
+				{
+					name: spec.key,
+					label: spec.label,
+					badge: spec.badge,
+					description: spec.description,
+					providerConfig: false,
+					version: () =>
+						spec.versionProbe === "package"
+							? Promise.resolve(probePackageVersion(resolvedBin))
+							: probeCliVersion(resolvedBin),
+					capabilities: {
+						approvals: true,
+						tools: true,
+						canvas: Boolean(options.acpMcpServers),
+						subagents: true,
+						subagentToolWhitelist: false,
+						modelSwitch: true,
+						thinkingLevel: true,
+						resume: true,
+						steer: true,
+						steerMode: "interrupt" as const,
+						modelProbe: true,
+						systemPrompt: true,
+					},
+					create: () =>
+						createGenericAcpEngine(spec, {
+							client: entry.client,
+							bin: entry.bin,
+							args: entry.args,
+							model: entry.model,
+							...(options.subagentPolicy ? { subagentPolicy: options.subagentPolicy } : {}),
+							...(options.acpMcpServers ? { mcpServers: options.acpMcpServers } : {}),
+							...(options.aliasSession ? { aliasSession: options.aliasSession } : {}),
+							log: options.onLog,
+						}),
+				},
+			];
+		}),
 		{
 			name: "fake",
 			label: "假引擎",

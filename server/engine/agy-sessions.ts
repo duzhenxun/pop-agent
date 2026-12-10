@@ -17,6 +17,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { importNodeSqlite } from "../util/sqlite.js";
 import {
 	TOOL_EXCERPT_CHARS,
 	type MessageBlock,
@@ -519,7 +520,7 @@ export async function renameAgySession(
 	const summaryDb = join(location.dataRoot, "conversation_summaries.db");
 	if (existsSync(summaryDb)) {
 		try {
-			const { DatabaseSync } = await import("node:sqlite");
+			const { DatabaseSync } = await importNodeSqlite();
 			const db = new DatabaseSync(summaryDb);
 			try {
 				db.exec("PRAGMA busy_timeout = 2000");
@@ -607,7 +608,7 @@ export async function deleteAgySession(
 	const summaryDb = join(location.dataRoot, "conversation_summaries.db");
 	if (existsSync(summaryDb)) {
 		try {
-			const { DatabaseSync } = await import("node:sqlite");
+			const { DatabaseSync } = await importNodeSqlite();
 			const db = new DatabaseSync(summaryDb);
 			try {
 				db.exec("PRAGMA busy_timeout = 1000");

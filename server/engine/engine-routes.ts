@@ -14,6 +14,7 @@
 import type { Express } from "express";
 import { ENGINE_KEYS, ENGINE_SPECS, isEngineKey } from "./engine-specs.js";
 import { engineStatus, installEngine, type EngineStatus } from "./engine-install.js";
+import { ensurePiBundle, getLoadedPiBundle } from "./pi-loader.js";
 
 type Logger = {
 	info?: (message: string, ctx?: Record<string, unknown>) => void;
@@ -27,9 +28,15 @@ export function registerEngineRoutes(app: Express, options: { dataDir: string; l
 	/** 正在装的引擎：同一时刻只允许一个（npm 会写同一个 prefix） */
 	let installing: string | null = null;
 
-	app.get("/api/engines", (_request, response) => {
+	app.get("/api/engines", async (_request, response) => {
+		const engines = ALL_ENGINES.map((name) => engineStatus(name, { dataDir: options.dataDir }));
+		// 用户在终端手动装好 pi 后点「我已安装，重新检测」时，顺手把本机 pi SDK 热加载进内存，免去重启
+		const piEntry = engines.find((item) => item.name === "pi");
+		if (piEntry?.installed && !getLoadedPiBundle()) {
+			await ensurePiBundle({ dataDir: options.dataDir }).catch(() => null);
+		}
 		response.json({
-			engines: ALL_ENGINES.map((name) => engineStatus(name, { dataDir: options.dataDir })),
+			engines,
 			installing,
 		});
 	});

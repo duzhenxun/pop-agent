@@ -12,7 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { DefaultResourceLoader, SessionManager, createAgentSession } from "@earendil-works/pi-coding-agent";
+import { requirePiBundle } from "./pi-loader.js";
 import { mapSessionEvent } from "./pi-events.js";
 import { scheduledCost } from "../util/pricing-index.js";
 import { readSessionStats } from "../session/session-stats.js";
@@ -172,6 +172,7 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 	 * 这时由 execute 用 `withExtensions` 再试一次（失败发生在花 token 之前，代价很小）。
 	 */
 	async function attempt(state: RunState, request: SubagentRequest, withExtensions: boolean): Promise<string | null> {
+		const { DefaultResourceLoader, SessionManager, createAgentSession } = (await requirePiBundle()).codingAgent;
 		const view = state.view;
 		const childDir = subagentSessionDir(request.parentSessionPath, options.sessionDir);
 		const sessionManager = SessionManager.create(request.workspace, childDir, {

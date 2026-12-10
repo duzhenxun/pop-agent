@@ -317,7 +317,7 @@ export function applyDesktopEnv(
 			dedup.push(trimmed);
 		};
 		for (const dir of cached?.dirs ?? []) push(dir);
-		for (const dir of fallbackBinDirs(home, platform)) push(dir);
+		for (const dir of fallbackBinDirs(home)) push(dir);
 		shellDirs = dedup;
 		env[SHELL_PATH_APPLIED_ENV] = "1";
 		if (!options.skipAsyncRefresh && !cached?.fresh) {
@@ -378,7 +378,7 @@ export function loginShellPathDirs(
 	};
 	// shell 给的那串优先（里面已经含 nvm / brew 等），再用兜底目录补齐漏网的
 	for (const dir of fromShell) push(dir);
-	for (const dir of fallbackBinDirs(home, platform)) push(dir);
+	for (const dir of fallbackBinDirs(home)) push(dir);
 	return dirs;
 }
 
@@ -405,7 +405,7 @@ function readLoginShellPath(shell: string, timeoutMs: number): string | null {
  *
  * nvm 要扫目录而不是写死版本号：用户升级 node 之后路径就变了。
  */
-function fallbackBinDirs(home: string, platform: NodeJS.Platform): string[] {
+function fallbackBinDirs(home: string): string[] {
 	const dirs: string[] = [];
 	const nvmRoot = join(home, ".nvm", "versions", "node");
 	try {
@@ -421,6 +421,7 @@ function fallbackBinDirs(home: string, platform: NodeJS.Platform): string[] {
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
 		join(home, ".local", "bin"),
+		join(home, ".grok", "bin"),
 		join(home, "bin"),
 		join(home, ".bun", "bin"),
 		join(home, ".volta", "bin"),

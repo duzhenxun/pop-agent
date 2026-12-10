@@ -9,6 +9,8 @@ import { registerCatalogRoutes, registerImportRoutes } from "../providers/import
 import { registerModelSpecRoutes } from "../providers/model-specs-routes.js";
 import { registerProbeRoutes } from "../providers/probe-routes.js";
 import { registerSubscriptionRoutes } from "../providers/subscription-routes.js";
+import { registerEngineProviderRoutes } from "../providers/engine-providers/routes.js";
+import type { EngineProviderRegistry } from "../providers/engine-providers/registry.js";
 import { createCatalogLookup } from "../providers/catalog.js";
 import { testModel } from "../providers/model-test.js";
 import { registerSkillRoutes } from "../skills/skill-routes.js";
@@ -41,6 +43,9 @@ export function registerAuxRoutes(
 		onModelSpecsChange?: () => void | Promise<void>;
 		/** 查询当前引擎账户额度（agy 支持 `agy usage --json`） */
 		engineQuota?: (options: { force: boolean }) => Promise<import("../engine/agy-usage.js").EngineQuotaView | null>;
+		/** 非 Pi 引擎的原生模型 / 服务商配置注册表与重载回调 */
+		engineProviderRegistry?: EngineProviderRegistry;
+		onReloadEngine?: (engine: string) => Promise<void>;
 		workspaceOf: () => string | null;
 		projects: () => import("../protocol.js").PiProject[];
 		/** 删会话：引擎原生删除 or 文件改名（`purge` 为真时真删），由 runtime 决定 */
@@ -59,8 +64,8 @@ export function registerAuxRoutes(
 		) => Promise<import("../session/session-search.js").SessionSearchResponse>;
 		pushStore: PushStore;
 		mobilePushStore?: MobilePushStore;
-		/** 订阅服务（OAuth）：引擎不实现就不传，界面上那一块自然不出现 */
-		providerAuth?: ProviderAuthPort;
+		/** 订阅服务（OAuth）：按当前激活引擎动态取；引擎不实现时返回 undefined，界面上那一块自然不出现 */
+		providerAuth?: ProviderAuthPort | (() => ProviderAuthPort | undefined);
 		/**
 		 * 插件 / MCP：**按当前引擎**取后端（pi / codex / claude / opencode / dsh 各一份）。
 		 * 以前这里是一个固定的 pi store —— 切到 codex 之后面板还在读写 pi 的配置。
@@ -198,6 +203,15 @@ export function registerAuxRoutes(
 		onChange: options.onModelSpecsChange ?? options.onChange,
 		...(options.engineQuota ? { engineQuota: options.engineQuota } : {}),
 	});
+	if (options.engineProviderRegistry) {
+		registerEngineProviderRoutes(app, {
+			registry: options.engineProviderRegistry,
+			providerStore: options.providerStore,
+			engineOf: options.engineOf,
+			onReloadEngine: options.onReloadEngine,
+			log: options.log,
+		});
+	}
 
 	return { watchTerminal: terminal.watchTerminal };
 }

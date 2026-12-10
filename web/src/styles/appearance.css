@@ -89,6 +89,745 @@ html.is-tab-sort-dragging * {
 	gap: 8px 12px;
 }
 
+/* ---- 设置 → Agent：每个 Agent 占一整行（图标 + 名称 + 版本 + 状态 + 能力介绍，与顶栏切换浮层同风格） ---- */
+.settings-agent-quick {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+
+.settings-agent-quick:hover {
+	opacity: 0.85;
+}
+
+.settings-agent-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.settings-agent-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg);
+	cursor: pointer;
+	transition:
+		border-color 0.14s ease,
+		background 0.14s ease;
+}
+
+.settings-agent-row:hover {
+	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.settings-agent-row-on {
+	background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.settings-agent-check {
+	flex: none;
+	margin: 3px 0 0;
+	width: 15px;
+	height: 15px;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
+.settings-agent-body {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	flex: 1;
+}
+
+.settings-agent-top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	min-width: 0;
+}
+
+.settings-agent-label {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--text);
+	line-height: 1.3;
+}
+
+.settings-agent-version {
+	font-size: 11.5px;
+	color: var(--text-dim);
+}
+
+.settings-agent-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 7px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 1.5;
+	color: var(--text-dim);
+	background: color-mix(in srgb, var(--text-dim) 12%, transparent);
+}
+
+.settings-agent-pill-ok {
+	color: var(--ok, #16a34a);
+	background: color-mix(in srgb, var(--ok, #16a34a) 13%, transparent);
+}
+
+.settings-agent-install-btn {
+	margin-left: auto;
+	flex: none;
+	padding: 3px 10px;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	color: var(--accent);
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1.4;
+	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease;
+}
+
+.settings-agent-install-btn:hover {
+	background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+	border-color: var(--accent);
+}
+
+.settings-agent-uninstall-btn {
+	margin-left: auto;
+	flex: none;
+	padding: 3px 10px;
+	border-radius: 7px;
+	border: 1px solid var(--border);
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1.4;
+	cursor: pointer;
+	transition:
+		color 0.14s ease,
+		background 0.14s ease,
+		border-color 0.14s ease;
+}
+
+.settings-agent-uninstall-btn:hover {
+	color: var(--danger, #dc2626);
+	border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, var(--border));
+	background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--bg));
+}
+
+.settings-agent-running-btn {
+	margin-left: auto;
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 10px;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+	color: var(--accent);
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1.4;
+	cursor: pointer;
+}
+
+.settings-agent-running-btn:hover {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+}
+
+.settings-agent-queued-wrap {
+	margin-left: auto;
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.settings-agent-queued-tag {
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-dim);
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.settings-agent-cancel-btn {
+	padding: 2px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.settings-agent-cancel-btn:hover {
+	color: var(--danger, #dc2626);
+	border-color: color-mix(in srgb, var(--danger, #dc2626) 45%, var(--border));
+	background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--bg));
+}
+
+.settings-agent-desc {
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--text-dim);
+	white-space: normal;
+	word-break: break-word;
+}
+
+/* ---- Agent 一键安装 / 卸载内嵌终端弹窗（直接叠在当前设置/引导页上方，不跳转页面） ---- */
+.agent-install-term-backdrop {
+	z-index: 80;
+}
+
+.agent-install-confirm-backdrop {
+	z-index: 82;
+}
+
+.agent-install-queue-notice {
+	padding: 8px 11px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+	background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+	color: var(--text);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.agent-install-term-modal {
+	width: min(640px, 92vw);
+	max-width: 92vw;
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.agent-install-term-modal.is-preview {
+	width: min(500px, 92vw);
+}
+
+.agent-install-term-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.agent-install-term-preview-label {
+	font-size: 12.5px;
+	color: var(--text-dim);
+}
+
+.agent-install-term-preview-code {
+	display: block;
+	padding: 9px 11px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 12.5px;
+	color: var(--text);
+	word-break: break-all;
+}
+
+.agent-install-term-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.agent-install-term-head.is-draggable,
+.agent-install-queue-pop-head.is-draggable {
+	cursor: grab;
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: none;
+}
+
+.agent-install-pill.is-draggable {
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: none;
+}
+
+.agent-install-pill.is-draggable .agent-install-pill-main {
+	cursor: grab;
+}
+
+.agent-install-term-modal.is-dragging .agent-install-term-head.is-draggable,
+.agent-install-dock.is-dragging .agent-install-queue-pop-head.is-draggable,
+.agent-install-dock.is-dragging .agent-install-pill-main,
+.agent-install-dock.is-dragging .agent-install-pill {
+	cursor: grabbing;
+}
+
+.agent-install-term-title-wrap {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	flex: 1;
+}
+
+.agent-install-term-title {
+	margin: 0;
+	flex: none;
+	font-size: 14.5px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.agent-install-term-inline-cmd {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 2px 7px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--text-dim) 10%, transparent);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 11.5px;
+	color: var(--text-dim);
+}
+
+.agent-install-term-head-btns {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.agent-install-term-close {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.agent-install-term-close:hover {
+	background: color-mix(in srgb, var(--text-dim) 12%, transparent);
+	color: var(--text);
+}
+
+/* 与底部终端同一套背景融合：容器、terminal-host 与 xterm-viewport 统一用 var(--bg)，无异色黑框 */
+.agent-install-term-box {
+	height: min(300px, 44vh);
+	min-height: 200px;
+	display: flex;
+	flex-direction: column;
+	border-radius: 9px;
+	border: 1px solid var(--border);
+	overflow: hidden;
+	background: var(--bg);
+}
+
+.agent-install-term-box > * {
+	flex: 1;
+	min-height: 0;
+}
+
+.agent-install-term-box .terminal-panel {
+	background: var(--bg);
+	border: 0;
+}
+
+.agent-install-term-box .terminal-host {
+	background: var(--bg);
+}
+
+.agent-install-term-box .terminal-host .xterm {
+	padding: 6px 8px;
+}
+
+.agent-install-term-box .terminal-host .xterm .xterm-viewport {
+	background-color: var(--bg) !important;
+}
+
+.agent-install-term-msg {
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.45;
+}
+
+.agent-install-term-msg.is-ok {
+	color: var(--ok, #16a34a);
+}
+
+.agent-install-term-msg.is-warn {
+	color: var(--warn, #d97706);
+}
+
+.agent-install-term-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding-top: 2px;
+}
+
+.agent-install-term-note {
+	flex: 1;
+	min-width: 0;
+	font-size: 11.5px;
+	line-height: 1.4;
+	color: var(--text-dim);
+}
+
+.agent-install-term-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.agent-install-term-btn {
+	padding: 5px 12px;
+	border-radius: 7px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text);
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1.4;
+	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.agent-install-term-btn:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--text-dim) 10%, var(--bg));
+}
+
+.agent-install-term-btn:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.agent-install-term-btn.is-primary {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: color-mix(in srgb, var(--accent) 13%, var(--bg));
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.agent-install-term-btn.is-primary:hover:not(:disabled) {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 22%, var(--bg));
+	color: var(--accent);
+}
+
+.agent-install-term-btn.is-danger {
+	border-color: color-mix(in srgb, var(--danger, #dc2626) 50%, var(--border));
+	background: color-mix(in srgb, var(--danger, #dc2626) 10%, var(--bg));
+	color: var(--danger, #dc2626);
+}
+
+.agent-install-term-btn.is-danger:hover:not(:disabled) {
+	border-color: var(--danger, #dc2626);
+	background: color-mix(in srgb, var(--danger, #dc2626) 18%, var(--bg));
+	color: var(--danger, #dc2626);
+}
+
+/* 终端窗口内的排队列表条 */
+.agent-install-queue-strip {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg-elev, var(--bg)) 60%, var(--bg));
+}
+
+.agent-install-queue-strip-head {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-dim);
+}
+
+/* 最小化后的右下角后台安装悬浮停靠区（排队浮层 + 悬浮胶囊） */
+.agent-install-dock {
+	position: fixed;
+	right: 20px;
+	bottom: 44px;
+	z-index: 85;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+}
+
+.agent-install-queue-pop {
+	width: min(340px, calc(100vw - 32px));
+	padding: 10px 12px;
+	border-radius: 12px;
+	border: 1px solid var(--border);
+	background: var(--popover-bg, var(--bg-elev, var(--bg)));
+	box-shadow: var(--popover-shadow, 0 10px 28px rgba(0, 0, 0, 0.16));
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.agent-install-queue-pop-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.agent-install-queue-pop-title {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.agent-install-queue-pop-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.agent-install-queue-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 220px;
+	overflow-y: auto;
+}
+
+.agent-install-queue-list.is-compact {
+	max-height: 120px;
+}
+
+.agent-install-queue-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 4px 6px;
+	border-radius: 7px;
+	font-size: 12px;
+}
+
+.agent-install-queue-row.is-running {
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.agent-install-queue-dot {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--text-dim);
+}
+
+.agent-install-queue-dot.is-running {
+	background: var(--accent);
+	animation: agent-install-pulse 1.5s ease-in-out infinite;
+}
+
+.agent-install-queue-dot.is-queued {
+	background: color-mix(in srgb, var(--text-dim) 55%, transparent);
+}
+
+.agent-install-queue-dot.is-done {
+	background: var(--ok, #16a34a);
+}
+
+.agent-install-queue-dot.is-failed {
+	background: var(--danger, #dc2626);
+}
+
+.agent-install-queue-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text);
+	font-weight: 500;
+}
+
+.agent-install-queue-badge {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	color: var(--text-dim);
+	background: color-mix(in srgb, var(--text-dim) 11%, transparent);
+}
+
+.agent-install-queue-badge.is-running {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+.agent-install-queue-badge.is-done {
+	color: var(--ok, #16a34a);
+	background: color-mix(in srgb, var(--ok, #16a34a) 13%, transparent);
+}
+
+.agent-install-queue-badge.is-failed {
+	color: var(--danger, #dc2626);
+	background: color-mix(in srgb, var(--danger, #dc2626) 13%, transparent);
+}
+
+.agent-install-queue-row-actions {
+	margin-left: auto;
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.agent-install-queue-link {
+	padding: 1px 5px;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--accent);
+	font-size: 11px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.agent-install-queue-link:hover {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.agent-install-queue-link.is-danger {
+	color: var(--danger, #dc2626);
+}
+
+.agent-install-queue-link.is-danger:hover {
+	background: color-mix(in srgb, var(--danger, #dc2626) 11%, transparent);
+}
+
+.agent-install-pill {
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+	border-radius: 999px;
+	background: var(--popover-bg, var(--bg-elev, var(--bg)));
+	box-shadow: var(--popover-shadow, 0 8px 24px rgba(0, 0, 0, 0.14));
+	overflow: hidden;
+}
+
+.agent-install-pill.is-finished {
+	border-color: color-mix(in srgb, var(--ok, #16a34a) 45%, var(--border));
+}
+
+.agent-install-pill-main {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	padding: 6px 10px 6px 12px;
+	border: 0;
+	background: transparent;
+	color: var(--text);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.agent-install-pill-main:hover {
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.agent-install-pill-queue-btn {
+	padding: 6px 10px;
+	border: 0;
+	border-left: 1px solid var(--border);
+	background: transparent;
+	color: var(--accent);
+	font-size: 11.5px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.agent-install-pill-queue-btn:hover,
+.agent-install-pill-queue-btn.is-open {
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.agent-install-pill-dot {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--accent);
+	animation: agent-install-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes agent-install-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+.agent-install-pill-text {
+	white-space: nowrap;
+}
+
+.agent-install-pill-close {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	border-left: 1px solid var(--border);
+	background: transparent;
+	color: var(--text-dim);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.agent-install-pill-close:hover {
+	background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
+	color: var(--danger, #dc2626);
+}
+
 /* 勾选框前那颗图标 = 顶栏按钮上同一颗（PanelIcon），尺寸跟弹窗 tab 的 16px 对齐；
    不加颜色，让它跟着 label 的 --text-dim 走，不抢勾选框本身。
    `font-size / line-height` 是给「临时会话」那颗 💬 用的（它不是 SVG，

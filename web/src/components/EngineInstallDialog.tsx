@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { requestAgentInstall } from "../agent-install.ts";
 import { copyText } from "../clipboard.ts";
 import { useT } from "../use-language.ts";
 
 /**
- * 「这个引擎还没装」的引导弹窗（ADR-0052）。
+ * 「这个引擎还没装」的引导弹窗。
  *
- * 什么时候出现：**只有用户主动切到一个没装的引擎时**。
- * 针对不同引擎给出两套出口：
- *   1. 可一键安装的引擎：给「一键安装」按钮（装到 `<dataDir>`，不碰系统、不用 sudo），
- *      同时把标准终端安装命令列出来，方便喜欢自己装的用户复制执行；
- *   2. 无法一键安装的引擎（如 Antigravity 桌面端）：直接展示官方安装步骤与文档链接；
- *   3. 装完后支持「重新检测」与「立即切换」，不用关掉弹窗再重走一遍菜单。
+ * 所有可命令行安装的引擎统一走全局安装（如 `npm install -g ...`）：
+ *   - 点「一键安装」或任意命令旁的「终端运行」：直接拉起底部终端，自动填入命令并回车执行；
+ *   - 无法走命令安装的引擎（如 Antigravity 桌面端）：展示官方安装步骤与文档链接；
+ *   - 装完后支持「重新检测」与「立即切换」。
  */
 export type EngineInstallCommand = {
 	label: string;
@@ -26,6 +25,7 @@ export type EngineInstallStatus = {
 	bins?: string[];
 	binEnv?: string;
 	commands?: EngineInstallCommand[];
+	uninstallCommand?: string;
 	guide: string[];
 	docsUrl?: string;
 	afterInstall?: string;
@@ -45,10 +45,9 @@ export function EngineInstallDialog({
 	onSwitch?: () => void;
 }) {
 	const t = useT();
-	const [installing, setInstalling] = useState(false);
 	const [checking, setChecking] = useState(false);
 	const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-	const [result, setResult] = useState<{ ok: boolean; message: string; restartRequired: boolean } | null>(null);
+	const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	/** 服务端给的「怎么装」：单源来自 server/engine/engine-specs.ts */
@@ -83,11 +82,11 @@ export function EngineInstallDialog({
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape" && !installing) onClose();
+			if (event.key === "Escape") onClose();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [installing, onClose]);
+	}, [onClose]);
 
 	const copyCommand = async (command: string, index: number) => {
 		const ok = await copyText(command);
@@ -97,8 +96,19 @@ export function EngineInstallDialog({
 		copyTimer.current = setTimeout(() => setCopiedIndex(null), 1600);
 	};
 
+	const runInTerminal = (command: string) => {
+		requestAgentInstall({
+			engine,
+			mode: "install",
+			command,
+			autoStart: true,
+			afterInstall: status?.afterInstall ? t(status.afterInstall, status.afterInstallEn ?? status.afterInstall) : undefined,
+		});
+		onClose();
+	};
+
 	const recheck = async () => {
-		if (checking || installing) return;
+		if (checking) return;
 		setChecking(true);
 		try {
 			const found = await fetchStatus();
@@ -106,7 +116,6 @@ export function EngineInstallDialog({
 				onInstalled();
 				setResult({
 					ok: true,
-					restartRequired: false,
 					message: t(
 						`已检测到 ${engine.label}，现在可以直接切换使用。`,
 						`${engine.label} is detected and ready to use.`,
@@ -116,7 +125,6 @@ export function EngineInstallDialog({
 				const binHint = found?.bins?.length ? found.bins.join(" / ") : engine.name;
 				setResult({
 					ok: false,
-					restartRequired: false,
 					message: t(
 						`仍未检测到 ${binHint}：请确认命令已安装完成且在 PATH 中（若刚修改 shell PATH，请重启工作台后再试）。`,
 						`${binHint} is still not found: verify the install finished and is on PATH (restart the app if you just updated your shell PATH).`,
@@ -128,47 +136,9 @@ export function EngineInstallDialog({
 		}
 	};
 
-	const install = async () => {
-		setInstalling(true);
-		setResult(null);
-		try {
-			const response = await fetch("/api/engines/install", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ name: engine.name }),
-			});
-			const body = (await response.json()) as {
-				ok?: boolean;
-				message?: string;
-				restartRequired?: boolean;
-				status?: EngineInstallStatus;
-			};
-			const ok = response.ok && body.ok === true;
-			if (body.status) setStatus(body.status);
-			setResult({
-				ok,
-				message: body.message ?? (ok ? t("装好了", "Installed") : t("安装失败", "Install failed")),
-				restartRequired: body.restartRequired === true,
-			});
-			if (ok) onInstalled();
-		} catch (error) {
-			setResult({
-				ok: false,
-				restartRequired: false,
-				message: t(
-					`安装请求失败：${error instanceof Error ? error.message : String(error)}`,
-					`Install request failed: ${error instanceof Error ? error.message : String(error)}`,
-				),
-			});
-		} finally {
-			setInstalling(false);
-		}
-	};
-
-	// 装完 pi 要重启（它是模块，当前进程已经加载失败过了）；其余引擎挂上 PATH 就能用
-	const restartRequired = result?.ok === true && result.restartRequired;
-	const readyToSwitch = !restartRequired && (status?.installed === true || result?.ok === true);
+	const readyToSwitch = status?.installed === true || result?.ok === true;
 	const commands = status?.commands ?? [];
+	const primaryCommand = commands[0]?.command ?? null;
 	const binsText = status?.bins?.length ? status.bins.join(" / ") : null;
 
 	return (
@@ -178,7 +148,7 @@ export function EngineInstallDialog({
 			aria-modal="true"
 			aria-labelledby="engine-install-title"
 			onMouseDown={(event) => {
-				if (event.target === event.currentTarget && !installing) onClose();
+				if (event.target === event.currentTarget) onClose();
 			}}
 		>
 			<div className="modal engine-install-modal">
@@ -232,6 +202,13 @@ export function EngineInstallDialog({
 										<button
 											type="button"
 											className="btn btn-tiny"
+											onClick={() => runInTerminal(item.command)}
+										>
+											{t("终端运行", "Run")}
+										</button>
+										<button
+											type="button"
+											className="btn btn-tiny"
 											onClick={() => void copyCommand(item.command, index)}
 										>
 											{copiedIndex === index ? t("已复制", "Copied") : t("复制", "Copy")}
@@ -273,15 +250,6 @@ export function EngineInstallDialog({
 					</p>
 				) : null}
 
-				{!readyToSwitch && status?.installable ? (
-					<p className="modal-hint">
-						{t(
-							"也可以直接点下方「一键安装」，会装到 ~/.pop-agent（你自己的 npm 目录，不碰系统、不用 sudo）。",
-							"Or click Install below to install into ~/.pop-agent (your own npm prefix — no system changes, no sudo).",
-						)}
-					</p>
-				) : null}
-
 				{!readyToSwitch && status?.binEnv ? (
 					<p className="modal-hint">
 						{t(
@@ -292,16 +260,11 @@ export function EngineInstallDialog({
 				) : null}
 
 				<div className="modal-actions engine-install-actions">
-					<button ref={closeRef} type="button" className="btn" onClick={onClose} disabled={installing}>
-						{restartRequired || readyToSwitch ? t("关闭", "Close") : t("以后再装", "Not now")}
+					<button ref={closeRef} type="button" className="btn" onClick={onClose}>
+						{readyToSwitch ? t("关闭", "Close") : t("以后再装", "Not now")}
 					</button>
 					{!readyToSwitch ? (
-						<button
-							type="button"
-							className="btn"
-							onClick={() => void recheck()}
-							disabled={installing || checking}
-						>
+						<button type="button" className="btn" onClick={() => void recheck()} disabled={checking}>
 							{checking ? t("检测中…", "Checking…") : t("我已安装，重新检测", "I installed it, re-check")}
 						</button>
 					) : null}
@@ -309,14 +272,9 @@ export function EngineInstallDialog({
 						<button type="button" className="btn btn-primary" onClick={onSwitch}>
 							{t(`切换到 ${engine.label}`, `Switch to ${engine.label}`)}
 						</button>
-					) : status?.installable ? (
-						<button
-							type="button"
-							className="btn btn-primary"
-							onClick={() => void install()}
-							disabled={installing}
-						>
-							{installing ? t("正在安装…", "Installing…") : t(`一键安装 ${engine.label}`, `Install ${engine.label}`)}
+					) : primaryCommand ? (
+						<button type="button" className="btn btn-primary" onClick={() => runInTerminal(primaryCommand)}>
+							{t(`安装 ${engine.label}`, `Install ${engine.label}`)}
 						</button>
 					) : null}
 				</div>

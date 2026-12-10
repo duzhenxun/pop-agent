@@ -7,6 +7,7 @@ import { useVoiceCues } from "./use-voice-cues.ts";
 import { useUnseenFinishWatch } from "./use-unseen-finish.ts";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { ImageViewer } from "./components/ImageViewer.tsx";
+import { AgentInstallHost } from "./components/AgentInstallTerminalModal.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	clampSidebarWidth,
@@ -3270,6 +3271,8 @@ export function App() {
 			{/* 首启向导暂不展示（手机与桌面端均直接进入主界面） */}
 			{/* 可撤销的轻提示（归档后「撤销 / 查看」等）：全局挂一次，见 toast.ts */}
 			<ToastHost />
+			{/* Agent 安装 / 卸载终端窗口（支持最小化后台运行）：全局挂一次，见 agent-install.ts */}
+			<AgentInstallHost />
 			{/* 对话里点图片原地弹大图：全局挂一次，见 image-viewer.ts */}
 			<ImageViewer />
 		</div>

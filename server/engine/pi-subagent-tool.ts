@@ -9,8 +9,8 @@
  *
  * 纪律：这个工具**不给子会话**（子代理不能再开子代理），否则一次委派能无限展开。
  */
-import { Type } from "typebox";
-import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension } from "./pi-sdk-types.js";
+import { requireLoadedPiBundle } from "./pi-loader.js";
 import type { SubagentEnginePort } from "./port.js";
 import type { SubagentRunView } from "../protocol.js";
 import { enabledSubagentSpecs, readSubagentSettings } from "../subagents/profile-store.js";
@@ -93,6 +93,13 @@ export function waitForRun(port: SubagentEnginePort, id: string, timeoutMs: numb
 	});
 }
 
+type SubagentToolParams = {
+	subagent_type: string;
+	prompt: string;
+	description: string;
+	run_in_background?: boolean;
+};
+
 export function makeSubagentToolExtension(options: SubagentToolOptions): InlineExtension {
 	return {
 		name: "pop-agent-subagents",
@@ -104,7 +111,7 @@ export function makeSubagentToolExtension(options: SubagentToolOptions): InlineE
 			if (profiles.length === 0) return;
 			const available = profiles.map((profile) => profile.id).join(", ");
 			pi.registerTool(
-				defineTool({
+				requireLoadedPiBundle().codingAgent.defineTool<SubagentToolParams>({
 					name: "Agent",
 					label: "Agent",
 					description: `Delegate a focused task to a subagent. Each subagent runs as a full Pi session with its own context and tool allowlist; it shows up in the workspace's Agents panel where the user can watch or stop it.\n\nAvailable subagent types:\n${describeProfiles(options)}`,
@@ -116,18 +123,22 @@ export function makeSubagentToolExtension(options: SubagentToolOptions): InlineE
 						"If an Agent call fails, report the error text; do not claim you lack the ability to spawn subagents.",
 					],
 					executionMode: "parallel",
-					parameters: Type.Object({
-						subagent_type: Type.String({
-							description: `Subagent type. One of: ${available}. Default: general-purpose.`,
-						}),
-						prompt: Type.String({ description: "The complete task for the subagent." }),
-						description: Type.String({ description: "Short activity label shown in the Agents panel." }),
-						run_in_background: Type.Optional(
-							Type.Boolean({
+					parameters: {
+						type: "object",
+						required: ["subagent_type", "prompt", "description"],
+						properties: {
+							subagent_type: {
+								type: "string",
+								description: `Subagent type. One of: ${available}. Default: general-purpose.`,
+							},
+							prompt: { type: "string", description: "The complete task for the subagent." },
+							description: { type: "string", description: "Short activity label shown in the Agents panel." },
+							run_in_background: {
+								type: "boolean",
 								description: "Return as soon as the subagent starts; its result only appears in the Agents panel.",
-							}),
-						),
-					}),
+							},
+						},
+					},
 					async execute(_toolCallId, params) {
 						const profileId = params.subagent_type?.trim() || "general-purpose";
 						const profile = profiles.find((item) => item.id === profileId);

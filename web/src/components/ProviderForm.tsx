@@ -1,9 +1,10 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { ProviderView } from "../types.ts";
 import { upsertProvider } from "../ws.ts";
+import { showToast } from "../toast.ts";
 import { useT } from "../use-language.ts";
 
-export type ProviderFormHandle = { save: () => void };
+export type ProviderFormHandle = { save: () => Promise<void> };
 
 /**
  * 「添加模型」表单（ADR-0025 A 期）：
@@ -194,15 +195,28 @@ export function ProviderForm({
 		models: modelIds.map((id) => ({ id })),
 	});
 
-	const submit = () => {
-		upsertProvider(payload());
-		onSaved?.(provider.trim());
-		// 校验与写盘都在服务端；结果用提示条回传（前端没有 request/response 配对机制）
-		setMessage({
-			kind: "ok",
-			text: t("已提交，结果会以提示形式出现在对话区", "Submitted — the result appears as a notice in the conversation"),
-		});
-		setApiKey("");
+	const [saving, setSaving] = useState(false);
+
+	const submit = async () => {
+		if (saving) return;
+		setSaving(true);
+		try {
+			const name = provider.trim();
+			const res = await upsertProvider(payload());
+			if (!res.ok) {
+				const text = t(`保存失败：${res.message}`, `Save failed: ${res.message}`);
+				setMessage({ kind: "error", text });
+				showToast({ text, ttl: 5000 });
+				return;
+			}
+			const text = t(`已保存「${name}」`, `Saved “${name}”`);
+			setMessage({ kind: "ok", text });
+			showToast({ text });
+			setApiKey("");
+			onSaved?.(name);
+		} finally {
+			setSaving(false);
+		}
 	};
 
 	useImperativeHandle(formRef, () => ({ save: submit }));

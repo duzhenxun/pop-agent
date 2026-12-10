@@ -48,7 +48,7 @@ export function registerSettingsRoutes(
 		res.json({
 			ok: true,
 			summary: result.text,
-			...(result.data ?? {}),
+			...result.data,
 			schema: SETTINGS_SCHEMA_META,
 		});
 	});
@@ -67,7 +67,7 @@ export function registerSettingsRoutes(
 		res.json({
 			ok: true,
 			message: result.text,
-			...(result.data ?? {}),
+			...result.data,
 		});
 	});
 
@@ -85,7 +85,7 @@ export function registerSettingsRoutes(
 		res.json({
 			ok: true,
 			message: result.text,
-			...(result.data ?? {}),
+			...result.data,
 		});
 	});
 }

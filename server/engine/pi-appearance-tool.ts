@@ -8,8 +8,8 @@
  * 落点是宿主的客户端设置（`set_settings` 那条路），浏览器收到快照后自己应用，
  * 所以改完一两秒内就能看见字变大，不需要刷新。
  */
-import { Type } from "typebox";
-import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension } from "./pi-sdk-types.js";
+import { requireLoadedPiBundle } from "./pi-loader.js";
 import {
 	APPEARANCE_LABEL,
 	APPEARANCE_MAX_PX,
@@ -42,13 +42,20 @@ function failure(error: unknown): Failure {
 	};
 }
 
+type AppearanceParams = {
+	action: string;
+	target?: string;
+	px?: number;
+	delta?: number;
+};
+
 export function makeAppearanceToolExtension(options: AppearanceToolOptions): InlineExtension {
 	return {
 		name: "pop-agent-appearance",
 		hidden: true,
 		factory: (pi) => {
 			pi.registerTool(
-				defineTool({
+				requireLoadedPiBundle().codingAgent.defineTool<AppearanceParams>({
 					name: "appearance",
 					label: "appearance",
 					description: [
@@ -69,21 +76,29 @@ export function makeAppearanceToolExtension(options: AppearanceToolOptions): Inl
 						"Values are clamped to 2–30px even numbers by the host; if the result shows a different number than requested, tell the user the clamped value.",
 					],
 					executionMode: "parallel",
-					parameters: Type.Object({
-						action: Type.String({ description: "One of: read | set | reset. Default: read." }),
-						target: Type.Optional(
-							Type.String({
+					parameters: {
+						type: "object",
+						required: ["action"],
+						properties: {
+							action: {
+								type: "string",
+								description: "One of: read | set | reset. Default: read.",
+							},
+							target: {
+								type: "string",
 								description:
 									"`chat` (chat body) | `project` (sidebar project names) | `session` (sidebar session names) | `all`. Default: all.",
-							}),
-						),
-						px: Type.Optional(
-							Type.Number({
+							},
+							px: {
+								type: "number",
 								description: `Absolute target size in px (${APPEARANCE_MIN_PX}–${APPEARANCE_MAX_PX}, even).`,
-							}),
-						),
-						delta: Type.Optional(Type.Number({ description: "Relative change in px, e.g. 2 or -2." })),
-					}),
+							},
+							delta: {
+								type: "number",
+								description: "Relative change in px, e.g. 2 or -2.",
+							},
+						},
+					},
 					async execute(_toolCallId, params) {
 						const port = options.port();
 						if (!port) return failure(new Error("外观设置服务还没就绪，稍后再试"));

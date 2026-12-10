@@ -432,7 +432,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 				const { sliced, resumeAtUuid } = sliceClaudeForkEntries(sourceEntries, sessionOptions.fork.leafId);
 				const baseClaudeCode = (baseMeta?.claudeCode as { options?: Record<string, unknown> } | undefined)?.options ?? {};
 				const forkMeta: Record<string, unknown> = {
-					...(baseMeta ?? {}),
+					...baseMeta,
 					...(resumeAtUuid
 						? {
 								claudeCode: {
