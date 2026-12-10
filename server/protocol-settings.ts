@@ -79,12 +79,75 @@ export type QuickPhrase = {
  * 浏览器那边仍以 localStorage 为第一来源（离线可用），服务端这份是共享权威副本。
  */
 export type AppearanceView = {
-	/** 聊天正文字号（2–30，双数） */
+	/** 聊天正文字号（2–50，双数） */
 	chatPx: number;
-	/** 侧栏项目名字号 */
+	/** 侧栏项目名字号（2–30，双数） */
 	projectPx: number;
-	/** 侧栏会话名字号 */
+	/** 侧栏会话名字号（2–30，双数） */
 	sessionPx: number;
+};
+
+/**
+ * 可由 AI / API 下发并实时同步到浏览器的本机偏好覆盖包（覆盖设置页 7 个页签中的前端偏好项）。
+ *
+ * 设计原则与 `appearance`（ADR-0050）一致：
+ *   - 顶层 `clientPrefs === null` 表示从未由 AI / API 显式改过，浏览器完全按本地 localStorage 运行；
+ *   - 每次通过 AI 工具或 `/api/settings` 写入时递增 `rev`；浏览器记录已应用的 `rev`，
+ *     仅在新 `rev` 到达时把本次显式出现的字段立即应用到 DOM / localStorage，不会反过来覆盖用户刚手动点过的项。
+ */
+export type ClientPrefsView = {
+	/** 单调递增修订号：浏览器据此判断是否有来自 AI / API 的新修改需要应用 */
+	rev: number;
+	/** 本次修订实际改动的字段名列表（浏览器连续接收更新时只应用这批字段，不误覆盖用户刚手动调过的其它偏好） */
+	touchedKeys?: string[];
+	/** 主题色板 id（light / light-warm / light-cool / dark / dark-night / dark-warm / dark-vscode） */
+	theme?: string;
+	/** 界面语言（zh / en） */
+	language?: "zh" | "en";
+	/** 聊天内容最大宽度（px，0 = 满宽，否则 360–2400 步长 20） */
+	chatWidthPx?: number;
+	/** 右侧终端字号（8–24px） */
+	terminalFontPx?: number;
+	/** 对话图片最大显示宽度（0 = 原尺寸，或 160–1200px） */
+	chatImageMaxWidth?: number;
+	/** 侧栏每个项目默认展示会话条数（1–50） */
+	sessionsPerProject?: number;
+	/** 裸回车是否发送（true = 回车发送，false = 回车换行） */
+	composerEnterSend?: boolean;
+	/** 思考块默认展开 */
+	thinkingOpen?: boolean;
+	/** 工具卡默认展开 */
+	toolOpen?: boolean;
+	/** 跑完自动折叠过程 */
+	processAutoCollapse?: boolean;
+	/** 跑时自动折叠过程 */
+	processAutoFoldRunning?: boolean;
+	/** 选中文本弹出标注工具栏 */
+	selectionToolbar?: boolean;
+	/** 顶栏显示「临时会话」按钮 */
+	appbarTempChat?: boolean;
+	/** 顶栏各入口显隐 */
+	appbarItems?: Record<string, boolean>;
+	/** 顶栏显示文案 / 图标 */
+	appbarParts?: Partial<Record<"label" | "icon", boolean>>;
+	/** 输入框工具栏各项显隐 */
+	composerItems?: Record<string, boolean>;
+	/** 底部状态栏各项显隐 */
+	statusbarItems?: Record<string, boolean>;
+	/** 底部状态栏从左到右顺序 */
+	statusbarOrder?: string[];
+	/** 顶栏是否显示名称 */
+	brandShown?: boolean;
+	/** 顶栏是否显示 logo */
+	brandLogoShown?: boolean;
+	/** 顶栏名称来源：产品名 / 引擎名 */
+	brandMode?: "brand" | "engine";
+	/** 自定义顶栏名称（空串 = 恢复默认） */
+	brandName?: string;
+	/** 分栏布局：对话在左 / 在右 */
+	splitChatSide?: "left" | "right";
+	/** 快捷键绑定覆盖（null = 解绑该快捷键，"" 同样视为解绑） */
+	shortcuts?: Record<string, string | null>;
 };
 
 export type SettingsView = {
@@ -113,4 +176,6 @@ export type SettingsView = {
 	 * 这里就不再是 null，之后以它为准（换设备也一致）。
 	 */
 	appearance: AppearanceView | null;
+	/** AI / API 写入的本机界面偏好覆盖包（主题 / 语言 / 布局 / 快捷键等），`null` 表示从未通过服务端下发 */
+	clientPrefs?: ClientPrefsView | null;
 };

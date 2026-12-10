@@ -8,7 +8,14 @@
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import type { AppearanceView, ProjectPrefs, PromptTemplate, QuickPhrase, SessionPrefs } from "../protocol.js";
+import type {
+	AppearanceView,
+	ClientPrefsView,
+	ProjectPrefs,
+	PromptTemplate,
+	QuickPhrase,
+	SessionPrefs,
+} from "../protocol.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 
 const SETTINGS_FILE = "settings.json";
@@ -46,11 +53,12 @@ const MAX_THINK_TIMEOUT_SEC = 180;
 const DEFAULT_THINK_TIMEOUT_SEC = 10;
 
 /**
- * 外观字号的合法区间：与 `web/src/font-scale.ts` 保持一致（2–30px，且**只收双数**）。
+ * 外观字号的合法区间：与 `web/src/font-scale.ts` 保持一致（聊天正文 2–50px、侧栏 2–30px，且**只收双数**）。
  * 界面滑杆步长是 2，这里归一化也走双数 —— 否则手改过的 settings.json 会让滑杆停在两个格之间。
  */
 const MIN_FONT_PX = 2;
 const MAX_FONT_PX = 30;
+const MAX_CHAT_FONT_PX = 50;
 /** 三处字号的默认值 = 各自的「标准」档（见 `font-scale.ts`） */
 export const DEFAULT_APPEARANCE: AppearanceView = { chatPx: 14, projectPx: 14, sessionPx: 14 };
 
@@ -256,6 +264,8 @@ type ClientSettings = {
 	thinkTimeoutSec: number;
 	/** 外观字号（ADR-0050）：`null` = 还没人显式设过（走 `set_settings` + 快照回推） */
 	appearance: AppearanceView | null;
+	/** 由 AI / API 下发的本机偏好覆盖包（主题 / 语言 / 布局 / 快捷键等） */
+	clientPrefs?: ClientPrefsView | null;
 };
 
 const MAX_DEFAULT_MODELS = 200;
@@ -348,23 +358,226 @@ function normalizeSessionPrefs(input: unknown): SessionPrefs {
 }
 
 /**
- * 纯函数：单处字号的归一化 —— 只收有限数字，夹到 2–30 并取**双数**（与界面滑杆同刻度）。
+ * 纯函数：单处字号的归一化 —— 只收有限数字，夹到 [2, maxPx] 并取**双数**（与界面滑杆同刻度）。
  * 坏值（字符串、NaN、越界）回落到 fallback，不抛错：这是用户能手改的 settings.json。
  */
-export function normalizeFontPx(value: unknown, fallback: number): number {
+export function normalizeFontPx(value: unknown, fallback: number, maxPx = MAX_FONT_PX): number {
 	const raw = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
 	if (!Number.isFinite(raw)) return fallback;
 	const even = Math.round(raw / 2) * 2;
-	return Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, even));
+	return Math.min(maxPx, Math.max(MIN_FONT_PX, even));
 }
 
 /** 纯函数：外观部分合并（没传的那一处原样保留） */
 export function normalizeAppearance(input: unknown, current: AppearanceView = DEFAULT_APPEARANCE): AppearanceView {
 	if (typeof input !== "object" || input === null) return { ...current };
 	const record = input as Record<string, unknown>;
-	const pick = (key: keyof AppearanceView): number =>
-		key in record ? normalizeFontPx(record[key], current[key]) : current[key];
-	return { chatPx: pick("chatPx"), projectPx: pick("projectPx"), sessionPx: pick("sessionPx") };
+	const pick = (key: keyof AppearanceView, maxPx: number): number =>
+		key in record ? normalizeFontPx(record[key], current[key], maxPx) : current[key];
+	return {
+		chatPx: pick("chatPx", MAX_CHAT_FONT_PX),
+		projectPx: pick("projectPx", MAX_FONT_PX),
+		sessionPx: pick("sessionPx", MAX_FONT_PX),
+	};
+}
+
+const VALID_THEME_IDS = new Set([
+	"light",
+	"light-warm",
+	"light-cool",
+	"dark",
+	"dark-night",
+	"dark-warm",
+	"dark-vscode",
+]);
+const VALID_APPBAR_KEYS = new Set([
+	"models",
+	"cron",
+	"skills",
+	"prompts",
+	"push",
+	"voice",
+	"plugins",
+	"mcp",
+	"agents",
+	"uploads",
+	"shares",
+	"remote",
+	"bug",
+	"settings",
+]);
+const VALID_COMPOSER_KEYS = new Set(["model", "thinking", "templates", "think", "quick"]);
+const VALID_STATUSBAR_KEYS = new Set([
+	"settings",
+	"engine",
+	"approval",
+	"history",
+	"prompt",
+	"queued",
+	"running",
+	"context",
+	"terminal",
+	"top",
+]);
+const VALID_SHORTCUT_IDS = new Set([
+	"newChat",
+	"newProject",
+	"tempChat",
+	"settings",
+	"toggleRight",
+	"projects",
+	"toggleLeft",
+	"files",
+	"canvas",
+	"terminal",
+	"contentSearch",
+	"commandPalette",
+	"toggleMic",
+	"pauseSpeech",
+	"stopSpeech",
+	"cheatSheet",
+	"sendMessage",
+	"queueMessage",
+	"steerMessage",
+	"stopTurn",
+]);
+
+function normalizeBoolMap(
+	input: unknown,
+	allowed: ReadonlySet<string>,
+	base?: Record<string, boolean>,
+): Record<string, boolean> | undefined {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return base ? { ...base } : undefined;
+	const out: Record<string, boolean> = base ? { ...base } : {};
+	for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+		if (!allowed.has(k) || typeof v !== "boolean") continue;
+		out[k] = v;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeShortcutsOverride(
+	input: unknown,
+	base?: Record<string, string | null>,
+): Record<string, string | null> | undefined {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return base ? { ...base } : undefined;
+	const out: Record<string, string | null> = base ? { ...base } : {};
+	for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+		if (!VALID_SHORTCUT_IDS.has(k)) continue;
+		if (v === null || v === "") out[k] = null;
+		else if (typeof v === "string") {
+			const trimmed = v.trim().slice(0, 40);
+			if (trimmed !== "") out[k] = trimmed;
+		}
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 纯函数：归一化并合并本机界面偏好覆盖包（保留既有字段，非法字段自动忽略） */
+export function normalizeClientPrefs(input: unknown, current: ClientPrefsView | null = null): ClientPrefsView {
+	const base: ClientPrefsView = current ? cloneClientPrefs(current) : { rev: 0 };
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return base;
+	const r = input as Record<string, unknown>;
+	const next: ClientPrefsView = { ...base };
+	if (typeof r.rev === "number" && Number.isFinite(r.rev) && r.rev >= 0) {
+		next.rev = Math.floor(r.rev);
+	}
+	if (Array.isArray(r.touchedKeys)) {
+		const keys = r.touchedKeys.filter((k): k is string => typeof k === "string" && k.trim() !== "");
+		next.touchedKeys = keys;
+	}
+	if (typeof r.theme === "string" && VALID_THEME_IDS.has(r.theme.trim())) {
+		next.theme = r.theme.trim();
+	}
+	if (r.language === "zh" || r.language === "en") {
+		next.language = r.language;
+	}
+	if ("chatWidthPx" in r && r.chatWidthPx !== undefined) {
+		const raw = typeof r.chatWidthPx === "number" ? r.chatWidthPx : Number(r.chatWidthPx);
+		if (Number.isFinite(raw)) {
+			if (raw <= 0) next.chatWidthPx = 0;
+			else {
+				const steps = Math.round((Math.min(2400, Math.max(360, raw)) - 360) / 20);
+				next.chatWidthPx = 360 + Math.max(0, steps) * 20;
+			}
+		}
+	}
+	if ("terminalFontPx" in r && r.terminalFontPx !== undefined) {
+		const v = normalizeInt(r.terminalFontPx, 8, 24, Number.NaN);
+		if (Number.isFinite(v)) next.terminalFontPx = v;
+	}
+	if ("chatImageMaxWidth" in r && r.chatImageMaxWidth !== undefined) {
+		const raw = typeof r.chatImageMaxWidth === "number" ? r.chatImageMaxWidth : Number(r.chatImageMaxWidth);
+		if (Number.isFinite(raw)) {
+			next.chatImageMaxWidth = raw <= 0 ? 0 : Math.min(1200, Math.max(160, Math.round(raw)));
+		}
+	}
+	if ("sessionsPerProject" in r && r.sessionsPerProject !== undefined) {
+		const v = normalizeInt(r.sessionsPerProject, 1, 50, Number.NaN);
+		if (Number.isFinite(v)) next.sessionsPerProject = v;
+	}
+	if (typeof r.composerEnterSend === "boolean") next.composerEnterSend = r.composerEnterSend;
+	if (typeof r.thinkingOpen === "boolean") next.thinkingOpen = r.thinkingOpen;
+	if (typeof r.toolOpen === "boolean") next.toolOpen = r.toolOpen;
+	if (typeof r.processAutoCollapse === "boolean") next.processAutoCollapse = r.processAutoCollapse;
+	if (typeof r.processAutoFoldRunning === "boolean") next.processAutoFoldRunning = r.processAutoFoldRunning;
+	if (typeof r.selectionToolbar === "boolean") next.selectionToolbar = r.selectionToolbar;
+	if (typeof r.appbarTempChat === "boolean") next.appbarTempChat = r.appbarTempChat;
+	if ("appbarItems" in r) {
+		const merged = normalizeBoolMap(r.appbarItems, VALID_APPBAR_KEYS, base.appbarItems);
+		if (merged) next.appbarItems = merged;
+	}
+	if ("appbarParts" in r && typeof r.appbarParts === "object" && r.appbarParts !== null) {
+		const src = r.appbarParts as Record<string, unknown>;
+		const merged: Partial<Record<"label" | "icon", boolean>> = { ...(base.appbarParts ?? {}) };
+		if (typeof src.label === "boolean") merged.label = src.label;
+		if (typeof src.icon === "boolean") merged.icon = src.icon;
+		if (Object.keys(merged).length > 0) next.appbarParts = merged;
+	}
+	if ("composerItems" in r) {
+		const merged = normalizeBoolMap(r.composerItems, VALID_COMPOSER_KEYS, base.composerItems);
+		if (merged) next.composerItems = merged;
+	}
+	if ("statusbarItems" in r) {
+		const merged = normalizeBoolMap(r.statusbarItems, VALID_STATUSBAR_KEYS, base.statusbarItems);
+		if (merged) next.statusbarItems = merged;
+	}
+	if (Array.isArray(r.statusbarOrder)) {
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const item of r.statusbarOrder) {
+			if (typeof item === "string" && VALID_STATUSBAR_KEYS.has(item) && !seen.has(item)) {
+				seen.add(item);
+				out.push(item);
+			}
+		}
+		if (out.length > 0) next.statusbarOrder = out;
+	}
+	if (typeof r.brandShown === "boolean") next.brandShown = r.brandShown;
+	if (typeof r.brandLogoShown === "boolean") next.brandLogoShown = r.brandLogoShown;
+	if (r.brandMode === "brand" || r.brandMode === "engine") next.brandMode = r.brandMode;
+	if (typeof r.brandName === "string") {
+		next.brandName = r.brandName.replace(/\s+/g, " ").trim().slice(0, 24).trim();
+	}
+	if (r.splitChatSide === "left" || r.splitChatSide === "right") next.splitChatSide = r.splitChatSide;
+	if ("shortcuts" in r) {
+		const merged = normalizeShortcutsOverride(r.shortcuts, base.shortcuts);
+		if (merged) next.shortcuts = merged;
+	}
+	return next;
+}
+
+export function cloneClientPrefs(view: ClientPrefsView): ClientPrefsView {
+	return {
+		...view,
+		...(view.touchedKeys ? { touchedKeys: [...view.touchedKeys] } : {}),
+		...(view.appbarItems ? { appbarItems: { ...view.appbarItems } } : {}),
+		...(view.appbarParts ? { appbarParts: { ...view.appbarParts } } : {}),
+		...(view.composerItems ? { composerItems: { ...view.composerItems } } : {}),
+		...(view.statusbarItems ? { statusbarItems: { ...view.statusbarItems } } : {}),
+		...(view.statusbarOrder ? { statusbarOrder: [...view.statusbarOrder] } : {}),
+		...(view.shortcuts ? { shortcuts: { ...view.shortcuts } } : {}),
+	};
 }
 
 export function defaultSettings(): ClientSettings {
@@ -379,6 +592,7 @@ export function defaultSettings(): ClientSettings {
 		thinkCount: DEFAULT_THINK_COUNT,
 		thinkTimeoutSec: DEFAULT_THINK_TIMEOUT_SEC,
 		appearance: null,
+		clientPrefs: null,
 	};
 }
 
@@ -521,6 +735,11 @@ function mergeSettings(current: ClientSettings, patch: unknown): ClientSettings 
 			record.appearance === null
 				? null
 				: normalizeAppearance(record.appearance, current.appearance ?? DEFAULT_APPEARANCE);
+	if ("clientPrefs" in record)
+		next.clientPrefs =
+			record.clientPrefs === null
+				? null
+				: normalizeClientPrefs(record.clientPrefs, current.clientPrefs ?? null);
 	return next;
 }
 

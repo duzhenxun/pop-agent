@@ -1,4 +1,5 @@
 import { BRAND_NAME, DEFAULT_BRAND_LOGO, REPO_URL, UPGRADE_COMMAND } from "../brand.ts";
+import type { DesktopUpgradeMode } from "../desktop-updater.ts";
 import { useT } from "../use-language.ts";
 import { useBrandName } from "../use-brand-name.ts";
 /**
@@ -18,6 +19,7 @@ export function NewChatMeta({
 	webVersion,
 	latestVersion,
 	outdated,
+	upgradeMode = "terminal",
 	onUpgrade,
 }: {
 	webVersion: string;
@@ -25,8 +27,10 @@ export function NewChatMeta({
 	latestVersion: string | null;
 	/** 上游比本机新 → 版本号后面多一个小角标「↑ 有新版」（结论由服务端给，界面不自己比版本号） */
 	outdated: boolean;
+	/** 升级通道：桌面 App 内走原生更新弹窗，外部浏览器连桌面服务走发布页，CLI 网页版走终端 npm 升级 */
+	upgradeMode?: DesktopUpgradeMode;
 	/**
-	 * 点「↑ 有新版」干什么：在底部终端里把升级命令敲进去 + 回车（App 传进来）。
+	 * 点「↑ 有新版」干什么：按 `upgradeMode` 分流执行（App 传进来）。
 	 * 不传就退化成纯展示（角标仍可见，但不是按钮）。
 	 */
 	onUpgrade?: () => void;
@@ -74,10 +78,20 @@ export function NewChatMeta({
 								onClick={onUpgrade}
 								title={
 									onUpgrade
-										? t(
-												`在终端里执行 ${UPGRADE_COMMAND}（自动敲进去）`,
-												`Runs ${UPGRADE_COMMAND} in a terminal (auto-submitted)`,
-											)
+										? upgradeMode === "tauri"
+											? t(
+													"检查并安装桌面端更新（支持后台下载与重启生效）",
+													"Check and install desktop app update",
+												)
+											: upgradeMode === "desktop-browser"
+												? t(
+														"当前由桌面 App 托管，请在桌面 App 菜单「检查更新…」升级或打开发布页下载安装包",
+														"Hosted by the desktop app — update via the app menu or open the releases page",
+													)
+												: t(
+														`在终端里执行 ${UPGRADE_COMMAND}（自动敲进去）`,
+														`Runs ${UPGRADE_COMMAND} in a terminal (auto-submitted)`,
+													)
 										: t(
 												`上游已发布 v${latestVersion ?? ""}，本机 v${webVersion}`,
 												`Upstream released v${latestVersion ?? ""}, you are on v${webVersion}`,

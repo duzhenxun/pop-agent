@@ -73,6 +73,7 @@ import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
+import { SETTINGS_AGENT_GUIDANCE } from "../session/settings-tool.js";
 import { claudeSubagentGuidance, claudeSubagentOptions, type SubagentPolicy } from "../subagents/policy.js";
 import { createAcpSubagents } from "./acp-subagents.js";
 import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
@@ -253,7 +254,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 		return [
 			suggestionGuidance(options.thinkCount?.() ?? null),
 			NARRATE_GUIDANCE,
-			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE, SETTINGS_AGENT_GUIDANCE] : []),
 			...(options.subagentPolicy ? [claudeSubagentGuidance(plan)] : []),
 		]
 			.filter((part) => part.trim() !== "")

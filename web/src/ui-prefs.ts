@@ -131,16 +131,26 @@ export type AppbarToggle = AppbarItem | "settings";
 export const APPBAR_TOGGLES: AppbarToggle[] = [...APPBAR_ITEMS, "settings"];
 
 /**
- * 顶栏入口的**默认值**：保留模型 / 技能 / 定时任务（连同独立开关 `APPBAR_TEMPCHAT_DEFAULT` 里的「临时会话」共 4 颗），
- * 其余（含「设置」）默认不勾；「设置」在底部状态栏最左边常驻入口，按需可在设置 → 界面 → 顶栏里勾回。
+ * 顶栏入口的**默认值**：
+ * - 网页版 / CLI：保留模型 / 技能 / 定时任务（连同 `APPBAR_TEMPCHAT_DEFAULT` 里的「临时会话」共 4 颗）；
+ * - 桌面 App 版（Tauri 壳内）：默认只留「临时会话」，面板入口全部默认关闭，按需可在设置 → 界面 → 顶栏里勾回。
  *
  * 只是**默认值**，不是「强制」：`readStoredBool` 一律先看本地存过的值，
- * 所以老用户（或已经把某个入口关掉的人）升级上来不会被这条默认改回原样。
+ * 所以老用户（或已经手动勾选过的人）升级上来不会被这条默认改回原样。
  */
 export const APPBAR_ITEM_DEFAULT_ON: readonly AppbarToggle[] = ["models", "skills", "cron"];
 
+function isTauriDesktopEnv(): boolean {
+	if (typeof window === "undefined") return false;
+	const internals = (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__;
+	return typeof internals?.invoke === "function";
+}
+
 /** 单个顶栏入口的默认显隐（给 `usePrefFlags` 用：一次渲染整排勾选框时需要逐项取默认） */
-export const appbarItemDefault = (item: AppbarToggle): boolean => APPBAR_ITEM_DEFAULT_ON.includes(item);
+export const appbarItemDefault = (item: AppbarToggle, desktop = isTauriDesktopEnv()): boolean => {
+	if (desktop) return false;
+	return APPBAR_ITEM_DEFAULT_ON.includes(item);
+};
 
 /** 一个入口一个 key：勾选框各自独立，改一个不会连带别人 */
 const APPBAR_KEY_PREFIX = "pop-agent.appbar.";

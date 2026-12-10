@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Minimal window drag permissions for local PopAgent web UI (no privileged IPC).",
-  "windows": ["main", "win-*"],
+  "windows": ["main", "win-*", "about"],
   "remote": {
     "urls": [
       "http://127.0.0.1:*/*",
@@ -12,8 +12,11 @@
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
     "allow-desktop-zoom",
     "allow-desktop-open-url",
+    "allow-desktop-show-upgrade-dialog",
+    "allow-desktop-sync-menu-shortcuts",
     "allow-desktop-update-status",
     "allow-desktop-check-update",
     "allow-desktop-install-and-restart"

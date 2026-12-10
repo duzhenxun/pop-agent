@@ -69,6 +69,7 @@ export function helperBinaryPath(
 	env: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform,
 	home: string = homedir(),
+	repoRoots?: readonly string[],
 ): string | null {
 	const override = env.AGENT_COMPUTER_BINARY?.trim();
 	if (override) return existsSync(override) ? override : null;
@@ -87,7 +88,8 @@ export function helperBinaryPath(
 
 	const releaseDir = helperReleaseDirName(platform);
 	const here = dirname(fileURLToPath(import.meta.url));
-	for (const root of [resolve(here, "..", "..", ".."), resolve(here, "..", "..")]) {
+	const roots = repoRoots ?? [resolve(here, "..", "..", ".."), resolve(here, "..", "..")];
+	for (const root of roots) {
 		const candidate = join(root, "helper", "agent-computer", releaseDir, name);
 		if (existsSync(candidate)) return candidate;
 	}
@@ -130,8 +132,8 @@ export function allowProtectedPath(
 }
 
 /**
- * helper 的下载地址：
- *   - macOS：`Agent Computer.zip`（独立 .app，处理 TCC 授权与离线语音）
+ * helper 的下载地址（Cloudflare R2 公开桶 `pop-agent-releases` / `dl.xs25.cn`）：
+ *   - macOS：`Agent-Computer.zip`（独立 `Agent Computer.app`，处理 TCC 授权与离线语音）
  *   - Windows：`agent-computer.exe`（Rust 单文件零依赖驱动，供独立 npm CLI 一键下载；Tauri 安装包会直接内置）
  * 可用 `AGENT_COMPUTER_DOWNLOAD_URL` 覆盖（内网镜像 / 自编译地址）。
  */
@@ -142,9 +144,9 @@ export function helperDownloadUrl(
 	const override = env.AGENT_COMPUTER_DOWNLOAD_URL?.trim();
 	if (override) return override;
 	if (platform === "win32") {
-		return "https://github.com/duzhenxun/pop-agent/raw/main/helper/agent-computer/release-win/agent-computer.exe";
+		return "https://dl.xs25.cn/helper/agent-computer.exe";
 	}
-	return "https://github.com/duzhenxun/pop-agent/raw/main/helper/agent-computer/release/Agent%20Computer.zip";
+	return "https://dl.xs25.cn/helper/Agent-Computer.zip";
 }
 
 /**

@@ -27,6 +27,7 @@ import { completeOnce } from "./providers/one-shot.js";
 import { createCronRouter, createCronService } from "./cron/index.js";
 import { createCronToolPort, type CronToolPort } from "./cron/tool.js";
 import type { AppearancePort } from "./session/appearance.js";
+import type { SettingsToolPort } from "./session/settings-tool.js";
 import { createCanvasStore } from "./session/canvas-store.js";
 import type { CanvasPort } from "./session/canvas.js";
 import { createBackgroundTaskManager, registerBackgroundTaskRoutes } from "./session/background-tasks.js";
@@ -104,6 +105,7 @@ import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
 import { clientContextMiddleware, currentClientId } from "./http/client-context.js";
 import { registerClientLogRoutes } from "./http/client-log-routes.js";
 import { registerVoiceSettingsRoutes } from "./http/voice-settings-routes.js";
+import { registerSettingsRoutes } from "./http/settings-routes.js";
 import { compressText, immutableAssets } from "./http/compress.js";
 import { checkDataDirWritable, describeListenError } from "./util/startup.js";
 import { migrateLegacyDataDir } from "./util/data-dir.js";
@@ -256,6 +258,8 @@ let cronToolPort: CronToolPort | null = null;
  * 而 runtime 在引擎之后才建 —— 所以这里也是惰性 getter。
  */
 let appearancePort: AppearancePort | null = null;
+/** 会话与 HTTP API 共用的全量工作台设置端口（覆盖 7 个设置页签） */
+let settingsToolPort: SettingsToolPort | null = null;
 
 /**
  * 会话里的 `canvas` 工具：画布存在 `<dataDir>/canvas/`，写完推一帧快照。
@@ -363,6 +367,7 @@ const canvasMcpBridge = createCanvasMcpBridge({
 	port: () => config.port,
 	canvasPort: () => canvasPort,
 	backgroundTasksPort: () => backgroundTasks,
+	settingsPort: () => settingsToolPort,
 	workspaceOf: workspaceOfConversation,
 });
 
@@ -407,6 +412,8 @@ const engineWiring = createEngineWiring({
 	cron: () => cronToolPort,
 	// 外观字号工具（在对话里改字，ADR-0050）
 	appearance: () => appearancePort,
+	// 工作台全量设置工具（Agent / 界面 / 对话 / 外观 / 主题 / 语言 / 快捷键）
+	settings: () => settingsToolPort,
 	// 画布工具（把「接下来要做什么」画到右侧画布上：pi 走内置扩展，ACP 引擎走本机 stdio MCP）
 	canvas: () => canvasPort,
 	// 后台任务与常驻脚本工具（pi 走内置扩展，ACP 引擎共用本机 stdio MCP）
@@ -711,8 +718,23 @@ appearancePort = {
 		// 没设过就从默认值起算：agent 说「大一点（+2）」时不该算出一个 NaN
 		await target.applySettings({ appearance: { ...appearanceOf(), ...patch } });
 		runtimePool.syncSettingsFrom(target.state().engine);
-		// 归一化（夹到 2–30、取双数）发生在 applySettings 里，所以回读一次再返回，报的就是真实值
+		// 归一化（夹到 2–50/30、取双数）发生在 applySettings 里，所以回读一次再返回，报的就是真实值
 		return appearanceOf();
+	},
+};
+
+settingsToolPort = {
+	readSettings: () => activeRuntime().state().settings,
+	listEngines: () =>
+		engineCatalog.descriptors().map((item) => ({
+			name: item.name,
+			label: item.label,
+		})),
+	async applyPatch(patch) {
+		const target = activeRuntime();
+		await target.applySettings(patch);
+		runtimePool.syncSettingsFrom(target.state().engine);
+		return activeRuntime().state().settings;
 	},
 };
 
@@ -1170,6 +1192,8 @@ registerWebProxyRoutes(app, { log: (text) => logger.warn(text) });
 registerClientLogRoutes(app, logger);
 // 语音设置的宿主侧副本：手机 / 电脑 / 换浏览器共用一套（见 voice-settings-routes.ts）
 registerVoiceSettingsRoutes(app, { dataDir: config.dataDir, logger });
+// 工作台全量设置 REST API（/api/settings、/api/settings/schema、/api/settings/reset）
+registerSettingsRoutes(app, { port: () => settingsToolPort });
 // 引擎装没装 / 点一下装（ADR-0052）：只读查询 + 用户点了才装的安装接口
 registerEngineRoutes(app, { dataDir: config.dataDir, log: logger });
 

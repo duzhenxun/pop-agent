@@ -32,7 +32,7 @@ import {
 	type TerminalMeta,
 	type UiMessage,
 } from "../protocol.js";
-import { DEFAULT_ENABLED_ENGINES } from "../session/settings.js";
+import { cloneClientPrefs, DEFAULT_ENABLED_ENGINES } from "../session/settings.js";
 import { cleanHandoffTitle } from "../session/handoff-store.js";
 import { isOutdated } from "../util/upstream-version.js";
 import { isDesktopMode } from "../util/desktop.js";
@@ -160,6 +160,7 @@ export function createServerState(
 			thinkCount: 5,
 			thinkTimeoutSec: 10,
 			appearance: null,
+			clientPrefs: null,
 		},
 		actionsByConversation: {},
 		conversations: [],
@@ -431,6 +432,7 @@ export function buildSnapshot(
 			defaultModels: { ...state.settings.defaultModels },
 			enabledEngines: [...(state.settings.enabledEngines ?? [])],
 			appearance: state.settings.appearance ? { ...state.settings.appearance } : null,
+			clientPrefs: state.settings.clientPrefs ? cloneClientPrefs(state.settings.clientPrefs) : null,
 			sessionPrefs: {
 				pinned: [...state.settings.sessionPrefs.pinned],
 				archived: [...state.settings.sessionPrefs.archived],

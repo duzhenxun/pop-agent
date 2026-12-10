@@ -8,9 +8,15 @@
  *
  * 只开**面板**，不带别的东西：真正的开关逻辑仍然只有 App 那一处。
  */
+import type { SettingsTabId } from "./settings-tabs.ts";
+
 export type OpenablePanel = "voice" | "settings" | "bug" | "prompts" | "remote";
 
 const EVENT = "pop-agent:open-panel";
+const SETTINGS_TAB_EVENT = "pop-agent:settings-tab";
+
+/** 设置面板尚未挂载时暂存目标页签，待挂载时一次性消费 */
+let pendingSettingsTab: SettingsTabId | null = null;
 
 /** 请 App 把某个面板打开（voice = 顶栏那颗「语音」，settings = 设置） */
 export function requestOpenPanel(panel: OpenablePanel): void {
@@ -25,4 +31,30 @@ export function onOpenPanelRequest(callback: (panel: OpenablePanel) => void): ()
 	const onCustom = (event: Event) => callback((event as CustomEvent<OpenablePanel>).detail);
 	window.addEventListener(EVENT, onCustom);
 	return () => window.removeEventListener(EVENT, onCustom);
+}
+
+/** 请求将设置面板切换到指定页签（如语言 / 快捷键 / 主题），同时兼容面板已打开与尚未挂载两种情况 */
+export function requestSettingsTab(tab: SettingsTabId): void {
+	pendingSettingsTab = tab;
+	try {
+		window.dispatchEvent(new CustomEvent<SettingsTabId>(SETTINGS_TAB_EVENT, { detail: tab }));
+	} catch {
+		// ignore
+	}
+}
+
+export function consumePendingSettingsTab(): SettingsTabId | null {
+	const next = pendingSettingsTab;
+	pendingSettingsTab = null;
+	return next;
+}
+
+export function onSettingsTabRequest(callback: (tab: SettingsTabId) => void): () => void {
+	const onCustom = (event: Event) => {
+		const tab = (event as CustomEvent<SettingsTabId>).detail;
+		pendingSettingsTab = null;
+		callback(tab);
+	};
+	window.addEventListener(SETTINGS_TAB_EVENT, onCustom);
+	return () => window.removeEventListener(SETTINGS_TAB_EVENT, onCustom);
 }

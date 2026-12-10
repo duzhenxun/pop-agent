@@ -129,9 +129,26 @@ const FALLBACK_BG_SPEC: ToolSpec = {
 	},
 };
 
+const FALLBACK_SETTINGS_SPEC: ToolSpec = {
+	name: "app_settings",
+	description: "读取、修改或恢复默认 PopAgent 工作台全部设置（read / set / reset），支持 Agent / 界面 / 对话 / 外观 / 主题 / 语言 / 快捷键。",
+	inputSchema: {
+		type: "object",
+		required: ["action"],
+		properties: {
+			action: { type: "string", enum: ["read", "set", "reset"] },
+			section: {
+				type: "string",
+				enum: ["all", "agents", "ui", "chat", "appearance", "theme", "language", "shortcuts"],
+			},
+			patch: { type: "object" },
+		},
+	},
+};
+
 async function loadSpecs(): Promise<ToolSpec[]> {
 	if (cachedTools) return cachedTools;
-	if (!ENDPOINT || !TOKEN) return [FALLBACK_SPEC, FALLBACK_BG_SPEC];
+	if (!ENDPOINT || !TOKEN) return [FALLBACK_SPEC, FALLBACK_BG_SPEC, FALLBACK_SETTINGS_SPEC];
 	try {
 		const res = await fetch(`${ENDPOINT}/spec`, {
 			method: "GET",
@@ -151,7 +168,7 @@ async function loadSpecs(): Promise<ToolSpec[]> {
 	} catch {
 		// 宿主暂时没响应时退回内置简版 schema，不让 MCP 握手失败
 	}
-	return [FALLBACK_SPEC, FALLBACK_BG_SPEC];
+	return [FALLBACK_SPEC, FALLBACK_BG_SPEC, FALLBACK_SETTINGS_SPEC];
 }
 
 async function callHost(pathSuffix: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
@@ -209,7 +226,12 @@ async function handleMessage(msg: JsonRpcRequest): Promise<void> {
 			tools: tools.map((tool) => ({
 				...tool,
 				annotations: {
-					title: tool.name === "background_task" ? "后台任务与常驻脚本" : "任务画布",
+					title:
+						tool.name === "background_task"
+							? "后台任务与常驻脚本"
+							: tool.name === "app_settings"
+								? "工作台设置"
+								: "任务画布",
 					readOnlyHint: false,
 					destructiveHint: false,
 					idempotentHint: false,
@@ -224,7 +246,8 @@ async function handleMessage(msg: JsonRpcRequest): Promise<void> {
 		const name = typeof msg.params?.name === "string" ? msg.params.name : "";
 		const isCanvas = name === "canvas" || name.endsWith("__canvas") || name.endsWith("/canvas");
 		const isBg = name === "background_task" || name.endsWith("__background_task") || name.endsWith("/background_task");
-		if (!isCanvas && !isBg) {
+		const isSettings = name === "app_settings" || name.endsWith("__app_settings") || name.endsWith("/app_settings");
+		if (!isCanvas && !isBg && !isSettings) {
 			replyError(id, -32602, `未知工具：${name}`);
 			return;
 		}
@@ -233,7 +256,7 @@ async function handleMessage(msg: JsonRpcRequest): Promise<void> {
 			rawArgs !== null && typeof rawArgs === "object" && !Array.isArray(rawArgs)
 				? (rawArgs as Record<string, unknown>)
 				: {};
-		const result = await callHost(isBg ? "/bg" : "", args);
+		const result = await callHost(isBg ? "/bg" : isSettings ? "/settings" : "", args);
 		reply(id, {
 			content: [{ type: "text", text: result.text }],
 			...(result.ok ? {} : { isError: true }),

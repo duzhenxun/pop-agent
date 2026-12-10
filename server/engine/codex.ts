@@ -40,6 +40,7 @@ import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { AcpMcpStdioServer } from "../mcp/canvas-mcp-bridge.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
+import { SETTINGS_AGENT_GUIDANCE } from "../session/settings-tool.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { ensureCodexProject } from "./codex-sessions.js";
@@ -512,7 +513,7 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 		[
 			NARRATE_GUIDANCE,
 			suggestionGuidance(options.thinkCount?.() ?? null),
-			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE, SETTINGS_AGENT_GUIDANCE] : []),
 			codexSubagentGuidance({ enabled: plan.enabled, profiles: plan.profiles }),
 		]
 			.filter((part): part is string => part !== null)

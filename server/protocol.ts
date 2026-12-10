@@ -269,6 +269,7 @@ export type SessionStats = {
 
 export type {
 	AppearanceView,
+	ClientPrefsView,
 	ProjectPrefs,
 	PromptTemplate,
 	QuickPhrase,

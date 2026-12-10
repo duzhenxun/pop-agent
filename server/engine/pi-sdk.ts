@@ -35,6 +35,7 @@ import { createPiSubagents } from "./pi-subagents.js";
 import { makeSubagentToolExtension } from "./pi-subagent-tool.js";
 import { makeCronToolExtension } from "./pi-cron-tool.js";
 import { makeAppearanceToolExtension } from "./pi-appearance-tool.js";
+import { makeSettingsToolExtension } from "./pi-settings-tool.js";
 import { makeCanvasToolExtension } from "./pi-canvas-tool.js";
 import { makeBackgroundTaskToolExtension } from "./pi-bg-tool.js";
 import { enabledSubagentSpecs, readSubagentSettings } from "../subagents/profile-store.js";
@@ -93,6 +94,8 @@ type PiSdkEngineOptions = {
 	 * 同样惰性：宿主设置存储先建、会话后建。
 	 */
 	appearance?: () => import("../session/appearance.js").AppearancePort | null;
+	/** 会话里的 `app_settings` 工具：在聊天里读/改工作台全部 7 个页签的设置 */
+	settings?: () => import("../session/settings-tool.js").SettingsToolPort | null;
 	/**
 	 * 会话里的 `canvas` 工具：把「接下来要做什么」画到右侧画布上。
 	 * 画布是按会话存的，所以除了端口还要把 conversationId 递进去。
@@ -733,6 +736,9 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		}
 		if (!readOnly && sessionId !== PREWARM_ID && options.appearance) {
 			extensionFactories.push(makeAppearanceToolExtension({ port: options.appearance }));
+		}
+		if (!readOnly && sessionId !== PREWARM_ID && options.settings) {
+			extensionFactories.push(makeSettingsToolExtension({ port: options.settings }));
 		}
 		if (!readOnly && sessionId !== PREWARM_ID && options.canvas) {
 			extensionFactories.push(makeCanvasToolExtension({ port: options.canvas, conversationId: sessionId }));

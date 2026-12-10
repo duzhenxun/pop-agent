@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import type { Language } from "./language.ts";
+import { formatCombo, isMacPlatform, parseCombo, type ShortcutMap } from "./shortcuts.ts";
 
 export type DesktopUpdateState =
 	| "idle"
@@ -34,8 +35,105 @@ type TauriInternals = {
 
 const UPDATE_EVENT = "popagent:desktop-update";
 export const DESKTOP_ZOOM_EVENT = "popagent:desktop-zoom";
+export const DESKTOP_MENU_EVENT = "popagent:desktop-menu";
 
 export type DesktopZoomAction = "in" | "out" | "reset";
+export type DesktopUpgradeMode = "tauri" | "desktop-browser" | "terminal";
+
+export const DESKTOP_MENU_PANELS = [
+	"models",
+	"skills",
+	"prompts",
+	"push",
+	"plugins",
+	"mcp",
+	"voice",
+	"agents",
+	"cron",
+	"computer",
+	"uploads",
+	"shares",
+	"remote",
+	"bug",
+	"settings",
+] as const;
+
+export type DesktopMenuPanel = (typeof DESKTOP_MENU_PANELS)[number];
+
+export const DESKTOP_MENU_SHORTCUTS = [
+	"newChat",
+	"newProject",
+	"tempChat",
+	"settings",
+	"toggleRight",
+	"projects",
+	"toggleLeft",
+	"files",
+	"canvas",
+	"terminal",
+	"contentSearch",
+	"commandPalette",
+	"toggleMic",
+	"pauseSpeech",
+	"stopSpeech",
+	"cheatSheet",
+	"stopTurn",
+] as const;
+
+export type DesktopMenuShortcutId = (typeof DESKTOP_MENU_SHORTCUTS)[number];
+
+export const DESKTOP_SETTINGS_TABS = [
+	"agents",
+	"ui",
+	"general",
+	"appearance",
+	"theme",
+	"language",
+	"shortcuts",
+] as const;
+
+export type DesktopSettingsTab = (typeof DESKTOP_SETTINGS_TABS)[number];
+
+export type DesktopMenuAction =
+	| { kind: "panel"; panel: DesktopMenuPanel }
+	| { kind: "shortcut"; id: DesktopMenuShortcutId }
+	| { kind: "settings"; tab: DesktopSettingsTab };
+
+const DESKTOP_MENU_PANEL_SET = new Set<string>(DESKTOP_MENU_PANELS);
+const DESKTOP_MENU_SHORTCUT_SET = new Set<string>(DESKTOP_MENU_SHORTCUTS);
+const DESKTOP_SETTINGS_TAB_SET = new Set<string>(DESKTOP_SETTINGS_TABS);
+
+/** 解析 Rust 顶栏菜单发来的 `popagent:desktop-menu` 事件负载 */
+export function parseDesktopMenuAction(detail: unknown): DesktopMenuAction | null {
+	if (!detail || typeof detail !== "object") return null;
+	const raw = (detail as { action?: unknown }).action;
+	if (typeof raw !== "string") return null;
+	if (raw.startsWith("settings:")) {
+		const tab = raw.slice("settings:".length);
+		return DESKTOP_SETTINGS_TAB_SET.has(tab) ? { kind: "settings", tab: tab as DesktopSettingsTab } : null;
+	}
+	if (raw.startsWith("panel:")) {
+		const panel = raw.slice("panel:".length);
+		return DESKTOP_MENU_PANEL_SET.has(panel) ? { kind: "panel", panel: panel as DesktopMenuPanel } : null;
+	}
+	if (raw.startsWith("shortcut:")) {
+		const id = raw.slice("shortcut:".length);
+		return DESKTOP_MENU_SHORTCUT_SET.has(id) ? { kind: "shortcut", id: id as DesktopMenuShortcutId } : null;
+	}
+	return null;
+}
+
+/**
+ * 决定新会话「↑ 有新版 · 点此升级」的升级通道：
+ * - Tauri 桌面壳内：始终走桌面原生更新器（绝不开终端跑 npm）；
+ * - 外部浏览器连桌面 App 后端：引导回桌面 App 或发布页（同样不开终端跑 npm）；
+ * - CLI / 独立网页版：在底部终端执行 npm 升级命令。
+ */
+export function resolveUpgradeMode(env: { tauriAvailable: boolean; serverDesktop: boolean }): DesktopUpgradeMode {
+	if (env.tauriAvailable) return "tauri";
+	if (env.serverDesktop) return "desktop-browser";
+	return "terminal";
+}
 
 function tauriInvoke(): TauriInternals["invoke"] | null {
 	if (typeof window === "undefined") return null;
@@ -71,6 +169,85 @@ export async function desktopOpenUrl(url: string): Promise<boolean> {
 	}
 }
 
+export type DesktopMenuShortcutBinding = {
+	accelerator: string | null;
+	labelSuffix: string | null;
+};
+
+/**
+ * 将 `shortcuts.ts` 的规范组合键（如 `Mod+K`、`Ctrl+Backquote`、`Alt+L`）
+ * 转成 Tauri v2 (`muda`) 原生菜单 accelerator 字符串。
+ * 单修饰键（如 `RightMod`）或区分左右修饰键的绑定返回 null，避免系统菜单抢键或丢左右侧语义。
+ */
+export function comboToTauriAccelerator(combo: string | null | undefined): string | null {
+	const parsed = parseCombo(combo);
+	if (!parsed) return null;
+	if (parsed.key === "" || parsed.modRight || parsed.altRight) return null;
+	const parts: string[] = [];
+	if (parsed.mod) parts.push("CmdOrCtrl");
+	if (parsed.ctrl) parts.push("Control");
+	if (parsed.shift) parts.push("Shift");
+	if (parsed.alt) parts.push("Alt");
+	parts.push(parsed.key);
+	return parts.join("+");
+}
+
+/**
+ * 为桌面顶栏菜单构造所有可同步动作的快捷键展示数据：
+ * - `paused = true`（正在录制新快捷键时）：临时清掉原生 accelerator，避免按旧键被系统菜单截胡；
+ * - `toggleMic`（支持长按说话）以及单修饰键/右修饰键：改用菜单文案后缀（如 `（右 ⌘）`），保留 WebView 原始 keydown/keyup。
+ */
+export function buildDesktopMenuShortcutBindings(
+	map: Partial<ShortcutMap>,
+	options: { mac?: boolean; paused?: boolean } = {},
+): Record<string, DesktopMenuShortcutBinding> {
+	const mac = options.mac ?? isMacPlatform();
+	const paused = options.paused === true;
+	const out: Record<string, DesktopMenuShortcutBinding> = {};
+	for (const id of DESKTOP_MENU_SHORTCUTS) {
+		const combo = map[id] ?? null;
+		if (!combo) {
+			out[id] = { accelerator: null, labelSuffix: null };
+			continue;
+		}
+		const accel = id === "toggleMic" ? null : comboToTauriAccelerator(combo);
+		if (accel) {
+			out[id] = { accelerator: paused ? null : accel, labelSuffix: null };
+		} else {
+			out[id] = { accelerator: null, labelSuffix: formatCombo(combo, mac) };
+		}
+	}
+	return out;
+}
+
+let lastSyncedShortcuts: ShortcutMap | null = null;
+let shortcutPauseCount = 0;
+
+async function pushDesktopMenuShortcuts(): Promise<void> {
+	const invoke = tauriInvoke();
+	if (!invoke || !lastSyncedShortcuts) return;
+	const bindings = buildDesktopMenuShortcutBindings(lastSyncedShortcuts, {
+		paused: shortcutPauseCount > 0,
+	});
+	try {
+		await invoke("desktop_sync_menu_shortcuts", { bindings });
+	} catch {
+		// 旧版壳没有该命令时静默忽略
+	}
+}
+
+/** 将当前快捷键配置同步到 Tauri 原生顶栏菜单（修改/清空/恢复默认时即时更新） */
+export async function syncDesktopMenuShortcuts(map: ShortcutMap): Promise<void> {
+	lastSyncedShortcuts = map;
+	await pushDesktopMenuShortcuts();
+}
+
+/** 录制新快捷键期间临时暂停原生菜单 accelerator，退出录制后自动恢复 */
+export function setDesktopMenuShortcutsPaused(paused: boolean): void {
+	shortcutPauseCount = paused ? shortcutPauseCount + 1 : Math.max(0, shortcutPauseCount - 1);
+	void pushDesktopMenuShortcuts();
+}
+
 export async function fetchDesktopUpdateStatus(): Promise<DesktopUpdateInfo | null> {
 	const invoke = tauriInvoke();
 	if (!invoke) return null;
@@ -91,6 +268,34 @@ export async function installDesktopUpdateAndRestart(): Promise<void> {
 	const invoke = tauriInvoke();
 	if (!invoke) throw new Error("当前不在桌面 App 环境中");
 	await invoke("desktop_install_and_restart");
+}
+
+export type DesktopUpgradeTriggerResult =
+	| { mode: "unavailable" }
+	| { mode: "dialog" }
+	| { mode: "restarting"; info: DesktopUpdateInfo }
+	| { mode: "checked"; info: DesktopUpdateInfo | null };
+
+/**
+ * 触发与桌面 App 菜单栏「检查更新…」一致的原生更新弹窗。
+ * 若运行在尚未暴露 `desktop_show_upgrade_dialog` 的旧版桌面壳内，
+ * 自动降级调用已有的 `desktop_update_status` / `desktop_check_update` / `desktop_install_and_restart`（仍绝不开终端）。
+ */
+export async function openDesktopUpgradeDialog(): Promise<DesktopUpgradeTriggerResult> {
+	const invoke = tauriInvoke();
+	if (!invoke) return { mode: "unavailable" };
+	try {
+		await invoke("desktop_show_upgrade_dialog");
+		return { mode: "dialog" };
+	} catch {
+		const status = await fetchDesktopUpdateStatus();
+		if (status?.state === "ready") {
+			await installDesktopUpdateAndRestart();
+			return { mode: "restarting", info: status };
+		}
+		const checked = await triggerDesktopCheckUpdate();
+		return { mode: "checked", info: checked };
+	}
 }
 
 /** 清理 Markdown 粗体/行内代码/链接标记，用于浮层里的简洁要点列表 */

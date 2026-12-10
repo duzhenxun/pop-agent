@@ -77,6 +77,8 @@ import { LANGUAGES, type Language } from "../language.ts";
 import { PanelIcon } from "./PanelIcon.tsx";
 import { SettingsTabStrip } from "./SettingsTabStrip.tsx";
 import { defaultSettingsTab, useSettingsTabOrder, type SettingsTabId } from "../settings-tabs.ts";
+import { consumePendingSettingsTab, onSettingsTabRequest } from "../open-panel.ts";
+import { setDesktopMenuShortcutsPaused } from "../desktop-updater.ts";
 import { ShortcutsPane } from "./ShortcutsPane.tsx";
 
 /** 上面那串占位示例的英文（三行示例，分行和中文那串一一对应） */
@@ -124,8 +126,9 @@ export function SettingsPanel() {
 	 * 初始 state 用惰性求值读一次存储；之后拖拽改了顺序也不强行跳页 ——
 	 * 用户正在看的那一页不能因为排序而自己跑掉，只有在下次打开时才会停在新的第一页。
 	 */
-	const [tab, setTab] = useState<SettingsTab>(defaultSettingsTab);
+	const [tab, setTab] = useState<SettingsTab>(() => consumePendingSettingsTab() ?? defaultSettingsTab());
 	const [order, setOrder] = useSettingsTabOrder();
+	useEffect(() => onSettingsTabRequest((next) => setTab(next)), []);
 	const t = useT();
 	/** 标签文案（顺序由 `order` 决定，见 `settings-tabs.ts`） */
 	const labels: Record<SettingsTab, string> = {
@@ -784,6 +787,7 @@ function ComposerSettings() {
 
 	useEffect(() => {
 		if (!recordingId) return;
+		setDesktopMenuShortcutsPaused(true);
 		let loneCode: string | null = null;
 		const apply = (combo: string): void => {
 			if (isReservedCombo(combo)) {
@@ -845,6 +849,7 @@ function ComposerSettings() {
 		window.addEventListener("keyup", onKeyUp, true);
 		window.addEventListener("pointerdown", onPointerDown, true);
 		return () => {
+			setDesktopMenuShortcutsPaused(false);
 			window.removeEventListener("keydown", onKey, true);
 			window.removeEventListener("keyup", onKeyUp, true);
 			window.removeEventListener("pointerdown", onPointerDown, true);

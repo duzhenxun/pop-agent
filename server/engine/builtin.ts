@@ -51,6 +51,8 @@ export function createBuiltinEngineRegistry(options: {
 	cron?: () => import("../cron/tool.js").CronToolPort | null;
 	/** 外观字号工具（ADR-0050）：只给 pi（工具是 SDK 的扩展点） */
 	appearance?: () => import("../session/appearance.js").AppearancePort | null;
+	/** 全量设置工具：pi 走内置扩展；ACP 引擎走 `acpMcpServers` 挂载的 `pop-canvas` MCP */
+	settings?: () => import("../session/settings-tool.js").SettingsToolPort | null;
 	/** 画布工具：pi 走内置扩展；ACP 引擎走 `acpMcpServers` 挂载的 `pop-canvas` MCP */
 	canvas?: () => import("../session/canvas.js").CanvasPort | null;
 	/** 后台任务与常驻脚本工具：pi 走内置扩展；ACP 引擎走 `acpMcpServers` */
@@ -121,6 +123,7 @@ export function createBuiltinEngineRegistry(options: {
 					...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
 					...(options.cron ? { cron: options.cron } : {}),
 					...(options.appearance ? { appearance: options.appearance } : {}),
+					...(options.settings ? { settings: options.settings } : {}),
 					...(options.canvas ? { canvas: options.canvas } : {}),
 					...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
 				}),

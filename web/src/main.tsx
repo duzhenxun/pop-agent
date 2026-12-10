@@ -55,7 +55,29 @@ if (!container) throw new Error("缺少 #root 容器");
  * 里抛的错不经过 React，只会冒到 window —— 那些错往往就是「点了没反应 / 界面状态乱了」的真凶。
  * 这里统一记进 localStorage（`pop-agent.last-crash`），下次白屏至少还有现场可查。
  */
+let bootSplashDismissed = false;
+function dismissBootSplash(immediate = false): void {
+	if (bootSplashDismissed) return;
+	bootSplashDismissed = true;
+	const el = document.getElementById("boot-splash");
+	const style = document.getElementById("boot-splash-style");
+	if (!el) return;
+	if (immediate) {
+		el.remove();
+		style?.remove();
+		return;
+	}
+	requestAnimationFrame(() => {
+		el.classList.add("is-done");
+		window.setTimeout(() => {
+			el.remove();
+			style?.remove();
+		}, 240);
+	});
+}
+
 window.addEventListener("error", (event) => {
+	dismissBootSplash(true);
 	saveCrashReport(event.error ?? event.message);
 });
 window.addEventListener("unhandledrejection", (event) => {
@@ -63,7 +85,7 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 const root = createRoot(container);
-const boot = () =>
+const boot = () => {
 	root.render(
 		<StrictMode>
 			{/* 边界包在 App 外面：render 里抛一次错就会整棵卸载（= 白屏），必须有人接住 */}
@@ -72,6 +94,8 @@ const boot = () =>
 			</ErrorBoundary>
 		</StrictMode>,
 	);
+	dismissBootSplash();
+};
 
 // 语言：首次进入跟着浏览器的首选语言走（见 language.ts 的 `detectLanguage`）。
 // 这里先把 `<html lang>` 对齐（index.html 里写死的是 zh-CN），

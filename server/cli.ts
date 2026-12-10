@@ -536,10 +536,6 @@ async function main(): Promise<void> {
 		delete process.env.POP_AGENT_WEB_DIST;
 		delete process.env.POP_AGENT_VERSION;
 	}
-	// 桌面 App（ADR-0051）：壳把 node/npm/npx 打进包里并指向 POP_AGENT_RUNTIME_DIR，
-	// 这里把它前置进 PATH。必须赶在**任何子进程**之前 —— 后面自己会被 detach 重起、
-	// 也会 spawn 引擎，子进程一律自然继承。非桌面模式下是空操作。
-	applyDesktopEnv();
 	// 旧目录（~/.pop-agent）→ 新目录（~/.pop-agent）：搬的是密码/订阅/设置/日志/锁
 	migrateLegacyDataDir({ dataDir: dataDir(), log: (line) => console.log(line) });
 	// 只有 `-P/--password` 算「显式改密码」：它会写进 `<dataDir>/password`，
@@ -549,6 +545,13 @@ async function main(): Promise<void> {
 	const explicitPassword = (parsed.password ?? "").trim();
 	// 命令行没给的：用数据目录里存的那份补上（远程密码忘了带 = 远程直接 403，踩过）
 	await applyStoredOptions(process.env, dataDir());
+
+	// 默认 start 命中「已有实例在跑」时直接秒级复用退出，不必再做桌面 PATH 补全或裁剪 node-pty
+	if (parsed.command === "start" && (await detectRunning(parsed.open))) return;
+
+	// 桌面 App（ADR-0051）：壳把 node/npm/npx 打进包里并指向 POP_AGENT_RUNTIME_DIR，
+	// 这里把它前置进 PATH（走本地缓存 + 后台异步刷新，绝不阻塞冷启动）。
+	applyDesktopEnv();
 
 	if (parsed.command === "status") {
 		await showStatus({ dataDir: dataDir(), probeHost: probeHostOf() });
@@ -589,8 +592,8 @@ async function main(): Promise<void> {
 		console.log(`[pop-agent] node-pty 已裁掉 ${pruned.removed} 个无关平台的预编译产物（保留 ${pruned.keep}）`);
 	}
 
-	// start / restart：先确认不是「已经在跑了」（两个命令名共用这一处检测）
-	if (await detectRunning(parsed.open)) return;
+	// restart：确认旧进程已经停干净、没有另一个实例抢先起来（start 在前面已经快速检测过）
+	if (parsed.command !== "start" && (await detectRunning(parsed.open))) return;
 
 	// 真的要起了，才问「要不要升级」（已经在跑的那一路上面就返回了，不该再打扰）。
 	// restart 路径刚刚问过：offerUpgrade 记住结果，这里不会第二次打断你。

@@ -115,8 +115,8 @@
 .newchat-brand-text {
 	display: flex;
 	flex-direction: column;
-	/* 标题在左、版本号居中放在它正下方（对齐全靠这两行的容器，别再让它贴左边） */
-	align-items: center;
+	/* 左对齐紧贴 logo 图标：避免下方「开源项目 + 版本号 + 升级胶囊」拉宽时把标题推离图标 */
+	align-items: flex-start;
 	gap: 1px;
 	min-width: 0;
 }
@@ -136,7 +136,7 @@
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	text-align: center;
+	text-align: left;
 	max-width: 100%;
 }
 

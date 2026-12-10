@@ -16,10 +16,10 @@
  * 网页访问、密码、局域网、`server.lock` 单实例复用全都照旧 —— 别人用 `pop` 起、App 起的
  * 是同一种进程，谁先起谁占锁。
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
 
 type EnvLike = Record<string, string | undefined>;
 
@@ -27,6 +27,10 @@ type EnvLike = Record<string, string | undefined>;
 const DESKTOP_FLAG_ENV = "POP_AGENT_APP";
 /** 内置运行时目录（可给多个，按平台路径分隔符分隔；前面的优先） */
 const RUNTIME_DIR_ENV = "POP_AGENT_RUNTIME_DIR";
+/** 跨进程/跨模块幂等标记：避免 cli.ts → index.ts 两段启动重复跑登录 shell */
+const SHELL_PATH_APPLIED_ENV = "POP_AGENT_SHELL_PATH_APPLIED";
+const SHELL_PATH_CACHE_FILE = "shell-path-cache.json";
+const SHELL_PATH_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 
@@ -169,26 +173,12 @@ export function withRuntimeEnv(
  * 除了内置运行时，还会把**用户登录 shell 的 PATH** 合进来（见 `loginShellPathDirs`）。
  * 返回值给启动日志用（打印「运行时来自哪」比让人猜要值钱）。
  */
-export function applyDesktopEnv(
-	env: NodeJS.ProcessEnv = process.env,
-	options: {
-		platform?: NodeJS.Platform;
-		exists?: (path: string) => boolean;
-		/** 测的时候注入：不真的去起登录 shell */
-		shellPath?: string[] | null;
-	} = {},
-): { applied: boolean; dirs: string[]; fromShell: string[] } {
-	if (!isDesktopMode(env)) return { applied: false, dirs: [], fromShell: [] };
-	const platform = options.platform ?? process.platform;
-	const runtime = runtimeBinDirs(env, options);
-	// 用户自己的命令（codex / claude / nvm 装的东西）也要能找到：App 从 Finder 起时 PATH 很窄
-	const fromShell =
-		options.shellPath !== undefined
-			? options.shellPath
-			: loginShellPathDirs(env, { ...options, platform });
-	const shellDirs = fromShell ?? [];
-	const dirs = [...runtime, ...shellDirs];
-	if (dirs.length === 0) return { applied: false, dirs: [], fromShell: shellDirs };
+function mergeDesktopPath(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform,
+	runtime: string[],
+	shellDirs: string[],
+): void {
 	const key = env.PATH !== undefined ? "PATH" : env.Path !== undefined ? "Path" : "PATH";
 	// 运行时在前的顺序是故意的：`node` 必须是包里那颗；用户命令靠后面的 shell 目录补上
 	const merged: string[] = [];
@@ -202,6 +192,142 @@ export function applyDesktopEnv(
 	for (const dir of shellDirs) push(dir);
 	for (const dir of (env.PATH ?? env.Path ?? "").split(pathSeparator(platform))) push(dir);
 	env[key] = merged.join(pathSeparator(platform));
+}
+
+function shellPathCacheFile(env: EnvLike, home: string): string {
+	const custom = env.POP_AGENT_DATA_DIR?.trim();
+	const dir = custom && custom !== "" ? custom : join(home, ".pop-agent");
+	return join(dir, SHELL_PATH_CACHE_FILE);
+}
+
+function readShellPathCache(file: string, shell: string): { dirs: string[]; fresh: boolean } | null {
+	try {
+		const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+			shell?: unknown;
+			dirs?: unknown;
+			updatedAt?: unknown;
+		};
+		if (parsed.shell !== shell || !Array.isArray(parsed.dirs)) return null;
+		const dirs = parsed.dirs.filter((d): d is string => typeof d === "string" && d.trim() !== "");
+		if (dirs.length === 0) return null;
+		const updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0;
+		const fresh = Date.now() - updatedAt < SHELL_PATH_CACHE_TTL_MS;
+		return { dirs, fresh };
+	} catch {
+		return null;
+	}
+}
+
+function writeShellPathCache(file: string, shell: string, dirs: string[]): void {
+	try {
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(
+			file,
+			`${JSON.stringify({ shell, dirs, updatedAt: Date.now() }, null, 2)}\n`,
+			"utf8",
+		);
+	} catch {
+		// 缓存写失败不影响正常运行
+	}
+}
+
+let shellRefreshStarted = false;
+
+/** 后台异步刷新登录 shell PATH（绝不阻塞启动，且 .unref() 不拖住短生命周期命令退出） */
+function refreshLoginShellPathAsync(params: {
+	env: NodeJS.ProcessEnv;
+	shell: string;
+	cacheFile: string;
+	platform: NodeJS.Platform;
+	runtime: string[];
+}): void {
+	if (shellRefreshStarted) return;
+	shellRefreshStarted = true;
+	try {
+		const child = spawn(
+			params.shell,
+			["-lic", `printf '%s' "${SHELL_PATH_MARKER}$PATH"`],
+			{ stdio: ["ignore", "pipe", "ignore"] },
+		);
+		let out = "";
+		child.stdout?.setEncoding("utf8");
+		child.stdout?.on("data", (chunk: string) => {
+			if (out.length < 32_768) out += chunk;
+		});
+		const timer = setTimeout(() => {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// ignore
+			}
+		}, SHELL_TIMEOUT_MS);
+		timer.unref?.();
+		child.on("close", () => {
+			clearTimeout(timer);
+			const at = out.lastIndexOf(SHELL_PATH_MARKER);
+			if (at < 0) return;
+			const raw = out.slice(at + SHELL_PATH_MARKER.length).trim();
+			const dirs = raw
+				.split(pathSeparator(params.platform))
+				.map((dir) => dir.trim())
+				.filter((dir) => dir !== "");
+			if (dirs.length === 0) return;
+			writeShellPathCache(params.cacheFile, params.shell, dirs);
+			mergeDesktopPath(params.env, params.platform, params.runtime, dirs);
+		});
+		child.on("error", () => {
+			clearTimeout(timer);
+		});
+		child.unref();
+	} catch {
+		// 后台探测失败静默回退到 fallbackBinDirs
+	}
+}
+
+export function applyDesktopEnv(
+	env: NodeJS.ProcessEnv = process.env,
+	options: {
+		platform?: NodeJS.Platform;
+		exists?: (path: string) => boolean;
+		/** 测的时候注入：不真的去起登录 shell */
+		shellPath?: string[] | null;
+		/** 测的时候注入：关闭后台异步刷新 */
+		skipAsyncRefresh?: boolean;
+	} = {},
+): { applied: boolean; dirs: string[]; fromShell: string[] } {
+	if (!isDesktopMode(env)) return { applied: false, dirs: [], fromShell: [] };
+	const platform = options.platform ?? process.platform;
+	const runtime = runtimeBinDirs(env, options);
+
+	let shellDirs: string[] = [];
+	if (options.shellPath !== undefined) {
+		shellDirs = options.shellPath ?? [];
+	} else if (platform !== "win32" && env[SHELL_PATH_APPLIED_ENV] !== "1") {
+		// 先用磁盘缓存 + 常见兜底目录立即放行（< 1ms），绝不让 `zsh -lic` 同步卡死冷启动 2~5 秒；
+		// 同时后台异步跑一次登录 shell，刷新缓存并把新发现的目录合并进当前进程 PATH。
+		const home = env.HOME ?? homedir();
+		const shell = env.SHELL ?? "/bin/zsh";
+		const cacheFile = shellPathCacheFile(env, home);
+		const cached = readShellPathCache(cacheFile, shell);
+		const dedup: string[] = [];
+		const push = (dir: string) => {
+			const trimmed = dir.trim();
+			if (trimmed === "") return;
+			if (dedup.some((existing) => sameDir(existing, trimmed, platform))) return;
+			dedup.push(trimmed);
+		};
+		for (const dir of cached?.dirs ?? []) push(dir);
+		for (const dir of fallbackBinDirs(home, platform)) push(dir);
+		shellDirs = dedup;
+		env[SHELL_PATH_APPLIED_ENV] = "1";
+		if (!options.skipAsyncRefresh && !cached?.fresh) {
+			refreshLoginShellPathAsync({ env, shell, cacheFile, platform, runtime });
+		}
+	}
+
+	const dirs = [...runtime, ...shellDirs];
+	if (dirs.length === 0) return { applied: false, dirs: [], fromShell: shellDirs };
+	mergeDesktopPath(env, platform, runtime, shellDirs);
 	return { applied: true, dirs: runtime, fromShell: shellDirs };
 }
 

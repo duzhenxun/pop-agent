@@ -178,7 +178,7 @@ export async function getComputerStatus(options?: {
 						downloadUrl: helperDownloadUrl(env, "darwin"),
 						requiresRightClickOpen: true,
 						steps: [
-							"下载 Agent Computer.zip，解压后把 Agent Computer.app 拖进「应用程序」",
+							"下载 Agent-Computer.zip，解压后把 Agent Computer.app 拖进「应用程序」",
 							"第一次双击会被系统拦下（没有开发者签名）：到「系统设置 → 隐私与安全性」，在下方点「仍要打开」再确认一次。新版 macOS 已经不再允许用「右键 → 打开」跳过这一步",
 							"打开后按窗口提示勾上「辅助功能」和「屏幕录制」；要用语音输入，再给「麦克风」与「语音识别」",
 						],

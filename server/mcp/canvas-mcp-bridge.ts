@@ -26,6 +26,14 @@ import {
 	executeCanvasAction,
 	type CanvasActionParams,
 } from "../session/canvas-exec.js";
+import {
+	executeSettingsAction,
+	SETTINGS_TOOL_DESCRIPTION,
+	SETTINGS_TOOL_JSON_SCHEMA,
+	SETTINGS_TOOL_NAME,
+	type SettingsActionParams,
+	type SettingsToolPort,
+} from "../session/settings-tool.js";
 
 export type AcpMcpStdioServer = {
 	name: string;
@@ -61,6 +69,7 @@ export function createCanvasMcpBridge(options: {
 	port: () => number;
 	canvasPort: () => CanvasPort | null;
 	backgroundTasksPort?: () => BackgroundTaskPort | null;
+	settingsPort?: () => SettingsToolPort | null;
 	workspaceOf?: (conversationId: string) => string;
 }): CanvasMcpBridge {
 	const token = randomBytes(32).toString("hex");
@@ -101,6 +110,13 @@ export function createCanvasMcpBridge(options: {
 						name: "background_task",
 						description: BACKGROUND_TASK_TOOL_DESCRIPTION,
 						inputSchema: BACKGROUND_TASK_TOOL_JSON_SCHEMA,
+					});
+				}
+				if (options.settingsPort) {
+					tools.push({
+						name: SETTINGS_TOOL_NAME,
+						description: SETTINGS_TOOL_DESCRIPTION,
+						inputSchema: SETTINGS_TOOL_JSON_SCHEMA,
 					});
 				}
 				res.json({
@@ -144,6 +160,20 @@ export function createCanvasMcpBridge(options: {
 					workspace,
 					params,
 				);
+				res.status(result.ok ? 200 : 400).json(result);
+			});
+
+			app.post(`${ROUTE_BASE}/settings`, express.json({ limit: "256kb" }), async (req, res) => {
+				if (!authorized(req.socket.remoteAddress, req.header("x-pop-canvas-token"))) {
+					res.status(403).json({ ok: false, text: "forbidden" });
+					return;
+				}
+				const body = (req.body ?? {}) as { params?: unknown };
+				const params =
+					body.params !== null && typeof body.params === "object" && !Array.isArray(body.params)
+						? (body.params as SettingsActionParams)
+						: {};
+				const result = await executeSettingsAction(options.settingsPort?.() ?? null, params);
 				res.status(result.ok ? 200 : 400).json(result);
 			});
 		},

@@ -30,6 +30,7 @@ export type {
 	CanvasNode,
 	CanvasNodeKind,
 	CanvasNodeStatus,
+	ClientPrefsView,
 	ClientRequest,
 	ClientRequestType,
 	ConversationMeta,

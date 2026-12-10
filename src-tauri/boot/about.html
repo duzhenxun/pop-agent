@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>关于 PopAgent</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background:
+          radial-gradient(circle at 50% -10%, rgba(31, 111, 235, 0.09) 0%, rgba(31, 111, 235, 0) 54%),
+          linear-gradient(180deg, #ffffff 0%, #f8fafc 60%, #f1f5f9 100%);
+        color: #0f172a;
+        font: 13px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+      .drag-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 36px;
+        -webkit-app-region: drag;
+      }
+      .wrap {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 36px 24px 18px;
+      }
+      .hero {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+      .logo-wrap {
+        width: 66px;
+        height: 66px;
+        border-radius: 17px;
+        padding: 3px;
+        background: linear-gradient(145deg, rgba(31, 111, 235, 0.22), rgba(147, 197, 253, 0.16));
+        box-shadow:
+          0 10px 26px rgba(15, 23, 42, 0.12),
+          0 0 0 1px rgba(15, 23, 42, 0.04);
+      }
+      .logo {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+      }
+      .title {
+        margin: 12px 0 0;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #0f172a;
+      }
+      .pills {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+      .pill-ver {
+        background: rgba(31, 111, 235, 0.09);
+        border: 1px solid rgba(31, 111, 235, 0.22);
+        color: #1f6feb;
+        cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      .pill-ver:hover {
+        background: rgba(31, 111, 235, 0.15);
+      }
+      .pill-plat {
+        background: rgba(15, 23, 42, 0.045);
+        border: 1px solid rgba(15, 23, 42, 0.08);
+        color: #475569;
+        font-weight: 500;
+      }
+      .subtitle {
+        margin: 8px 0 0;
+        font-size: 12.5px;
+        color: #64748b;
+      }
+      .card {
+        width: 100%;
+        margin-top: 18px;
+        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        overflow: hidden;
+      }
+      .row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 14px;
+        border-bottom: 1px solid #f1f5f9;
+        font-size: 12px;
+      }
+      .row:last-child {
+        border-bottom: none;
+      }
+      .row-label {
+        flex: none;
+        color: #64748b;
+      }
+      .row-value {
+        color: #0f172a;
+        font-weight: 500;
+        text-align: right;
+        word-break: break-word;
+      }
+      .row-link {
+        color: #1f6feb;
+        text-decoration: none;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .row-link:hover {
+        text-decoration: underline;
+      }
+      .actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 16px;
+      }
+      .btn {
+        appearance: none;
+        -webkit-appearance: none;
+        height: 34px;
+        padding: 0 14px;
+        border-radius: 9px;
+        border: 1px solid #d0d7de;
+        background: #ffffff;
+        color: #0f172a;
+        font: 600 12.5px/1 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        cursor: pointer;
+        transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+      }
+      .btn:hover {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+      }
+      .btn:active {
+        transform: translateY(0.5px);
+      }
+      .btn-primary {
+        background: #1f6feb;
+        border-color: #1f6feb;
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: #1a5fd0;
+        border-color: #1a5fd0;
+      }
+      .footer {
+        margin-top: auto;
+        padding-top: 12px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 11px;
+        color: #94a3b8;
+      }
+      .copy-link {
+        border: none;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: #64748b;
+        cursor: pointer;
+      }
+      .copy-link:hover {
+        color: #1f6feb;
+      }
+      .sep {
+        color: #cbd5e1;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="drag-bar" data-tauri-drag-region></div>
+    <main class="wrap">
+      <section class="hero">
+        <div class="logo-wrap">
+          <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true">
+            <defs>
+              <linearGradient id="tile" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#1F2937" />
+                <stop offset=".55" stop-color="#111827" />
+                <stop offset="1" stop-color="#0B1220" />
+              </linearGradient>
+            </defs>
+            <rect width="32" height="32" rx="7" fill="url(#tile)" />
+            <g fill="#F8FAFC">
+              <rect x="7.6" y="9" width="3.2" height="14" rx="1.6" />
+              <path d="M10.8 9h4.4a4.4 4.4 0 0 1 0 8.8h-4.4v-2.8h4.2a1.6 1.6 0 0 0 0-3.2h-4.2z" />
+            </g>
+            <polygon
+              points="26.81,18.4 26.81,22.8 23,25 19.19,22.8 19.19,18.4 23,16.2"
+              fill="none"
+              stroke="#60A5FA"
+              stroke-width="1.8"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </div>
+        <h1 class="title" id="about-name">PopAgent</h1>
+        <div class="pills">
+          <button type="button" class="pill pill-ver" id="about-ver" title="点击复制版本信息">v0.4.0</button>
+          <span class="pill pill-plat" id="about-plat">Desktop</span>
+        </div>
+        <p class="subtitle">多引擎本地 AI Agent 工作台</p>
+      </section>
+
+      <section class="card" aria-label="产品信息">
+        <div class="row">
+          <span class="row-label">支持引擎</span>
+          <span class="row-value">Pi · Codex · Antigravity · DeepSeek · Opencode · Claude</span>
+        </div>
+        <div class="row">
+          <span class="row-label">协同形态</span>
+          <span class="row-value">桌面端 · 网页端 · 移动端</span>
+        </div>
+        <div class="row">
+          <span class="row-label">开源协议</span>
+          <span class="row-value">MIT License</span>
+        </div>
+        <div class="row">
+          <span class="row-label">开源主页</span>
+          <a class="row-link" id="about-repo-link" href="https://github.com/duzhenxun/pop-agent">github.com/duzhenxun/pop-agent</a>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="btn-upgrade">检查更新</button>
+        <button type="button" class="btn" id="btn-repo">打开项目主页</button>
+      </div>
+
+      <footer class="footer">
+        <button type="button" class="copy-link" id="btn-copy">复制版本信息</button>
+        <span class="sep">·</span>
+        <span>© 2026 PopAgent</span>
+      </footer>
+    </main>
+
+    <script>
+      (() => {
+        const meta = window.__POP_AGENT_ABOUT__ || {};
+        const name = typeof meta.name === "string" && meta.name ? meta.name : "PopAgent";
+        const version = typeof meta.version === "string" && meta.version ? meta.version : "0.4.0";
+        const os = typeof meta.os === "string" && meta.os ? meta.os : "";
+        const arch = typeof meta.arch === "string" && meta.arch ? meta.arch : "";
+        const repoUrl = typeof meta.repoUrl === "string" && meta.repoUrl ? meta.repoUrl : "https://github.com/duzhenxun/pop-agent";
+        const verLabel = version.startsWith("v") ? version : `v${version}`;
+        const platLabel = [os, arch].filter(Boolean).join(" · ") || "Desktop";
+
+        const nameEl = document.getElementById("about-name");
+        const verEl = document.getElementById("about-ver");
+        const platEl = document.getElementById("about-plat");
+        const repoLinkEl = document.getElementById("about-repo-link");
+        const copyBtn = document.getElementById("btn-copy");
+
+        if (nameEl) nameEl.textContent = name;
+        if (verEl) verEl.textContent = verLabel;
+        if (platEl) platEl.textContent = platLabel;
+        if (repoLinkEl) {
+          repoLinkEl.setAttribute("href", repoUrl);
+          repoLinkEl.textContent = repoUrl.replace(/^https?:\/\//, "");
+        }
+
+        const invoke = (cmd, args) => {
+          const fn = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+          if (typeof fn === "function") return fn(cmd, args || {});
+          return Promise.resolve();
+        };
+
+        const openRepo = () => {
+          void invoke("desktop_open_url", { url: repoUrl });
+        };
+
+        let copyTimer = null;
+        const copyInfo = async () => {
+          const text = `${name} ${verLabel} (${platLabel}) — ${repoUrl}`;
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          if (copyBtn) {
+            copyBtn.textContent = "✓ 已复制版本信息";
+            if (copyTimer) clearTimeout(copyTimer);
+            copyTimer = setTimeout(() => {
+              copyBtn.textContent = "复制版本信息";
+            }, 1800);
+          }
+        };
+
+        document.getElementById("btn-upgrade")?.addEventListener("click", () => {
+          void invoke("desktop_show_upgrade_dialog");
+        });
+        document.getElementById("btn-repo")?.addEventListener("click", openRepo);
+        repoLinkEl?.addEventListener("click", (e) => {
+          e.preventDefault();
+          openRepo();
+        });
+        verEl?.addEventListener("click", () => void copyInfo());
+        copyBtn?.addEventListener("click", () => void copyInfo());
+
+        window.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w")) {
+            e.preventDefault();
+            void invoke("plugin:window|close", { label: "about" }).catch(() => window.close());
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -45,9 +45,9 @@ function ladder(standard: number): readonly FontScaleDef[] {
 export const FONT_LADDERS: Record<FontLayer, readonly FontScaleDef[]> = {
 	chat: [
 		{ id: "s", label: "特小", labelEn: "Extra small", px: 12 },
-		{ id: "m", label: "标准", labelEn: "Default", px: 18 },
-		{ id: "l", label: "大", labelEn: "Large", px: 24 },
-		{ id: "xl", label: "特大", labelEn: "Extra large", px: 36 },
+		{ id: "m", label: "标准", labelEn: "Default", px: 14 },
+		{ id: "l", label: "大", labelEn: "Large", px: 20 },
+		{ id: "xl", label: "特大", labelEn: "Extra large", px: 30 },
 	],
 	project: ladder(14),
 	session: ladder(14),
@@ -55,7 +55,7 @@ export const FONT_LADDERS: Record<FontLayer, readonly FontScaleDef[]> = {
 
 /** 各处的默认字号（像素）= 那一处的「标准」档 */
 export const DEFAULT_FONT_PX: Record<FontLayer, number> = {
-	chat: 18,
+	chat: 14,
 	project: 14,
 	session: 14,
 };

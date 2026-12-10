@@ -34,6 +34,7 @@ import { suggestionGuidance } from "./suggestion-guidance.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
+import { SETTINGS_AGENT_GUIDANCE } from "../session/settings-tool.js";
 import { createDshSessionsProvider } from "./dsh-sessions.js";
 import { createOpencodeSessionsProvider } from "./opencode-sessions.js";
 import { readOpencodeSessionDirs } from "./opencode-projects.js";
@@ -132,6 +133,8 @@ export function createEngineWiring(options: {
 	cron?: () => import("../cron/tool.js").CronToolPort | null;
 	/** 外观字号工具的宿主端口（ADR-0050）：只接给 pi */
 	appearance?: () => import("../session/appearance.js").AppearancePort | null;
+	/** 全量设置工具的宿主端口：pi 走 SDK 扩展，ACP 引擎走 `acpMcpServers` */
+	settings?: () => import("../session/settings-tool.js").SettingsToolPort | null;
 	/** 画布工具的宿主端口：pi 走 SDK 扩展，ACP 引擎走 `acpMcpServers` */
 	canvas?: () => import("../session/canvas.js").CanvasPort | null;
 	/** 后台任务工具的宿主端口：pi 走 SDK 扩展，ACP 引擎走 `acpMcpServers` */
@@ -157,7 +160,7 @@ export function createEngineWiring(options: {
 		return [
 			suggestionGuidance(options.thinkCount?.() ?? null),
 			NARRATE_GUIDANCE,
-			...(options.acpMcpServers ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(options.acpMcpServers ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE, SETTINGS_AGENT_GUIDANCE] : []),
 			...(options.subagentAgentDir ? [dshSubagentGuidance(plan)] : []),
 		].join("\n\n");
 	};
@@ -297,6 +300,7 @@ export function createEngineWiring(options: {
 		...(options.subagentAgentDir ? { subagentPolicy } : {}),
 		...(options.cron ? { cron: options.cron } : {}),
 		...(options.appearance ? { appearance: options.appearance } : {}),
+		...(options.settings ? { settings: options.settings } : {}),
 		...(options.canvas ? { canvas: options.canvas } : {}),
 		...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
 		...(options.acpMcpServers ? { acpMcpServers: options.acpMcpServers } : {}),

@@ -65,6 +65,7 @@ import { join } from "node:path";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { CANVAS_AGENT_GUIDANCE } from "../session/canvas-exec.js";
 import { BACKGROUND_TASK_GUIDANCE } from "../session/background-task-exec.js";
+import { SETTINGS_AGENT_GUIDANCE } from "../session/settings-tool.js";
 import { isScratchCwd } from "./scratch.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
 import { agySubagentGuidance, type SubagentPolicy } from "../subagents/policy.js";
@@ -231,7 +232,7 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 		[
 			suggestionGuidance(options.thinkCount?.() ?? null),
 			NARRATE_GUIDANCE,
-			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE] : []),
+			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE, SETTINGS_AGENT_GUIDANCE] : []),
 			...(options.subagentPolicy ? [agySubagentGuidance(currentPolicy())] : []),
 		]
 			.filter((part) => part.trim() !== "")

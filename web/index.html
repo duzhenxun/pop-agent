@@ -10,6 +10,7 @@
 		<link rel="icon" href="/favicon.ico?v=9" sizes="16x16 32x32 48x48" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9" />
 		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=9" />
+		<link rel="preload" as="image" href="/splash-bg.webp?v=2" />
 		<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png?v=9" />
 		<!-- iOS 还会主动去探这两个惯例路径，一起放上（与上面同一张图） -->
 		<link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png?v=9" />
@@ -47,8 +48,166 @@
 				/* 隐私模式禁用 localStorage：保持默认的 lang="en" */
 			}
 		</script>
+		<style id="boot-splash-style">
+			#boot-splash {
+				position: fixed;
+				inset: 0;
+				z-index: 99999;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				background: #f8fafc url("/splash-bg.webp?v=2") center / cover no-repeat;
+				color: #0f172a;
+				font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+				user-select: none;
+				-webkit-user-select: none;
+				opacity: 1;
+				transition: opacity 0.22s ease;
+			}
+			#boot-splash::before {
+				content: "";
+				position: absolute;
+				inset: 0;
+				background: radial-gradient(
+					circle at 50% 48%,
+					rgba(255, 255, 255, 0.24) 0%,
+					rgba(248, 250, 252, 0.48) 58%,
+					rgba(241, 245, 249, 0.7) 100%
+				);
+				pointer-events: none;
+			}
+			#boot-splash.is-done {
+				opacity: 0;
+				pointer-events: none;
+			}
+			#boot-splash .bs-center {
+				position: relative;
+				z-index: 1;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				text-align: center;
+				gap: 14px;
+				padding: 0 28px;
+			}
+			#boot-splash .bs-logo-wrap {
+				width: 72px;
+				height: 72px;
+				border-radius: 18px;
+				padding: 4px;
+				background: linear-gradient(145deg, rgba(31, 111, 235, 0.22), rgba(147, 197, 253, 0.16));
+				box-shadow:
+					0 12px 32px rgba(15, 23, 42, 0.14),
+					0 0 28px rgba(31, 111, 235, 0.16);
+			}
+			#boot-splash .bs-logo {
+				display: block;
+				width: 100%;
+				height: 100%;
+				border-radius: 14px;
+			}
+			#boot-splash .bs-title {
+				font-size: 28px;
+				font-weight: 700;
+				letter-spacing: -0.025em;
+				color: #0f172a;
+				text-shadow: 0 2px 12px rgba(255, 255, 255, 0.9);
+			}
+			#boot-splash .bs-tagline {
+				margin: -4px 0 0;
+				font-size: 13.5px;
+				color: #475569;
+				letter-spacing: 0.02em;
+			}
+			#boot-splash .bs-progress {
+				position: absolute;
+				bottom: 48px;
+				left: 50%;
+				transform: translateX(-50%);
+				z-index: 1;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				gap: 10px;
+			}
+			#boot-splash .bs-bar {
+				width: 216px;
+				height: 3px;
+				border-radius: 999px;
+				background: rgba(15, 23, 42, 0.09);
+				overflow: hidden;
+			}
+			#boot-splash .bs-fill {
+				width: 44%;
+				height: 100%;
+				border-radius: 999px;
+				background: linear-gradient(90deg, #1f6feb, #3b82f6, #60a5fa);
+				box-shadow: 0 0 10px rgba(31, 111, 235, 0.35);
+				animation: bsSlide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+			}
+			#boot-splash .bs-status {
+				margin: 0;
+				font-size: 12.5px;
+				color: #64748b;
+				letter-spacing: 0.03em;
+			}
+			@keyframes bsSlide {
+				0% {
+					transform: translateX(-110%);
+				}
+				100% {
+					transform: translateX(260%);
+				}
+			}
+		</style>
 	</head>
 	<body>
+		<div id="boot-splash" aria-hidden="true">
+			<div class="bs-center">
+				<div class="bs-logo-wrap">
+					<svg class="bs-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+						<defs>
+							<linearGradient id="bsTile" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+								<stop offset="0" stop-color="#1F2937" />
+								<stop offset=".55" stop-color="#111827" />
+								<stop offset="1" stop-color="#0B1220" />
+							</linearGradient>
+						</defs>
+						<rect width="32" height="32" rx="7" fill="url(#bsTile)" />
+						<g fill="#F8FAFC">
+							<rect x="7.6" y="9" width="3.2" height="14" rx="1.6" />
+							<path d="M10.8 9h4.4a4.4 4.4 0 0 1 0 8.8h-4.4v-2.8h4.2a1.6 1.6 0 0 0 0-3.2h-4.2z" />
+						</g>
+						<polygon
+							points="26.81,18.4 26.81,22.8 23,25 19.19,22.8 19.19,18.4 23,16.2"
+							fill="none"
+							stroke="#60A5FA"
+							stroke-width="1.8"
+							stroke-linejoin="round"
+						/>
+					</svg>
+				</div>
+				<span class="bs-title">PopAgent</span>
+				<p class="bs-tagline" id="bs-tagline">多引擎本地 AI Agent 工作台</p>
+			</div>
+			<div class="bs-progress">
+				<div class="bs-bar"><div class="bs-fill"></div></div>
+				<p class="bs-status" id="bs-status">正在进入工作台…</p>
+			</div>
+		</div>
+		<script>
+			try {
+				if (document.documentElement.lang === "en") {
+					var tg = document.getElementById("bs-tagline");
+					var st = document.getElementById("bs-status");
+					if (tg) tg.textContent = "Multi-Engine Local AI Agent Workbench";
+					if (st) st.textContent = "Loading workspace…";
+				}
+			} catch (error) {
+				/* ignore */
+			}
+		</script>
 		<div id="root"></div>
 		<script type="module" src="/src/main.tsx"></script>
 	</body>

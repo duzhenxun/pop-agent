@@ -1,4 +1,4 @@
-import { DEFAULT_BRAND_LOGO, engineBrandName, engineLogoSrc, UPGRADE_COMMAND } from "./brand.ts";
+import { DEFAULT_BRAND_LOGO, engineBrandName, engineLogoSrc, REPO_URL, UPGRADE_COMMAND } from "./brand.ts";
 import { basename } from "./path-utils.ts";
 import { useStickToBottom } from "./stick-to-bottom.ts";
 import { nextAnchorTarget, type AnchorSeen } from "./anchor-target.ts";
@@ -92,7 +92,7 @@ import { archiveSession, toggleSessionPin } from "./session-actions.ts";
 import { deleteSession } from "./delete-session.ts";
 import { SessionMenu } from "./components/SessionMenu.tsx";
 import { SpeechPet } from "./components/SpeechPet.tsx";
-import { onOpenPanelRequest } from "./open-panel.ts";
+import { onOpenPanelRequest, requestSettingsTab } from "./open-panel.ts";
 import { currentMobileShell } from "./mobile-shell-dom.ts";
 import { ApprovalDialog, NoticeBar } from "./components/ApprovalDialog.tsx";
 import { Composer } from "./components/Composer.tsx";
@@ -124,7 +124,17 @@ import { ConversationIcon } from "./components/ConversationIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { DesktopUpdatePill } from "./components/DesktopUpdatePill.tsx";
-import { DESKTOP_ZOOM_EVENT, desktopOpenUrl, desktopZoom, isTauriUpdaterAvailable } from "./desktop-updater.ts";
+import {
+	DESKTOP_MENU_EVENT,
+	DESKTOP_ZOOM_EVENT,
+	desktopOpenUrl,
+	desktopZoom,
+	isTauriUpdaterAvailable,
+	openDesktopUpgradeDialog,
+	parseDesktopMenuAction,
+	resolveUpgradeMode,
+	syncDesktopMenuShortcuts,
+} from "./desktop-updater.ts";
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
@@ -133,6 +143,7 @@ import { useBrandName } from "./use-brand-name.ts";
 import { setDefaultBrandLogo, setDefaultBrandName } from "./brand-name.ts";
 import { isDesktopShell } from "./shell.ts";
 import { syncAppearanceFromSnapshot } from "./appearance-sync.ts";
+import { syncClientPrefsFromSnapshot } from "./client-prefs-sync.ts";
 import { forkTargetEngines } from "./fork-targets.ts";
 
 /**
@@ -631,6 +642,10 @@ export function App() {
 	useEffect(() => {
 		syncAppearanceFromSnapshot(appearance);
 	}, [appearance?.chatPx, appearance?.projectPx, appearance?.sessionPx]);
+	const clientPrefs = snapshot?.settings.clientPrefs;
+	useEffect(() => {
+		syncClientPrefsFromSnapshot(clientPrefs);
+	}, [clientPrefs]);
 	const creating = useAppSelector((state) => state.creating);
 	const newSession = useAppSelector((state) => state.newSession);
 	const pendingActive = useAppSelector((state) => state.pendingActive);
@@ -974,6 +989,9 @@ export function App() {
 	const [shortcuts] = useShortcuts();
 	const shortcutsRef = useRef(shortcuts);
 	shortcutsRef.current = shortcuts;
+	useEffect(() => {
+		void syncDesktopMenuShortcuts(shortcuts);
+	}, [shortcuts]);
 	const runShortcutAction = useCallback(
 		(id: ShortcutId) => {
 			switch (id) {
@@ -1234,6 +1252,20 @@ export function App() {
 				showToast({ text: t(`页面缩放：${pct}%`, `Page zoom: ${pct}%`) });
 			}
 		};
+		const onDesktopMenu = (event: Event) => {
+			const action = parseDesktopMenuAction((event as CustomEvent).detail);
+			if (!action) return;
+			if (action.kind === "settings") {
+				requestSettingsTab(action.tab);
+				setMenuPanel("settings");
+				return;
+			}
+			if (action.kind === "panel") {
+				setMenuPanel(action.panel);
+				return;
+			}
+			runShortcutRef.current(action.id);
+		};
 		// 桌面 App 内：macOS WKWebView 单击带 target="_blank" rel="noopener" 的 <a> 常被静默吞掉（需 Cmd+点击）。
 		// 这里统一接管外链单击，直接通过 Tauri opener 交由系统默认浏览器新标签页打开；普通浏览器不走此分支。
 		const onDesktopAnchorClick = (event: MouseEvent) => {
@@ -1262,6 +1294,7 @@ export function App() {
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
 		window.addEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
+		window.addEventListener(DESKTOP_MENU_EVENT, onDesktopMenu);
 		document.addEventListener("click", onDesktopAnchorClick);
 		return () => {
 			window.removeEventListener("compositionstart", onCompositionStart, true);
@@ -1270,6 +1303,7 @@ export function App() {
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 			window.removeEventListener(DESKTOP_ZOOM_EVENT, onDesktopZoom);
+			window.removeEventListener(DESKTOP_MENU_EVENT, onDesktopMenu);
 			document.removeEventListener("click", onDesktopAnchorClick);
 		};
 	}, []);
@@ -1317,6 +1351,63 @@ export function App() {
 		},
 		[workspaceRoot],
 	);
+	const newChatUpgradeMode = resolveUpgradeMode({
+		tauriAvailable: isTauriUpdaterAvailable(),
+		serverDesktop: snapshot?.desktop === true,
+	});
+	const handleNewChatUpgrade = useCallback(() => {
+		if (newChatUpgradeMode === "tauri") {
+			void openDesktopUpgradeDialog()
+				.then((result) => {
+					if (result.mode === "dialog" || result.mode === "unavailable") return;
+					if (result.mode === "restarting") {
+						showToast({ text: t("正在应用更新并重启…", "Applying update and restarting…") });
+						return;
+					}
+					const info = result.info;
+					if (!info) return;
+					if (info.state === "ready") {
+						showToast({
+							text: t(
+								`新版本 v${info.version ?? ""} 已下载就绪，请点击顶栏「点击重启以更新」`,
+								`v${info.version ?? ""} is ready — click "Restart to update" in the top bar`,
+							),
+						});
+					} else if (info.state === "downloading" || info.state === "checking") {
+						showToast({
+							text: t("正在后台检查并下载桌面端更新…", "Checking and downloading desktop update…"),
+						});
+					} else if (info.state === "up_to_date") {
+						showToast({ text: t("当前桌面 App 已是最新版本", "Desktop app is already up to date") });
+					} else if (info.state === "error") {
+						showToast({
+							text: t(
+								`检查更新失败：${info.error ?? "未知错误"}`,
+								`Update check failed: ${info.error ?? "unknown error"}`,
+							),
+						});
+					}
+				})
+				.catch((error) => {
+					const message = error instanceof Error ? error.message : String(error);
+					showToast({
+						text: t(`检查更新失败：${message}`, `Update check failed: ${message}`),
+					});
+				});
+			return;
+		}
+		if (newChatUpgradeMode === "desktop-browser") {
+			showToast({
+				text: t(
+					"当前由桌面 App 托管，请在桌面 App 菜单「检查更新…」中升级（已打开发布页）",
+					"Hosted by the desktop app — use Check for Updates in the app menu (opened releases page)",
+				),
+			});
+			window.open(`${REPO_URL}/releases`, "_blank", "noopener,noreferrer");
+			return;
+		}
+		upgradeInTerminal(UPGRADE_COMMAND);
+	}, [newChatUpgradeMode, t, upgradeInTerminal]);
 	const preview = previewCache && previewCache.conversationId !== activeId ? previewCache : null;
 	/**
 	 * 「新会话界面」（`store.ts` 的 `newSession`）：点了「新会话」，服务端**什么都还没建**。
@@ -2709,9 +2800,8 @@ export function App() {
 												webVersion={snapshot.versions.web}
 												latestVersion={snapshot.versions.latest}
 												outdated={snapshot.versions.outdated}
-												// 点红标就是「在底部终端里跑升级命令」：不跳发布页、不看是不是 App 壳
-												// （用户 2026-11-26：网页里点时直接用 npm 升）
-												onUpgrade={() => upgradeInTerminal(UPGRADE_COMMAND)}
+												upgradeMode={newChatUpgradeMode}
+												onUpgrade={handleNewChatUpgrade}
 											/>
 											<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
 										</div>

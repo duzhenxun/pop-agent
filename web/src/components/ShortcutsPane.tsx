@@ -29,6 +29,7 @@ import {
 	type ShortcutId,
 } from "../shortcuts.ts";
 import { openShortcutSheet } from "../shortcut-sheet.ts";
+import { setDesktopMenuShortcutsPaused } from "../desktop-updater.ts";
 import { useShortcuts } from "../use-shortcuts.ts";
 import { useT } from "../use-language.ts";
 
@@ -49,6 +50,7 @@ export function ShortcutsPane() {
 	 */
 	useEffect(() => {
 		if (!recording) return;
+		setDesktopMenuShortcutsPaused(true);
 		/**
 		 * 刚按下、还没松开的那颗修饰键（`event.code`）。松手时若没按过别的键，那一下就是
 		 * 「单键」绑定（右 ⌘ / 右 ⌥ / ⌃ / Alt）。
@@ -132,6 +134,7 @@ export function ShortcutsPane() {
 		window.addEventListener("keyup", onKeyUp, true);
 		window.addEventListener("pointerdown", onPointerDown, true);
 		return () => {
+			setDesktopMenuShortcutsPaused(false);
 			window.removeEventListener("keydown", onKey, true);
 			window.removeEventListener("keyup", onKeyUp, true);
 			window.removeEventListener("pointerdown", onPointerDown, true);

@@ -23,6 +23,7 @@ export const APPEARANCE_LABEL: Record<AppearanceLayer, string> = {
 
 export const APPEARANCE_MIN_PX = 2;
 export const APPEARANCE_MAX_PX = 30;
+export const APPEARANCE_CHAT_MAX_PX = 50;
 
 /** 宿主端口：读当前值 / 写一次（写的人负责落盘 + 推快照，浏览器据此自动应用） */
 export type AppearancePort = {
