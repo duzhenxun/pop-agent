@@ -55,19 +55,28 @@
 /* 分支被**别人**换掉了（终端 checkout / 智能体切的）：这颗胶囊闪一下再定住。
    跟文件区那枚 `.files-branch-flash` 一个意思（两个位置各闪各的，用户在哪看都能看到）。 */
 .new-scope-chip-flash {
-	animation: new-scope-chip-flash 1.5s ease-out 1;
+	animation: new-scope-chip-flash 6s ease-out 1;
 }
 
 @keyframes new-scope-chip-flash {
 	0%,
-	40% {
+	70% {
 		border-color: var(--accent);
-		background: color-mix(in srgb, var(--accent) 18%, transparent);
+		background: color-mix(in srgb, var(--accent) 85%, transparent);
+		color: #fff;
+		font-weight: 700;
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 14px 2px var(--accent);
+		transform: scale(1.06);
+	}
+	15%,
+	45% {
+		box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent) 20%, transparent), 0 0 22px 4px var(--accent);
+		transform: scale(1.12);
 	}
 	100% {
-		/* 闪完回到「没有描边」的家底（不能再写回 border-strong —— 那会让这颗胶囊闪完
-		   比旁边那颗多出一圈框） */
 		border-color: transparent;
+		background: transparent;
+		box-shadow: none;
 	}
 }
 

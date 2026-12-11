@@ -6,14 +6,14 @@
  * 甚至会怀疑自己点错了。
  *
  * 用法：`const flash = useFlash(git.changedAt)`，然后把 `flash` 变成某个 `-flash` 类名，
- * CSS 里写一段 1.2 秒的脉冲动画。`token` 是**时间戳 / 计数**，变大就闪。
+ * CSS 里写一段 约 6 秒的醒目脉冲动画。`token` 是**时间戳 / 计数**，变大就闪。
  *
  * 首帧不闪：组件刚挂载时 `token` 里带的是历史值（比如上一次会话就变过），
  * 那不是「刚刚发生的事」。
  */
 import { useEffect, useRef, useState } from "react";
 
-export function useFlash(token: number, durationMs = 1600): boolean {
+export function useFlash(token: number, durationMs = 6000): boolean {
 	const [on, setOn] = useState(false);
 	const last = useRef(token);
 	useEffect(() => {

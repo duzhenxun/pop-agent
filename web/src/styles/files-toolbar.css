@@ -198,18 +198,25 @@
    不闪的话，用户看到的就是「这行字自己变了」，会以为点错了或界面串了。
    用颜色脉冲而不是位移：它长在工具栏一行里，缩放会顶得旁边的下拉框也跳。 */
 .files-branch-flash {
-	animation: files-branch-flash 1.5s ease-out 1;
+	animation: files-branch-flash 6s ease-out 1;
 }
 
 @keyframes files-branch-flash {
 	0%,
-	40% {
-		background: color-mix(in srgb, var(--accent) 20%, transparent);
+	70% {
 		border-color: var(--accent);
-		color: var(--text);
+		background: color-mix(in srgb, var(--accent) 85%, transparent);
+		color: #fff;
+		font-weight: 700;
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 14px 2px var(--accent);
+	}
+	15%,
+	45% {
+		box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent) 20%, transparent), 0 0 22px 4px var(--accent);
 	}
 	100% {
 		background: none;
+		box-shadow: none;
 	}
 }
 
