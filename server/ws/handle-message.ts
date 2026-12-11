@@ -25,10 +25,11 @@ type HandleDeps = {
 	clientId?: string;
 	/** 多引擎池模式下的按客户端切引擎回调（不传则回落到 runtime.setEngine） */
 	setEngine?: (engine: string, clientId?: string) => Promise<{ ok: true } | { ok: false; error: ProtocolError }>;
-	/** 跨引擎并行交叉验证（子 Agent 卡片 + 方案 A 硬只读/无会话 + 附件透传） */
+	/** 跨引擎并行子代理委派 / 交叉验证（子 Agent 卡片 + 无会话 + 附件透传 + 按引擎独立任务） */
 	verifyWithEngines?: (
 		payload: {
 			engines: string[];
+			tasks?: Array<{ engine: string; instruction?: string; titleHint?: string }>;
 			instruction?: string;
 			rawText?: string;
 			conversationId?: string;

@@ -11,9 +11,9 @@ import { useT } from "../use-language.ts";
 import type { MentionRow } from "../at-mentions.ts";
 import { EngineLogo } from "./EngineLogo.tsx";
 
-/** 分组标题：面板里靠它把「其它引擎 / 挑选入口 / 最近 / 搜索结果」分开，不然几拨东西混成一列 */
+/** 分组标题：面板里靠它把「委派引擎 / 挑选入口 / 最近 / 搜索结果」分开，不然几拨东西混成一列 */
 const GROUP_LABEL: Record<MentionRow["group"], { zh: string; en: string } | null> = {
-	engine: { zh: "交叉验证 · 引擎", en: "Cross-check · Engines" },
+	engine: { zh: "委派 · 引擎", en: "Delegate · Engines" },
 	browse: { zh: "添加", en: "Add" },
 	recent: { zh: "最近用过", en: "Recent" },
 	result: null,
@@ -88,7 +88,7 @@ export function MentionPalette({
 								className={`slash-row mention-row${index === active ? " slash-row-on" : ""}`}
 								title={
 									row.kind === "engine"
-										? `@${row.token} — ${t("后台子代理独立验证上一轮回答（不保留会话，默认全部放行），完成后汇总回流", "Verify last answer in background subagent without keeping a session")}`
+										? `@${row.token} — ${t("后台子代理委派该引擎执行任务（留空默认交叉验证上一轮，支持多选分工），完成后自动回流", "Delegate a task to this engine in a background subagent (leave blank to verify last reply; supports multi-engine tasks)")}`
 										: row.kind === "browse"
 											? undefined
 											: `@${row.path}`
@@ -111,10 +111,7 @@ export function MentionPalette({
 											{row.isCurrent ? `${t(row.label)}（${t("当前", "Current")}）` : t(row.label)}
 										</span>
 										<span className="mention-path">
-											{t(
-												"子代理独立验证上一轮方案并汇总回流（不保留会话，支持多选）",
-												"Subagent verification without keeping a session (multi-engine)",
-											)}
+											{t("指派该引擎执行任务", "Delegate task to this engine")}
 										</span>
 										<span className="mention-engine-tag mono">@{row.token}</span>
 									</>

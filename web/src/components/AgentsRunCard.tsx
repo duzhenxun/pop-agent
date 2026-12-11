@@ -8,10 +8,11 @@ import { useState } from "react";
 import { interruptSubagent } from "../ws.ts";
 import type { SubagentRunView } from "../types.ts";
 import { tailSegments } from "../path-utils.ts";
-import { StatusDot, compact, costText, duration, isActive, relativeTime, statusLabel } from "../subagent-view.tsx";
+import { StatusDot, compact, costText, duration, isActive, statusLabel } from "../subagent-view.tsx";
 import { useT } from "../use-language.ts";
 import { formatElapsedSeconds } from "../lib/duration-label.ts";
 import { EngineLogo, engineKeyFromSubagentProfile } from "./EngineLogo.tsx";
+import { formatDelegatedCardTitle } from "../delegated-display.ts";
 
 /** 会话文件路径太长：只显示末尾几段（完整路径在 title 里） */
 function shortPath(path: string): string {
@@ -33,19 +34,23 @@ export function AgentsRunCard({
 	const active = isActive(run);
 	const text = run.status === "failed" ? (run.error ?? "") : (run.result ?? "");
 	const tool = run.activeTool;
-	const verifyEngine = engineKeyFromSubagentProfile(run.profile);
-	const rawTitle = run.description || run.label;
-	const displayTitle = verifyEngine ? rawTitle.replace(/^交叉验证\s*[·•]\s*/, "") : rawTitle;
+	const delegatedEngine = engineKeyFromSubagentProfile(run.profile);
+	const displayTitle = formatDelegatedCardTitle(run);
+	const cardStatusText = run.status === "completed" ? t("完成", "Done") : statusLabel(run.status);
+	const statParts: string[] = [];
+	if (run.toolCalls) statParts.push(t(`${run.toolCalls} 次工具`, `${run.toolCalls} tool calls`));
+	if (run.tokens?.total) statParts.push(`${compact(run.tokens.total)} tokens`);
+	if (run.cost) statParts.push(costText(run.cost));
 	/** 卡片标题就是一个按钮：点它展开/收起（不用先去找下面那颗小按钮） */
 	const toggle = () => setOpen((value) => !value);
 	return (
 		<li className={`agents-run agents-strip-card agents-run-${run.status}`}>
 			<div className="agents-run-head">
-				<span className={`agents-run-status agents-status-${run.status}`}>
-					<StatusDot status={run.status} />
-					{statusLabel(run.status)}
-				</span>
-				{verifyEngine ? <EngineLogo engine={verifyEngine} size={16} className="agents-run-logo" /> : null}
+				{delegatedEngine ? (
+					<span className="agents-run-logo-wrap" title={run.label}>
+						<EngineLogo engine={delegatedEngine} size={15} className="agents-run-logo" />
+					</span>
+				) : null}
 				<button
 					type="button"
 					className="agents-run-title agents-run-open"
@@ -55,20 +60,6 @@ export function AgentsRunCard({
 				>
 					{displayTitle}
 				</button>
-				{active ? (
-					<button
-						type="button"
-						className="btn btn-tiny"
-						onClick={() => interruptSubagent(run.id)}
-						title={
-							run.status === "queued"
-								? t("取消排队（不动已开跑的）", "Drop it from the queue (running ones keep going)")
-								: t("停掉这个子代理（不动主会话）", "Stop this subagent (the main conversation keeps going)")
-						}
-					>
-						{run.status === "queued" ? t("取消", "Cancel") : t("停止", "Stop")}
-					</button>
-				) : null}
 			</div>
 			{run.status === "queued" ? (
 				<div className="agents-run-queue">
@@ -79,30 +70,28 @@ export function AgentsRunCard({
 				</div>
 			) : null}
 			<div className="agents-run-meta">
-				<span>{verifyEngine ? (run.model || t("交叉验证", "Verify")) : run.label}</span>
+				<span className={delegatedEngine ? "agents-run-agent-label" : undefined}>{run.label}</span>
+				{delegatedEngine && run.model ? (
+					<>
+						<span>·</span>
+						<span className="agents-run-meta-model" title={run.model}>
+							{run.model}
+						</span>
+					</>
+				) : null}
 				<span>·</span>
-				<span>{relativeTime(run.startedAt, now)}</span>
-				<span>·</span>
-				<span>{duration(run, now)}</span>
-				{run.toolCalls ? (
-					<>
-						<span>·</span>
-						<span>{t(`${run.toolCalls} 次工具`, `${run.toolCalls} tool calls`)}</span>
-					</>
-				) : null}
-				{run.tokens?.total ? (
-					<>
-						<span>·</span>
-						<span>{compact(run.tokens.total)} tokens</span>
-					</>
-				) : null}
-				{run.cost ? (
-					<>
-						<span>·</span>
-						<span>{costText(run.cost)}</span>
-					</>
-				) : null}
+				<span className="agents-run-meta-time">{duration(run, now)}</span>
 			</div>
+			{statParts.length > 0 ? (
+				<div className="agents-run-stats">
+					{statParts.map((part, index) => (
+						<span key={part}>
+							{index > 0 ? "· " : ""}
+							{part}
+						</span>
+					))}
+				</div>
+			) : null}
 			{/* 跑着的时候：一行「此刻在跑哪个工具」—— 不展开也能看出它在动 */}
 			{active && tool ? (
 				<div className="agents-run-now" title={tool.argsSummary}>
@@ -111,8 +100,8 @@ export function AgentsRunCard({
 					<span className="agents-run-now-args">{tool.argsSummary}</span>
 				</div>
 			) : null}
-			{text || active ? (
-				<>
+			<div className="agents-run-foot">
+				{text || active ? (
 					<button type="button" className="agents-run-toggle" onClick={toggle}>
 						{open
 							? t("收起", "Hide")
@@ -120,34 +109,54 @@ export function AgentsRunCard({
 								? t("看它现在在干什么", "See what it is doing")
 								: t("查看结果", "View result")}
 					</button>
-					{open ? (
-						<>
-							{text ? (
-								<pre className="agents-run-body">{text}</pre>
-							) : (
-								<pre className="agents-run-body agents-run-body-empty">
-									{t(
-										"还没有输出（模型还在想 / 正在跑工具）",
-										"Nothing yet — the model is still thinking or running a tool",
-									)}
-								</pre>
+				) : null}
+				<span className="agents-run-foot-right">
+					<span className={`agents-run-status agents-status-${run.status}`}>
+						<StatusDot status={run.status} />
+						{cardStatusText}
+					</span>
+					{active ? (
+						<button
+							type="button"
+							className="btn btn-tiny agents-run-stop"
+							onClick={() => interruptSubagent(run.id)}
+							title={
+								run.status === "queued"
+									? t("取消排队（不动已开跑的）", "Drop it from the queue (running ones keep going)")
+									: t("停掉这个子代理（不动主会话）", "Stop this subagent (the main conversation keeps going)")
+							}
+						>
+							{run.status === "queued" ? t("取消", "Cancel") : t("停止", "Stop")}
+						</button>
+					) : null}
+				</span>
+			</div>
+			{(text || active) && open ? (
+				<>
+					{text ? (
+						<pre className="agents-run-body">{text}</pre>
+					) : (
+						<pre className="agents-run-body agents-run-body-empty">
+							{t(
+								"还没有输出（模型还在想 / 正在跑工具）",
+								"Nothing yet — the model is still thinking or running a tool",
 							)}
-							{active && tool ? (
-								<div className="agents-run-tool">
-									<span aria-hidden="true">⚙</span>{" "}
-									{t(
-										`正在跑 ${tool.name} · ${formatElapsedSeconds((now - tool.startedAt) / 1000)}`,
-										`running ${tool.name} · ${formatElapsedSeconds((now - tool.startedAt) / 1000)}`,
-									)}
-								</div>
-							) : null}
-							{run.sessionPath ? (
-								<div className="agents-run-path" title={run.sessionPath}>
-									{t("会话文件：", "Session file: ")}
-									{shortPath(run.sessionPath)}
-								</div>
-							) : null}
-						</>
+						</pre>
+					)}
+					{active && tool ? (
+						<div className="agents-run-tool">
+							<span aria-hidden="true">⚙</span>{" "}
+							{t(
+								`正在跑 ${tool.name} · ${formatElapsedSeconds((now - tool.startedAt) / 1000)}`,
+								`running ${tool.name} · ${formatElapsedSeconds((now - tool.startedAt) / 1000)}`,
+							)}
+						</div>
+					) : null}
+					{run.sessionPath ? (
+						<div className="agents-run-path" title={run.sessionPath}>
+							{t("会话文件：", "Session file: ")}
+							{shortPath(run.sessionPath)}
+						</div>
 					) : null}
 				</>
 			) : null}

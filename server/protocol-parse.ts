@@ -267,6 +267,18 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			.map((item) => item.trim())
 			.slice(0, 8);
 		if (engines.length === 0) return null;
+		const tasks = Array.isArray(payload.tasks)
+			? payload.tasks
+					.filter((item): item is Record<string, unknown> => isRecord(item) && nonEmptyString(item.engine))
+					.map((item) => ({
+						engine: (item.engine as string).trim(),
+						...(typeof item.instruction === "string" ? { instruction: item.instruction } : {}),
+						...(typeof item.titleHint === "string" && item.titleHint.trim() !== ""
+							? { titleHint: item.titleHint.trim() }
+							: {}),
+					}))
+					.slice(0, 8)
+			: undefined;
 		const instruction = typeof payload.instruction === "string" ? payload.instruction : undefined;
 		const rawText = typeof payload.rawText === "string" ? payload.rawText : undefined;
 		const conversationId = nonEmptyString(payload.conversationId) ? payload.conversationId.trim() : undefined;
@@ -281,6 +293,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			type: "verify_with_engines",
 			payload: {
 				engines,
+				...(tasks && tasks.length > 0 ? { tasks } : {}),
 				...(instruction !== undefined ? { instruction } : {}),
 				...(rawText !== undefined ? { rawText } : {}),
 				...(conversationId ? { conversationId } : {}),

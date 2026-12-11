@@ -17,6 +17,7 @@
  * 先开的那几张跑完就“不见了”，用户会以为记录被删了。要看整轮的账，就得一条不落。
  */
 import { useEffect, useState } from "react";
+import { summarizeAgentsStripHeader } from "../delegated-display.ts";
 import { useAppSelector } from "../store.ts";
 import { compact, costText, countsLabel, durationMs, isActive, totalsOf } from "../subagent-view.tsx";
 import type { SubagentRunView } from "../types.ts";
@@ -84,9 +85,11 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 	}, [snapshot?.active.conversationId]);
 
 	if (ordered.length === 0) return null;
+	const header = summarizeAgentsStripHeader(ordered);
+	const stripTitle = t(header.titleZh, header.titleEn);
 
 	return (
-		<section className={`agents-strip${live ? " agents-strip-live" : ""}`} aria-label={t("当前会话的子代理")}>
+		<section className={`agents-strip${live ? " agents-strip-live" : ""}`} aria-label={stripTitle}>
 			<header className="agents-strip-bar">
 				<button
 					type="button"
@@ -97,24 +100,26 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 						open ? t("收起子代理卡片", "Collapse the subagent cards") : t("展开子代理卡片", "Expand the subagent cards")
 					}
 				>
-					<svg
-						viewBox="0 0 16 16"
-						width="13"
-						height="13"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth={1.4}
-						strokeLinecap="round"
-						strokeLinejoin="round"
-						aria-hidden="true"
-					>
-						<rect x="3.2" y="5.6" width="9.6" height="7.4" rx="2.2" />
-						<path d="M8 5.6V3.3" />
-						<circle cx="6" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
-						<circle cx="10" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
-						<path d="M6.2 11h3.6" />
-					</svg>
-					<span className="agents-strip-name">{t("子代理")}</span>
+					{header.kind !== "delegated" ? (
+						<svg
+							viewBox="0 0 16 16"
+							width="13"
+							height="13"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth={1.4}
+							strokeLinecap="round"
+							strokeLinejoin="round"
+							aria-hidden="true"
+						>
+							<rect x="3.2" y="5.6" width="9.6" height="7.4" rx="2.2" />
+							<path d="M8 5.6V3.3" />
+							<circle cx="6" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
+							<circle cx="10" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
+							<path d="M6.2 11h3.6" />
+						</svg>
+					) : null}
+					<span className="agents-strip-name">{stripTitle}</span>
 					<span className="agents-strip-count">{countsLabel(active, ordered.length)}</span>
 					<svg
 						className={`agents-strip-caret${open ? " agents-strip-caret-open" : ""}`}

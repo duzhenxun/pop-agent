@@ -824,6 +824,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 				messages,
 				enabledEngines: state.settings.enabledEngines ?? [],
 				engines: payload.engines,
+				...(payload.tasks?.length ? { tasks: payload.tasks } : {}),
 				instruction: payload.instruction,
 				rawText: payload.rawText,
 				...(payload.mode ? { mode: payload.mode } : {}),

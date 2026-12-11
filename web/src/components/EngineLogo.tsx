@@ -1,17 +1,16 @@
 import { engineLogoSrc } from "../brand.ts";
+import { engineKeyFromDelegatedProfile } from "../delegated-display.ts";
 
 /**
- * 各智能体引擎的统一品牌 Logo（复用在 `@` 提及面板、子代理交叉验证卡片、顶栏与底部状态栏引擎切换器）。
+ * 各智能体引擎的统一品牌 Logo（复用在 `@` 提及面板、子代理委派卡片、顶栏与底部状态栏引擎切换器）。
  *
  * 图标文件统一放在 `web/public/icons/engines/`，生产与开发都走 `/icons/engines/...`，
  * 避免外链在离线或内网环境下破图。
  */
 
-/** 从交叉验证子代理的 `profile`（`cross-verify:<engine>`）中提取引擎名；普通子代理返回 null */
+/** 从跨引擎子代理的 `profile`（`cross-verify:<engine>` / `delegate:<engine>`）中提取引擎名；普通子代理返回 null */
 export function engineKeyFromSubagentProfile(profile: string | undefined | null): string | null {
-	if (!profile || !profile.startsWith("cross-verify:")) return null;
-	const key = profile.slice("cross-verify:".length).trim().toLowerCase();
-	return key !== "" ? key : null;
+	return engineKeyFromDelegatedProfile(profile);
 }
 
 export function EngineLogo({

@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { clearUnattendedPolicy, setUnattendedPolicy } from "../approval/unattended.js";
 import type { EngineEvent, EnginePort } from "../engine/port.js";
-import type { AttachmentRef, ProtocolError, SubagentRunView, UiMessage } from "../protocol.js";
+import type { AttachmentRef, EngineTaskItem, ProtocolError, SubagentRunView, UiMessage } from "../protocol.js";
 import { resolveAttachments } from "./attachment-resolve.js";
 
 const MAX_QUESTION_CHARS = 8_000;
@@ -50,6 +50,8 @@ export type VerifyTargetEntry = {
 	cleanupSessionMeta: (sessionId: string) => void;
 };
 
+export type CrossEngineTaskKind = "verify" | "delegate" | "pk";
+
 export type CrossEngineVerifyInput = {
 	conversationId: string;
 	workspace: string;
@@ -60,11 +62,13 @@ export type CrossEngineVerifyInput = {
 	enabledEngines: readonly string[];
 	/** 用户本次 @ 的目标引擎名列表 */
 	engines: readonly string[];
+	/** 可选：按引擎各自独立的任务拆分（支持一句消息里 @A 做 X @B 做 Y） */
+	tasks?: readonly EngineTaskItem[];
 	/** 用户跟在 @引擎 后面的补充说明 */
 	instruction?: string;
 	/** 用户原始输入文本 */
 	rawText?: string;
-	/** 模式：`verify` = 交叉验证上一轮回答（默认）；`pk` = 新问题多引擎独立作答并汇总对比 */
+	/** 模式：`verify` = 会话内 @ 委派/交叉验证（默认）；`pk` = 新问题多引擎独立作答并汇总对比 */
 	mode?: "verify" | "pk";
 	/** 用户本次随消息附带的图片/文件附件 */
 	attachments?: AttachmentRef[];
@@ -87,6 +91,12 @@ export type EngineVerifyOutcome = {
 	error?: string;
 	nativeNoSession?: boolean;
 	cleanupWarning?: string;
+	/** 该引擎本次实际执行的任务类型（verify / delegate / pk） */
+	taskKind?: CrossEngineTaskKind;
+	/** 该引擎本次领到的任务指令（用于分工汇总时标明各自职责） */
+	taskInstruction?: string;
+	/** 该引擎本次的短任务标题 */
+	taskTitle?: string;
 };
 
 export type VerifyUploadStore = {
@@ -214,6 +224,83 @@ export function buildVerifyPrompt(options: {
 	].join("\n");
 }
 
+const VERIFY_INTENT_RE =
+	/验证|核验|复核|交叉|审稿|评审|审查|检查|核查|校验|挑刺|找茬|有没有问题|靠不靠谱|可不可行|对不对|准不准|错没错|\b(verify|review|audit|fact[- ]?check|double[- ]?check|sanity[- ]?check)\b/i;
+
+const DELEGATE_CREATION_RE =
+	/帮我?(?:出|写|画|做|设计|生成|起草|重构|实现|搭建|拟定|规划|列|给|整理)(?:一[份套版个条])?|(?:出|写|设计|生成|起草)(?:一[份套版个])?(?:技术)?(?:架构|方案|文档|设计|代码|脚本|计划|清单|报告)|\b(design|architect|write|draft|implement|build|create|generate|propose)\b/i;
+
+/**
+ * 判定单个被 `@` 引擎的任务语义：
+ *   - `pk` 模式固定为同题 PK；
+ *   - 留空指令（仅 `@Codex`）默认视为「交叉验证上一轮回答」；
+ *   - 明确要求出方案/写架构/做调研等新产出 → 通用委派 `delegate`；
+ *   - 明确要求核验/评审/检查且当前会话有上一轮回答 → 交叉验证 `verify`。
+ */
+export function classifyCrossEngineTaskKind(options: {
+	mode?: "verify" | "pk";
+	instruction?: string;
+	hasExchange: boolean;
+}): CrossEngineTaskKind {
+	if (options.mode === "pk") return "pk";
+	const clean = (options.instruction ?? "").trim();
+	if (!options.hasExchange) return "delegate";
+	if (clean === "") return "verify";
+	if (DELEGATE_CREATION_RE.test(clean)) return "delegate";
+	return VERIFY_INTENT_RE.test(clean) ? "verify" : "delegate";
+}
+
+/** 构造发给被委派子代理的通用任务提示词（用户指令第一优先，主会话上下文仅作可选参考） */
+export function buildDelegatePrompt(options: {
+	workspace: string;
+	sourceEngineLabel: string;
+	exchange: LastExchange | null;
+	instruction: string;
+	imageCount?: number;
+}): string {
+	const taskText = truncateText(
+		options.instruction.trim() || "请结合附带文件完成用户委派的任务。",
+		MAX_QUESTION_CHARS,
+	);
+	const imageNote =
+		options.imageCount && options.imageCount > 0
+			? `\n- 本次任务附带了 ${options.imageCount} 张图片，请结合附图一并完成。`
+			: "";
+
+	const lines = [
+		"你正在作为被委派的子代理执行用户的专项任务，请完全独立、直接、高质量地完成下方要求。",
+		"",
+		"【工作准则】",
+		"- 严禁客套与空泛铺垫，直接基于你的独立工程判断、代码事实或实测/查询结果给出清晰、可落地的产出。",
+		`- 工作区目录：${options.workspace}（仅当任务涉及该目录的代码或文件时才读取；若任务属于通用架构设计、公开知识或方法论分析，无需无故扫描工作区目录）`,
+		`- 允许自由调研与验证：你可以联网查询、读取文件、编写并运行临时脚本（临时文件优先放 /tmp），但不要改动用户项目源码。${imageNote}`,
+		"- 严禁派生子代理（不要调用 spawn_agent / invoke_subagent / Agent 等委派工具），必须独立一次完成。",
+		"- 合并工具调用以提速，控制在 1–2 分钟内收敛并输出最终结果，不要输出任何 `[[action:suggest:...]]` 标记。",
+		"",
+		"【本次委派任务】",
+		taskText,
+	];
+
+	if (options.exchange) {
+		const modelHint = options.exchange.answerModel ? `（模型：${options.exchange.answerModel}）` : "";
+		lines.push(
+			"",
+			"【当前主会话最近上下文（仅供参考）】",
+			"仅当上方任务明确引用了当前讨论内容（如「基于上面的需求」「接着刚才的方案」）时参考；如果上方任务是全新独立问题，请直接按任务本身作答，不要强行点评或复述下方内容。",
+		);
+		if (options.exchange.question) {
+			lines.push("", "用户上一轮提问：", truncateText(options.exchange.question, 4_000));
+		}
+		lines.push(
+			"",
+			`主引擎 ${options.sourceEngineLabel}${modelHint} 上一轮回复：`,
+			truncateText(options.exchange.answer, 8_000),
+		);
+	}
+
+	return lines.join("\n");
+}
+
 function formatDuration(ms: number): string {
 	const seconds = Math.max(1, Math.round(ms / 1000));
 	if (seconds < 60) return `${seconds}s`;
@@ -221,11 +308,106 @@ function formatDuration(ms: number): string {
 	return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-function compactCardDescription(label: string, instruction?: string): string {
+export function compactCardDescription(
+	label: string,
+	instruction?: string,
+	taskKind: CrossEngineTaskKind = "delegate",
+): string {
 	const clean = (instruction ?? "").replace(/\s+/g, " ").trim();
-	if (clean === "") return label;
-	const clipped = clean.length > 24 ? `${clean.slice(0, 24)}…` : clean;
-	return `${label} · ${clipped}`;
+	if (clean === "") {
+		if (taskKind === "pk") return "同题 PK";
+		if (taskKind === "verify") return "交叉验证上一轮";
+		return label;
+	}
+	return clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+}
+
+/** 把通用子代理委派（含单引擎委派、多引擎同题并行、多引擎各自独立分工）的结果聚合成回流消息 */
+export function formatAggregatedDelegateMessage(options: {
+	outcomes: readonly EngineVerifyOutcome[];
+	instruction?: string;
+	rawText?: string;
+	hasPerEngineTasks?: boolean;
+	sourceEngineLabel?: string;
+}): string {
+	const labels = options.outcomes.map((item) => item.engineLabel).join("、");
+	const allNativeNoSession = options.outcomes.every((item) => item.nativeNoSession === true);
+	const sessionNote = allNativeNoSession
+		? "原生无会话模式"
+		: "原生无会话 / 临时会话完成后已尝试清理";
+	const single = options.outcomes.length === 1;
+	const isSplitTasks = options.hasPerEngineTasks === true && options.outcomes.length > 1;
+	const headerLines = [
+		single
+			? `[跨引擎子代理委派完成] 已完成对 ${labels} 的子代理委派任务（${sessionNote}）。`
+			: isSplitTasks
+				? `[跨引擎子代理分工汇总] 已并行完成 ${options.outcomes.length} 个引擎（${labels}）的各自独立任务（${sessionNote}）。`
+				: `[跨引擎子代理委派汇总] 已并行完成 ${options.outcomes.length} 个引擎（${labels}）的委派任务（${sessionNote}）。`,
+	];
+	if (options.rawText?.trim()) {
+		headerLines.push(`用户发起指令：${options.rawText.trim()}`);
+	} else if (options.instruction?.trim()) {
+		headerLines.push(`委派任务：${options.instruction.trim()}`);
+	}
+
+	const sections = options.outcomes.map((outcome) => {
+		const metaParts = [formatDuration(outcome.durationMs)];
+		if (outcome.model) metaParts.unshift(outcome.model);
+		const meta = `（${metaParts.join(" · ")}）`;
+		const warnings = outcome.cleanupWarning ? `\n\n> ⚠️ ${outcome.cleanupWarning}` : "";
+		const shortTask = (outcome.taskTitle ?? outcome.taskInstruction ?? "").replace(/\s+/g, " ").trim();
+		const taskSuffix =
+			shortTask !== ""
+				? `（任务：${shortTask.length > 48 ? `${shortTask.slice(0, 48)}…` : shortTask}）`
+				: outcome.taskKind === "verify"
+					? "（任务：交叉验证上一轮）"
+					: "";
+
+		if (outcome.status === "ok") {
+			const body =
+				outcome.text.trim() !== ""
+					? truncateText(outcome.text.trim(), MAX_ENGINE_OUTPUT_CHARS)
+					: "（该引擎未返回正文内容）";
+			return `### 委派 ${outcome.engineLabel}${taskSuffix} ${meta}\n${body}${warnings}`;
+		}
+		if (outcome.status === "stopped") {
+			const partial =
+				outcome.text.trim() !== ""
+					? `\n\n以下为停止前的部分输出（不完整）：\n${truncateText(outcome.text.trim(), MAX_ENGINE_OUTPUT_CHARS)}`
+					: "";
+			return `### 委派 ${outcome.engineLabel}${taskSuffix} 已停止 ${meta}\n${outcome.error || "该引擎的委派任务已被手动停止。"}${partial}${warnings}`;
+		}
+		const partial =
+			outcome.text.trim() !== ""
+				? `\n\n以下为报错前的部分输出（仅供参考，不完整）：\n${truncateText(outcome.text.trim(), MAX_ENGINE_OUTPUT_CHARS)}`
+				: "";
+		return `### 委派 ${outcome.engineLabel}${taskSuffix} 执行失败 ${meta}\n原因：${outcome.error || "未知错误"}${partial}${warnings}`;
+	});
+
+	const hostLabel = options.sourceEngineLabel?.trim() ? `（${options.sourceEngineLabel.trim()}）` : "";
+	const closingLines = single
+		? [
+				`请你作为当前主会话引擎${hostLabel}，承接以上子代理委派结果回复用户：`,
+				"1. 若子代理已给出完整产出（如架构设计、方案或分析），请直接提炼核心要点、做关键补充或风险提示，不要机械复述全文；",
+				"2. 若发现事实错误、遗漏或与当前项目现状不符之处，直接指出并修正；",
+				"3. 给出清晰的下一步推进建议（如是否继续细化或落地实施）。",
+			]
+		: isSplitTasks
+			? [
+					`请你作为当前主会话引擎${hostLabel}，按各引擎各自负责的子任务整合以上产出：`,
+					"1. 对照每家领到的独立分工，把各部分串联成一份结构统一、可直接落地的整体方案/结论；",
+					"2. 若不同引擎的产出之间存在前提冲突、接口不一致或遗漏，直接指出并给出你的裁决；",
+					"3. 禁止客套与机械复读，直接输出整合后的结果。",
+				]
+			: [
+					`请你作为当前主会话引擎${hostLabel}，综合对比以上各引擎的独立产出：`,
+					"1. 提炼各家的核心思路、关键差异与各自优缺点；",
+					"2. 禁止客套或各打五十大板，直接给出你的综合推荐方案或最终结论。",
+				];
+
+	return [headerLines.join("\n"), "", ...sections.flatMap((section) => [section, ""]), "---", ...closingLines].join(
+		"\n",
+	);
 }
 
 /** 把同批次所有引擎的验证结果聚合成一条回流给当前引擎的消息 */
@@ -385,6 +567,9 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 		images: Array<{ data: string; mimeType: string }>;
 		description: string;
 		taskSummary: string;
+		taskKind: CrossEngineTaskKind;
+		taskInstruction?: string;
+		taskTitle?: string;
 		startedAt: number;
 		abortState: {
 			stopped: boolean;
@@ -403,6 +588,9 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 			images,
 			description,
 			taskSummary,
+			taskKind,
+			taskInstruction,
+			taskTitle,
 			startedAt,
 			abortState,
 			onInterrupt,
@@ -517,6 +705,9 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 			...(error ? { error } : {}),
 			...(target.nativeNoSession !== undefined ? { nativeNoSession: target.nativeNoSession } : {}),
 			...(cleanupWarning ? { cleanupWarning } : {}),
+			taskKind,
+			...(taskInstruction ? { taskInstruction } : {}),
+			...(taskTitle ? { taskTitle } : {}),
 		});
 
 		const runCleanup = async (): Promise<void> => {
@@ -783,17 +974,9 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 		> {
 			const isPk = input.mode === "pk";
 			const exchange = isPk ? null : extractLastExchange(input.messages);
-			if (!isPk && !exchange) {
-				return {
-					ok: false,
-					error: {
-						code: "verify.no_context",
-						message: "当前会话还没有上一轮回答可供其他引擎对比验证",
-					},
-				};
-			}
 			const pkQuestion = (input.instruction ?? input.rawText ?? "").trim();
-			if (isPk && pkQuestion === "" && !(input.attachments && input.attachments.length > 0)) {
+			const hasAttachments = Boolean(input.attachments && input.attachments.length > 0);
+			if (isPk && pkQuestion === "" && !hasAttachments) {
 				return {
 					ok: false,
 					error: {
@@ -801,6 +984,37 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 						message: "请输入要让多引擎对比的问题",
 					},
 				};
+			}
+
+			// 建立按引擎索引的独立任务映射（若未传 tasks，则所有引擎共享 input.instruction）
+			const taskMap = new Map<string, { instruction: string; titleHint?: string }>();
+			for (const item of input.tasks ?? []) {
+				const key = item.engine.trim();
+				if (!key || taskMap.has(key)) continue;
+				taskMap.set(key, {
+					instruction: (item.instruction ?? "").trim(),
+					...(item.titleHint?.trim() ? { titleHint: item.titleHint.trim() } : {}),
+				});
+			}
+
+			// 仅当非 PK 模式、当前会话还没有上一轮回答、且存在留空任务（无指令且无附件）时才拒绝
+			if (!isPk && !exchange && !hasAttachments) {
+				const hasEmptyTask = input.engines.some((rawName) => {
+					const name = rawName.trim();
+					if (!name) return false;
+					const perEngine = taskMap.get(name);
+					const rawInstruction = perEngine ? perEngine.instruction : (input.instruction ?? "").trim();
+					return rawInstruction === "";
+				});
+				if (hasEmptyTask) {
+					return {
+						ok: false,
+						error: {
+							code: "verify.no_context",
+							message: "当前会话还没有上一轮回答可供其他引擎对比验证；如需直接委派新任务，请在 @引擎 后写明要求",
+						},
+					};
+				}
 			}
 
 			const allowlist = input.enabledEngines.length > 0 ? new Set(input.enabledEngines) : null;
@@ -836,7 +1050,7 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 						ok: false,
 						error: {
 							code: "verify.already_running",
-							message: `${alreadyRunning.join("、")} 正在当前会话中执行交叉验证，请等待完成或先在子代理卡片中停止`,
+							message: `${alreadyRunning.join("、")} 正在当前会话中执行子代理任务，请等待完成或先在子代理卡片中停止`,
 						},
 					};
 				}
@@ -852,46 +1066,86 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 				};
 			}
 
-			// 解析本次附带的图片/文件附件（图片转 base64 视觉注入；非图片追加磁盘路径到验证要求）
-			let resolvedInstruction = input.instruction ?? "";
+			const targetSpecs = targets.map((target) => {
+				const perEngine = taskMap.get(target.name);
+				const rawInstruction = perEngine ? perEngine.instruction : (input.instruction ?? "").trim();
+				const titleHint = perEngine?.titleHint ?? (rawInstruction || undefined);
+				const taskKind = classifyCrossEngineTaskKind({
+					mode: input.mode,
+					instruction: rawInstruction,
+					hasExchange: exchange !== null,
+				});
+				return { target, rawInstruction, titleHint, taskKind };
+			});
+
+			// 解析本次附带的图片/文件附件（图片转 base64 视觉注入；非图片追加磁盘路径到每个引擎的指令中）
+			let attachmentSuffix = "";
 			let images: Array<{ data: string; mimeType: string }> = [];
 			if (input.attachments && input.attachments.length > 0) {
-				const resolved = await resolveAttachments(resolvedInstruction, input.attachments, deps.uploadStore);
+				const resolved = await resolveAttachments("", input.attachments, deps.uploadStore);
 				for (const name of resolved.missing) {
 					deps.notify(`附件已失效（可能过期被清理）：${name}`, "warn", input.conversationId);
 				}
-				resolvedInstruction = resolved.promptText;
+				attachmentSuffix = resolved.promptText === "（见附件）" ? "" : resolved.promptText.trim();
 				images = resolved.images;
 			}
 
-			const batchId = `${isPk ? "xpk" : "xverify"}-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-			const prompt = isPk
-				? buildPkPrompt({
-						workspace: input.workspace,
-						question: resolvedInstruction || pkQuestion,
-						imageCount: images.length,
-					})
-				: buildVerifyPrompt({
-						workspace: input.workspace,
-						sourceEngineLabel: input.sourceEngineLabel,
-						exchange: exchange!,
-						instruction: resolvedInstruction,
-						imageCount: images.length,
-					});
+			const distinctInstructions = new Set(targetSpecs.map((spec) => spec.rawInstruction));
+			const hasPerEngineTasks = targetSpecs.length > 1 && distinctInstructions.size > 1;
+			const allVerifySameTask =
+				!isPk && !hasPerEngineTasks && targetSpecs.every((spec) => spec.taskKind === "verify");
+
+			const batchId = `${isPk ? "xpk" : allVerifySameTask ? "xverify" : "xdelegate"}-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
 
 			const batchStartedAt = now();
-			const launched = targets.map((target, index) => {
+			const launched = targetSpecs.map((spec, index) => {
+				const { target, rawInstruction, titleHint, taskKind } = spec;
 				markRunning(input.conversationId, target.name);
 				const runId = `xv-${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 				// 严格按 @ 书写顺序递增 1ms，保证卡片条按 @ 顺序从左到右稳定排列、运行中绝不互换位置
 				const startedAt = batchStartedAt + index;
-				const description = compactCardDescription(target.label, input.instruction);
+
+				const resolvedInstruction =
+					attachmentSuffix !== ""
+						? rawInstruction !== ""
+							? `${rawInstruction}\n\n${attachmentSuffix}`
+							: attachmentSuffix
+						: rawInstruction !== ""
+							? rawInstruction
+							: images.length > 0
+								? "（见附件）"
+								: "";
+
+				const prompt =
+					taskKind === "pk"
+						? buildPkPrompt({
+								workspace: input.workspace,
+								question: resolvedInstruction || pkQuestion,
+								imageCount: images.length,
+							})
+						: taskKind === "verify" && exchange
+							? buildVerifyPrompt({
+									workspace: input.workspace,
+									sourceEngineLabel: input.sourceEngineLabel,
+									exchange,
+									instruction: resolvedInstruction,
+									imageCount: images.length,
+								})
+							: buildDelegatePrompt({
+									workspace: input.workspace,
+									sourceEngineLabel: input.sourceEngineLabel,
+									exchange,
+									instruction: resolvedInstruction,
+									imageCount: images.length,
+								});
+
+				const description = compactCardDescription(target.label, titleHint ?? rawInstruction, taskKind);
 				const sessionModeHint = target.nativeNoSession ? "原生无会话" : "临时会话用后即删";
 				const attachHint =
 					input.attachments && input.attachments.length > 0 ? ` · 附件 ${input.attachments.length} 份` : "";
 				const taskSummary = [
-					`[${target.label} · ${sessionModeHint} · 全部放行${attachHint}]`,
-					input.rawText?.trim() || input.instruction?.trim() || "验证上一轮回答/方案是否可行",
+					`[委派 ${target.label} · ${sessionModeHint} · 全部放行${attachHint}]`,
+					rawInstruction || (isPk ? pkQuestion : "交叉验证上一轮回答/方案是否可行"),
 				].join("\n");
 
 				const abortState: {
@@ -928,7 +1182,19 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 					onInterrupt,
 				);
 
-				return { target, runId, startedAt, description, taskSummary, abortState, onInterrupt };
+				return {
+					target,
+					runId,
+					startedAt,
+					prompt,
+					description,
+					taskSummary,
+					taskKind,
+					taskInstruction: rawInstruction,
+					taskTitle: titleHint,
+					abortState,
+					onInterrupt,
+				};
 			});
 
 			const labelList = targets.map((item) => item.label).join("、");
@@ -939,26 +1205,44 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 			deps.notify(
 				isPk
 					? `已启动多引擎同题 PK（${labelList}，${sessionTip}${imgNote}）${skipNote}，完成后自动汇总对比`
-					: `已启动交叉验证子代理（${labelList}，${sessionTip}${imgNote}）${skipNote}，完成后自动汇总回流`,
+					: allVerifySameTask
+						? `已委派 ${labelList} 执行交叉验证（${sessionTip}${imgNote}）${skipNote}，完成后自动汇总回流`
+						: `已委派 ${labelList} 执行子代理任务（${sessionTip}${imgNote}）${skipNote}，完成后自动汇总回流`,
 				"info",
 				input.conversationId,
 			);
 
 			const done = Promise.all(
-				launched.map(({ target, runId, startedAt, description, taskSummary, abortState, onInterrupt }) =>
-					runOneEngine({
+				launched.map(
+					({
 						target,
 						runId,
-						conversationId: input.conversationId,
-						workspace: input.workspace,
+						startedAt,
 						prompt,
-						images,
 						description,
 						taskSummary,
-						startedAt,
+						taskKind,
+						taskInstruction,
+						taskTitle,
 						abortState,
 						onInterrupt,
-					}),
+					}) =>
+						runOneEngine({
+							target,
+							runId,
+							conversationId: input.conversationId,
+							workspace: input.workspace,
+							prompt,
+							images,
+							description,
+							taskSummary,
+							taskKind,
+							...(taskInstruction ? { taskInstruction } : {}),
+							...(taskTitle ? { taskTitle } : {}),
+							startedAt,
+							abortState,
+							onInterrupt,
+						}),
 				),
 			).then(async (outcomes) => {
 				if (deps.canDeliver && !deps.canDeliver(input.conversationId)) {
@@ -966,7 +1250,7 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 				}
 				if (outcomes.every((item) => item.status === "stopped")) {
 					deps.notify(
-						isPk ? `多引擎 PK（${labelList}）已全部取消` : `交叉验证子代理（${labelList}）已全部取消`,
+						isPk ? `多引擎 PK（${labelList}）已全部取消` : `委派 ${labelList} 的子代理任务已全部取消`,
 						"info",
 						input.conversationId,
 					);
@@ -978,17 +1262,25 @@ export function createCrossEngineVerifier(deps: CrossEngineVerifyDeps) {
 							question: pkQuestion,
 							sourceEngineLabel: input.sourceEngineLabel,
 						})
-					: formatAggregatedVerifyMessage({
-							outcomes,
-							instruction: input.instruction,
-							rawText: input.rawText,
-						});
+					: allVerifySameTask
+						? formatAggregatedVerifyMessage({
+								outcomes,
+								instruction: input.instruction,
+								rawText: input.rawText,
+							})
+						: formatAggregatedDelegateMessage({
+								outcomes,
+								instruction: input.instruction,
+								rawText: input.rawText,
+								hasPerEngineTasks,
+								sourceEngineLabel: input.sourceEngineLabel,
+							});
 				try {
 					await deps.deliverResult(input.conversationId, summary);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
-					deps.log?.("跨引擎验证汇总回流失败", { conversationId: input.conversationId, message });
-					deps.notify(`交叉验证完成，但回流到当前会话失败：${message}`, "warn", input.conversationId);
+					deps.log?.("跨引擎子代理汇总回流失败", { conversationId: input.conversationId, message });
+					deps.notify(`委派任务完成，但回流到当前会话失败：${message}`, "warn", input.conversationId);
 				}
 				return outcomes;
 			});

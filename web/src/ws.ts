@@ -805,11 +805,12 @@ export function setEngine(engine: string): Promise<{ ok: boolean; message?: stri
 }
 
 /**
- * 跨引擎并行交叉验证：在后台以子 Agent 卡片 + 无会话只读模式调起一个或多个引擎评审上一轮问答，
- * 支持透传图片/文件附件，全部完成后聚合结果回流到当前会话。
+ * 跨引擎并行子代理委派 / 交叉验证：在后台以子 Agent 卡片 + 无会话模式调起一个或多个引擎执行各自任务，
+ * 支持透传图片/文件附件与按引擎分派独立任务，全部完成后聚合结果回流到当前会话。
  */
 export function verifyWithEngines(payload: {
 	engines: string[];
+	tasks?: Array<{ engine: string; instruction?: string; titleHint?: string }>;
 	instruction?: string;
 	rawText?: string;
 	conversationId?: string;

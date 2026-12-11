@@ -1027,15 +1027,23 @@ export type CanvasRedoRequest = {
 	payload: { conversationId: string };
 };
 
+/** 跨引擎子代理委派中单个目标引擎的独立任务描述 */
+export type EngineTaskItem = {
+	engine: string;
+	instruction?: string;
+	titleHint?: string;
+};
+
 /**
- * 跨引擎并行交叉验证：在后台以无会话只读模式调用一个或多个其他引擎评审当前会话上一轮问答，
- * 全部完成后聚合结果回流到当前会话。
+ * 跨引擎并行子代理委派 / 交叉验证：在后台以无会话模式调用一个或多个引擎执行各自任务
+ * （留空指令默认交叉验证上一轮回答，支持同题并行与多引擎各自独立分工），全部完成后汇总回流到当前会话。
  */
 export type VerifyWithEnginesRequest = {
 	id: string;
 	type: "verify_with_engines";
 	payload: {
 		engines: string[];
+		tasks?: EngineTaskItem[];
 		instruction?: string;
 		rawText?: string;
 		conversationId?: string;

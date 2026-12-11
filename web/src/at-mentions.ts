@@ -18,8 +18,30 @@ export type MentionInput = { start: number; end: number; term: string };
 /** 搜索关键字太长时不再弹面板（那更像用户在正文里写地址，而不是在挑文件） */
 const MAX_TERM_LENGTH = 160;
 
-/** 触发 `@` 时允许出现在它前面的字符：行首 / 空白 / 几个常见的中文与英文起头标点 */
-const ALLOWED_BEFORE = new Set(["", " ", "\t", "\n", "（", "(", "【", "[", "「", "《", '"', "'", "`", "：", ":"]);
+/** 触发 `@` 时允许出现在它前面的字符：行首 / 空白 / 常见的中文与英文起头及分句标点（不含 `.` 等邮箱合法字符） */
+const ALLOWED_BEFORE = new Set([
+	"",
+	" ",
+	"\t",
+	"\n",
+	"（",
+	"(",
+	"【",
+	"[",
+	"「",
+	"《",
+	'"',
+	"'",
+	"`",
+	"：",
+	":",
+	"，",
+	",",
+	"、",
+	"；",
+	";",
+	"。",
+]);
 
 /**
  * 当前光标处是不是一个「正在输入的 @ 提及」。
@@ -242,20 +264,48 @@ export function buildMentionRows(options: {
 	return rows;
 }
 
+/** 单个被 `@` 委派引擎的任务拆分结果 */
+export type EngineMentionTask = {
+	engine: string;
+	/** 发给该引擎的完整任务指令（若首条 `@` 前有公共前置背景，会合并进来） */
+	instruction: string;
+	/** 仅属于该引擎的短任务文本（供卡片标题展示，避免混入前置背景或其它引擎的任务） */
+	titleHint?: string;
+};
+
+/** 两个 `@引擎` 之间若只有空白、标点或并列连词，视为「同题并行」而非「各自独立任务」 */
+const MENTION_CONNECTOR_RE = /^[\s,，、;&/+和与及]*$/;
+
+function cleanSegmentText(raw: string): string {
+	return raw
+		.replace(/[ \t]{2,}/g, " ")
+		.replace(/^[，,、；;：:\s]+/, "")
+		.replace(/[，,、；;\s]+$/, "")
+		.trim();
+}
+
 /**
- * 从发送文本中提取所有命中的 `@其他引擎` 提及（支持一句话同时 `@Codex @Claude ...`）。
+ * 从发送文本中提取所有命中的 `@引擎` 提及，支持两种写法：
+ *   1. 连续 `@`（如 `@Codex @Claude 对比这两个方案`）→ 共享同一条指令，并行执行；
+ *   2. 分段 `@`（如 `@Codex 出一份技术架构 @Claude 验证并发风险`）→ 按引擎各自认领紧随其后的任务；
+ *      若第一个 `@` 之前还有公共背景句，会自动拼入每个引擎的完整指令，但 `titleHint` 仅保留各自任务。
  *
  * 纪律：
  *   - 与 `parseMentionInput` 共用 `ALLOWED_BEFORE` 边界规则，因此 `foo@claude.com` 不会误触发；
  *   - 按精确别名匹配（`name` / `badge` / 去空白的 `label`，大小写不敏感），去重并保留书写顺序；
- *   - 只剥离命中的 `@引擎` token，保留 `@文件路径` 与用户的验证要求文本。
+ *   - 只剥离命中的 `@引擎` token，保留 `@文件路径` 与用户任务文本。
  */
 export function extractEngineMentions(
 	text: string,
 	engines: readonly MentionEngine[],
-): { engines: string[]; instruction: string } {
+): {
+	engines: string[];
+	instruction: string;
+	tasks: EngineMentionTask[];
+	hasPerEngineTasks: boolean;
+} {
 	if (engines.length === 0 || !text.includes("@")) {
-		return { engines: [], instruction: text.trim() };
+		return { engines: [], instruction: text.trim(), tasks: [], hasPerEngineTasks: false };
 	}
 	const aliasMap = new Map<string, string>();
 	for (const engine of engines) {
@@ -271,7 +321,7 @@ export function extractEngineMentions(
 
 	const matched: string[] = [];
 	const seen = new Set<string>();
-	const ranges: Array<{ start: number; end: number }> = [];
+	const hits: Array<{ engine: string; start: number; end: number }> = [];
 	const tokenRe = /@([A-Za-z0-9_-]+)/g;
 
 	for (const hit of text.matchAll(tokenRe)) {
@@ -290,16 +340,17 @@ export function extractEngineMentions(
 			seen.add(engineName);
 			matched.push(engineName);
 		}
-		ranges.push({ start: at, end });
+		hits.push({ engine: engineName, start: at, end });
 	}
 
 	if (matched.length === 0) {
-		return { engines: [], instruction: text.trim() };
+		return { engines: [], instruction: text.trim(), tasks: [], hasPerEngineTasks: false };
 	}
 
+	// 兼容整体的剥离文本（供日志、单任务兜底与旧调用方复用）
 	let rebuilt = "";
 	let cursor = 0;
-	for (const range of ranges) {
+	for (const range of hits) {
 		rebuilt += text.slice(cursor, range.start);
 		cursor = range.end;
 		// 顺手吃掉紧跟着的一个空格，避免拼出双空格
@@ -311,5 +362,67 @@ export function extractEngineMentions(
 		.replace(/[ \t]{2,}/g, " ")
 		.replace(/^[，,、\s]+/, "")
 		.trim();
-	return { engines: matched, instruction };
+
+	// 按相邻 `@引擎` 之间是否存在实质任务文本分组：无实质文本 = 同组共享任务；有实质文本 = 独立分工段
+	const leadingPrefix = cleanSegmentText(text.slice(0, hits[0]!.start));
+	const groups: Array<{ engines: string[]; ownText: string }> = [];
+	let currentEngines: string[] = [];
+
+	for (let i = 0; i < hits.length; i += 1) {
+		const hit = hits[i]!;
+		if (!currentEngines.includes(hit.engine)) {
+			currentEngines.push(hit.engine);
+		}
+		const nextStart = i + 1 < hits.length ? hits[i + 1]!.start : text.length;
+		const between = text.slice(hit.end, nextStart);
+		if (i + 1 < hits.length && MENTION_CONNECTOR_RE.test(between)) {
+			continue;
+		}
+		groups.push({
+			engines: currentEngines,
+			ownText: cleanSegmentText(between),
+		});
+		currentEngines = [];
+	}
+
+	const taskByEngine = new Map<string, { parts: string[]; hints: string[] }>();
+	for (const engineName of matched) {
+		taskByEngine.set(engineName, { parts: [], hints: [] });
+	}
+
+	for (const group of groups) {
+		for (const engineName of group.engines) {
+			const bucket = taskByEngine.get(engineName)!;
+			if (group.ownText !== "") {
+				bucket.parts.push(group.ownText);
+				bucket.hints.push(group.ownText);
+			}
+		}
+	}
+
+	const tasks: EngineMentionTask[] = matched.map((engineName) => {
+		const bucket = taskByEngine.get(engineName)!;
+		const ownJoined = bucket.parts.join("\n");
+		const fullInstruction =
+			leadingPrefix !== "" && ownJoined !== ""
+				? `${leadingPrefix}\n\n${ownJoined}`
+				: ownJoined || leadingPrefix;
+		const titleHint = bucket.hints.join("；") || leadingPrefix;
+		return {
+			engine: engineName,
+			instruction: fullInstruction,
+			...(titleHint !== "" ? { titleHint } : {}),
+		};
+	});
+
+	// 只有存在多个分段且各引擎实际领到的指令并非完全相同时，才视为「多引擎各自独立分工」
+	const distinctInstructions = new Set(tasks.map((item) => item.instruction));
+	const hasPerEngineTasks = groups.length > 1 && distinctInstructions.size > 1;
+
+	return {
+		engines: matched,
+		instruction,
+		tasks,
+		hasPerEngineTasks,
+	};
 }

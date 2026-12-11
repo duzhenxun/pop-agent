@@ -1263,7 +1263,7 @@ export function Composer({
 			});
 			return;
 		}
-		// `@引擎` 交叉验证：支持一句话同时 `@Codex @Claude` 或 `@自己`，以子 Agent 卡片并行只读验证并透传附件，完成后汇总回流当前引擎
+		// `@引擎` 子代理委派：支持单选/多选（`@Codex 出架构 @Claude 验证风险` 或留空默认交叉验证上一轮），以子 Agent 卡片并行执行并透传附件，完成后汇总回流当前引擎
 		if (!surface && !newSession && mentionEngines.length > 0) {
 			const cross = extractEngineMentions(body, mentionEngines);
 			if (cross.engines.length > 0) {
@@ -1272,6 +1272,7 @@ export function Composer({
 				const hadNotes = notes !== "";
 				void verifyWithEngines({
 					engines: cross.engines,
+					tasks: cross.tasks,
 					instruction: cross.instruction,
 					rawText: body,
 					...(conversationId ? { conversationId } : {}),
@@ -1279,7 +1280,7 @@ export function Composer({
 				}).then((outcome) => {
 					if (!outcome.ok) {
 						showToast({
-							text: outcome.message ?? t("启动交叉验证失败", "Failed to start cross-engine verification"),
+							text: outcome.message ?? t("启动子代理委派失败", "Failed to start engine delegation"),
 						});
 						return;
 					}
