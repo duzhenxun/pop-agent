@@ -359,8 +359,8 @@ export function StatusBar({
 										<b>the last</b> call: input + cache read + cache write, which is why it is usually much larger than
 										the cumulative input.
 										<br />
-										<b>Subagents</b> are separate sessions billed separately, so they are <b>not</b> part of the numbers
-										above (open the subagent cards in the conversation for their own usage).
+										<b>Squad members</b> are separate sessions billed separately, so they are <b>not</b> part of the numbers
+										above (open the squad cards in the conversation for their own usage).
 									</>
 								) : (
 									<>
@@ -373,8 +373,8 @@ export function StatusBar({
 										<br />
 										{/* 口径必须说清楚：这些数是从**主会话的 JSONL** 里算的，子代理是独立会话、独立计费，
 										    压根不在这个文件里 —— 不写明的话，用户会拿它当「这一整轮到底花了多少」 */}
-										另外，<b>{t("子代理")}</b>是独立会话、单独计费，
-										<b>{t("不在")}</b>上面的统计里（去对话里的子代理卡片看它们各自的用量）。
+										另外，<b>{t("小队队员")}</b>是独立会话、单独计费，
+										<b>{t("不在")}</b>上面的统计里（去对话里的小队卡片看它们各自的用量）。
 									</>
 								)}
 							</div>

@@ -85,6 +85,17 @@
 	gap: 14px;
 }
 
+/* 角色单聊 / 群聊空态迎宾页下方没有模式条和模板卡，用轻量弹性占位与上方 .main 的 margin-top: auto 形成对称安全居中：
+ *   - 窗口高度充裕时将「迎宾内容 + 输入框」整体托至光学中心（略偏上 ~46%）；
+ *   - 窗口较矮或展开底部终端时 auto 退回 0，由 .workspace.workspace-newchat 顺滑滚动不裁切顶部。 */
+.newchat-below.newchat-below-spacer {
+	margin-top: 0;
+	padding-top: 0;
+	padding-bottom: clamp(24px, 7vh, 72px);
+	gap: 0;
+	pointer-events: none;
+}
+
 .newchat-below .newchat-quick {
 	width: 100%;
 	margin-top: 2px;

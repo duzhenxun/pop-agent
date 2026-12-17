@@ -10,13 +10,17 @@
  *   6. 引擎事件按 messageId 归位（`applyEngineEvent`），正文走增量事件；
  *   7. 引擎返回（成功或抛错）后统一走 `finishTurn` 收尾：排空队列 / 落盘 / 复位状态。
  */
+import { buildBotGuidance } from "../bots/guidance.js";
+import { prependCommanderPrompt } from "../engine/commander-guidance.js";
 import type { EnginePort } from "../engine/port.js";
 import { createMarkerStreamFilter } from "../markers/actions.js";
 import type { AttachmentRef, ProtocolError, RunningState, SendMode } from "../protocol.js";
+import type { SubagentProfileSpec } from "../subagents/profile-store.js";
 import { setActionsOf, type ServerState } from "../snapshot/state.js";
 import { appendText, createMessage } from "../snapshot/messages.js";
 import { resolveAttachments } from "./attachment-resolve.js";
 import { prependHandoff, type HandoffStore } from "./handoff-store.js";
+import { resolveUiLanguage } from "./settings.js";
 import { setRunning } from "./turn-finish.js";
 import type { TurnEventContext } from "./turn-events.js";
 import { applyEngineEvent } from "./turn-events.js";
@@ -61,6 +65,10 @@ type TurnSenderDeps = {
 		activeFor: (clientId: string | undefined, fallback: string | null) => string | null;
 	};
 	touchConversation: (conversationId: string, patch?: { title?: string }) => void;
+	/** 按 botId 查常驻 Bot 配置（非 Pi 外部引擎首轮自动注入 SOUL + systemPrompt） */
+	botProfileOf?: (botId: string) => SubagentProfileSpec | null;
+	/** 查单 Bot 会话绑定的执行引擎名（缺省 pi） */
+	botEngineNameOf?: (conversationId: string) => string;
 	/**
 	 * 回合进行中到了「一步结束」（一次工具调用结束 / 一次模型调用收尾）时回调。
 	 * 挂着的插队就靠它注入：这正是引擎自己插队的时机（见 createTurnPlumbing 的 flushSteer）。
@@ -165,12 +173,18 @@ export function createTurnSender(deps: TurnSenderDeps) {
 			// 插队来的消息要带标记：否则 interrupt 档下它从队列里发出去，界面上跟普通排队没有任何区别
 			if (options.steer) userMessage.steer = true;
 			const assistantMessage = createMessage(deps.nextId("msg"), "assistant", ts);
+			const senderBotId = state.settings.botPrefs?.sessionBotMap[conv];
+			const senderBotEngine = senderBotId ? (deps.botEngineNameOf?.(conv) ?? "pi") : null;
+			if (senderBotId) {
+				assistantMessage.senderBotId = senderBotId;
+				if (senderBotEngine) assistantMessage.senderEngine = senderBotEngine;
+			}
 			const initialModel = state.modelByConversation[conv] ?? state.model ?? null;
 			if (initialModel) assistantMessage.model = initialModel;
 
 			// 隐藏回合（「想一想」）：不落任何消息，只靠 rawText 收标记
+			const isFirstMessage = (state.messages[conv] ?? []).length === 0;
 			if (!options.hidden) {
-				const isFirstMessage = (state.messages[conv] ?? []).length === 0;
 				if (isFirstMessage)
 					deps.touchConversation(conv, { title: text.replace(/\s+/g, " ").trim().slice(0, deps.titleChars) });
 				state.messages[conv] = [...(state.messages[conv] ?? []), userMessage, assistantMessage];
@@ -203,7 +217,25 @@ export function createTurnSender(deps: TurnSenderDeps) {
 			 * 用户重发时再拼一次 —— 宁可极少数情况下重复一次，也不让上下文静默丢掉。
 			 */
 			const handoff = options.hidden ? null : (deps.handoff?.get(conv) ?? null);
-			const promptText = handoff ? prependHandoff(handoff, resolved.promptText) : resolved.promptText;
+			const withHandoff = handoff ? prependHandoff(handoff, resolved.promptText) : resolved.promptText;
+			const lang = resolveUiLanguage(state.settings);
+			// 非 Pi 外部引擎执行常驻 Bot 时，在首轮把该 Bot 的 SOUL / systemPrompt 注入给引擎（用户气泡仍保持原话）
+			const externalBotProfile =
+				!options.hidden && senderBotId && senderBotEngine && senderBotEngine !== "pi" && isFirstMessage
+					? (deps.botProfileOf?.(senderBotId) ?? null)
+					: null;
+			const withBotPersona = externalBotProfile
+				? `${buildBotGuidance(externalBotProfile, lang)}\n\n---\n\n${withHandoff}`
+				: withHandoff;
+			// 非 pi 外部引擎若开启了「指挥模式」，在发往引擎的指令前拼入总指挥调度纪律（pi 与常驻 botEngine 已走原生注入）
+			const isExternalCommander =
+				!options.hidden &&
+				!senderBotId &&
+				state.engine !== "pi" &&
+				Boolean(state.settings.sessionPrefs.commander?.includes(conv));
+			const promptText = isExternalCommander
+				? prependCommanderPrompt(withBotPersona, lang)
+				: withBotPersona;
 			let handoffDelivered = false;
 			let sawError = false;
 			const markHandoffDelivered = (): void => {

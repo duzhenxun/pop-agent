@@ -30,6 +30,8 @@ export function SessionMenu({
 	onAiRename,
 	aiRenaming = false,
 	onPin,
+	onSetBotPrimary,
+	onSaveAsBot,
 	onOpenInNewTab,
 	onArchive,
 	onDelete,
@@ -83,6 +85,10 @@ export function SessionMenu({
 	/** 正在起名：菜单项禁用并显示进行中（顶栏那颗气泡图标转圈时同一个状态） */
 	aiRenaming?: boolean;
 	onPin: () => void;
+	/** Bot 子话题右键：把这条会话设为该 Bot 的常驻主对话 */
+	onSetBotPrimary?: () => void;
+	/** 普通会话右键：把当前会话配置一键存为常驻 Bot */
+	onSaveAsBot?: () => void;
 	onOpenInNewTab: () => void;
 	onArchive: () => void;
 	/** **真删**（服务端 `unlink`，不可恢复）：界面上只有这一种删除 */
@@ -136,6 +142,26 @@ export function SessionMenu({
 			<button type="button" className="proj-menu-item" onClick={act(onPin)}>
 				📌 {pinned ? t("取消置顶会话", "Unpin session") : t("置顶会话", "Pin session")}
 			</button>
+			{onSetBotPrimary ? (
+				<button
+					type="button"
+					className="proj-menu-item"
+					title={t("点击左侧角色或群聊时默认进入这条会话", "Open this chat by default when clicking the Role or Group")}
+					onClick={act(onSetBotPrimary)}
+				>
+					★ {t("设为主对话", "Set as main chat")}
+				</button>
+			) : null}
+			{onSaveAsBot ? (
+				<button
+					type="button"
+					className="proj-menu-item"
+					title={t("复用当前会话的目录和模型创建一个左侧角色", "Create a Role from this session's folder & model")}
+					onClick={act(onSaveAsBot)}
+				>
+					🤖 {t("存为角色…", "Save as Role…")}
+				</button>
+			) : null}
 			{/* AI 重命名：和顶栏标题前那枚气泡图标是同一个动作（用户 2026-11-24 要求菜单里也放一条） */}
 			{onAiRename ? (
 				<button

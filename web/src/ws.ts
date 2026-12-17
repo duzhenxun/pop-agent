@@ -17,6 +17,8 @@ import { shareSnapshot } from "./snapshot-share.ts";
 import type {
 	ApprovalMode,
 	AttachmentRef,
+	BotGroupSpec,
+	BotPrefs,
 	CanvasEdgeSide,
 	CanvasNodeStatus,
 	ClientRequest,
@@ -31,6 +33,7 @@ import type {
 	SubagentProfileView,
 	UiMessage,
 } from "./types.ts";
+import { consumeNewChatCommander } from "./commander-prefs.ts";
 import { focusComposer } from "./composer-focus.ts";
 import { appendTextToMessage } from "./lib/delta.ts";
 import { sessionUrlFor } from "./session-url.ts";
@@ -38,7 +41,7 @@ import { reloadIfUnauthorized, reloadOnExpiredLogin } from "./auth-expiry.ts";
 import { promoteNewSession } from "./session-order.ts";
 import { newId } from "./lib/uid.ts";
 import { openStream, type Stream } from "./stream.ts";
-import { tNow } from "./use-language.ts";
+import { registerLanguageSync, tNow } from "./use-language.ts";
 import { requestStopManualSpeech } from "./speech-control.ts";
 
 const MAX_BACKOFF_MS = 8000;
@@ -374,9 +377,16 @@ export function interruptSubagent(runId: string): void {
 	send({ id: `req-${++seq}`, type: "interrupt_subagent", payload: { runId } });
 }
 
-/** 存一个子代理模板（落 `~/.pi/agent/agents/<id>.md`） */
-export function saveSubagentProfile(profile: SubagentProfileView): void {
-	send({ id: `req-${++seq}`, type: "save_subagent_profile", payload: { profile } });
+/** 向运行中的单个子代理发送中途纠偏指令（Pi 原生 session.steer） */
+export function steerSubagent(runId: string, text: string): void {
+	const clean = text.trim();
+	if (!clean) return;
+	send({ id: `req-${++seq}`, type: "steer_subagent", payload: { runId, text: clean } });
+}
+
+/** 存一个子代理 / 常驻 Bot 模板（落 `~/.pi/agent/agents/<id>.md`），返回服务端回包供表单判断成败 */
+export function saveSubagentProfile(profile: SubagentProfileView): Promise<WsReply> {
+	return sendWithReply((id) => ({ id, type: "save_subagent_profile", payload: { profile } }));
 }
 
 /** 删一个用户模板（内置只能停用） */
@@ -384,8 +394,12 @@ export function deleteSubagentProfile(profileId: string): void {
 	send({ id: `req-${++seq}`, type: "delete_subagent_profile", payload: { profileId } });
 }
 
-/** 子代理总开关 / 并发上限 */
-export function setSubagentSettings(patch: { enabled?: boolean; concurrency?: number }): void {
+/** 子代理总开关 / 并发上限 / 常驻专家复用开关 */
+export function setSubagentSettings(patch: {
+	enabled?: boolean;
+	concurrency?: number;
+	reusePinnedProfiles?: boolean;
+}): void {
 	send({ id: `req-${++seq}`, type: "set_subagent_settings", payload: patch });
 }
 
@@ -466,15 +480,63 @@ export function createSessionAndSend(
 	attachments?: AttachmentRef[],
 	mode?: SendMode,
 	workspace?: string,
-	/** `ephemeral` = 「临时会话（不保存）」：纯内存、不落盘（只有声明了 `ephemeralChat` 的引擎支持） */
-	options?: { ephemeral?: boolean },
+	/** `ephemeral` = 「临时会话（不保存）」；`botId` = 常驻 Bot；`groupId` = 多 Bot 群聊 */
+	options?: { ephemeral?: boolean; botId?: string; groupId?: string; setAsPrimary?: boolean },
 ): void {
 	pendingAfterNewChat = { text, attachments, mode };
 	newChat(workspace, options);
 }
 
-/** 新建会话；传 workspace = 在这个项目下新建（项目行上的「+」） */
-export function newChat(workspace?: string, options?: { ephemeral?: boolean }): void {
+/** 增量更新 Bots 偏好（排序 / 置顶 / 常驻主会话 / 归属映射 / 群组） */
+export function patchBotPrefs(updater: (current: BotPrefs) => BotPrefs): void {
+	const current: BotPrefs = getAppState().snapshot?.settings.botPrefs ?? {
+		order: [],
+		pinned: [],
+		primarySessionByBot: {},
+		sessionBotMap: {},
+	};
+	setSettings({ botPrefs: updater(current) });
+}
+
+/** 新建或更新一个多 Bot 群聊配置 */
+export function saveBotGroup(spec: BotGroupSpec): void {
+	patchBotPrefs((current) => {
+		const groups = current.groups ?? [];
+		const exists = groups.some((g) => g.id === spec.id);
+		const nextGroups = exists ? groups.map((g) => (g.id === spec.id ? spec : g)) : [...groups, spec];
+		return { ...current, groups: nextGroups };
+	});
+}
+
+/** 删除多 Bot 群聊配置（清理排序、置顶与归属映射，不强制删除历史记录文件） */
+export function deleteBotGroup(groupId: string): void {
+	const key = `group:${groupId}`;
+	patchBotPrefs((current) => {
+		const nextGroups = (current.groups ?? []).filter((g) => g.id !== groupId);
+		const nextOrder = current.order.filter((id) => id !== key);
+		const nextPinned = current.pinned.filter((id) => id !== key);
+		const nextPrimary: Record<string, string> = { ...current.primarySessionByGroup };
+		delete nextPrimary[groupId];
+		const nextMap: Record<string, string> = {};
+		for (const [sId, gId] of Object.entries(current.sessionGroupMap ?? {})) {
+			if (gId !== groupId) nextMap[sId] = gId;
+		}
+		return {
+			...current,
+			order: nextOrder,
+			pinned: nextPinned,
+			groups: nextGroups,
+			primarySessionByGroup: nextPrimary,
+			sessionGroupMap: nextMap,
+		};
+	});
+}
+
+/** 新建会话；传 workspace = 在这个项目下新建；传 botId / groupId = 走独立常驻 Bot / 群聊通道 */
+export function newChat(
+	workspace?: string,
+	options?: { ephemeral?: boolean; commander?: boolean; botId?: string; groupId?: string; setAsPrimary?: boolean },
+): void {
 	// 光标先抢进输入框：必须在点击的**同一个任务**里做，iOS 才会弹键盘
 	// （等快照回来再 focus，光标进去了但键盘不出来 —— 手机上像没反应）
 	focusComposer();
@@ -502,9 +564,15 @@ export function newChat(workspace?: string, options?: { ephemeral?: boolean }): 
 			...(getAppState().newSession ? { newSession: null } : {}),
 		});
 	}, 8000);
+	const isBotOrGroup = Boolean(options?.botId || options?.groupId);
+	const commander = isBotOrGroup ? false : (options?.commander ?? consumeNewChatCommander());
 	const payload = {
 		...(workspace ? { workspace } : {}),
-		...(options?.ephemeral ? { ephemeral: true } : {}),
+		...(options?.ephemeral && !isBotOrGroup ? { ephemeral: true } : {}),
+		...(commander ? { commander: true } : {}),
+		...(options?.botId ? { botId: options.botId } : {}),
+		...(!options?.botId && options?.groupId ? { groupId: options.groupId } : {}),
+		...(isBotOrGroup && options?.setAsPrimary ? { setAsPrimary: true } : {}),
 	};
 	const id = `req-${++seq}`;
 	// 这一次的 reply 用来认领「刚建出来的那条会话」：带不带第一条消息都要认（见 `pinNewSessionOnTop`）
@@ -1388,17 +1456,30 @@ export function setSettings(payload: {
 	projectPrefs?: ProjectPrefs;
 	/** 会话级偏好：置顶 / 重命名 / 归档 */
 	sessionPrefs?: SessionPrefs;
+	/** 左侧常驻 Bots 排序 / 置顶 / 常驻主会话与归属映射 */
+	botPrefs?: BotPrefs;
 	/** 每个项目的默认模型（workspace → `provider/model`）：整表覆盖 */
 	defaultModels?: Record<string, string>;
-	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示） */
+	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示；保留用户顺序） */
 	enabledEngines?: string[];
+	/** 引擎显示顺序（可选，引擎名数组；拖拽排序后落盘，多端实时同步） */
+	engineOrder?: string[];
 	/** 「想想」一次生成几条建议（1–5） */
 	thinkCount?: number;
 	/** 「想想」隐藏回合最多等多久（秒，5–180） */
 	thinkTimeoutSec?: number;
+	/** 当前界面语言（zh / en）：同步给服务端，让动态子代理角色命名与提示词自适应 */
+	uiLanguage?: "zh" | "en";
 }): void {
 	send({ id: `req-${++seq}`, type: "set_settings", payload });
 }
+
+// 注册界面语言切换的服务端同步回调（反向注册，避免 ws.ts ↔ use-language.ts 循环依赖）
+registerLanguageSync((uiLanguage) => {
+	if (getAppState().snapshot === null) return false;
+	setSettings({ uiLanguage });
+	return true;
+});
 
 export function approve(requestId: string, decision: "once" | "always" | "deny"): void {
 	send({ id: `req-${++seq}`, type: "approve", payload: { requestId, decision } });

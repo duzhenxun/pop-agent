@@ -150,6 +150,7 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 		dataRoot: location.dataRoot,
 		cancelSession: (engineSessionId) => client.notify("session/cancel", { sessionId: engineSessionId }),
 		profileLabel: (id) => options.subagentPolicy?.().profiles.find((p) => p.id === id)?.label ?? null,
+		resolveParentTranscript: (conversationId) => entriesOf(conversationId),
 	});
 
 	const rememberTool = (facts: ToolFacts): void => {
@@ -294,23 +295,37 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 		if (!facts) return;
 		rememberTool(facts);
 		const merged = toolFacts.get(facts.toolCallId) ?? facts;
-		subagents.onToolStart(conversationId, merged);
-		if (isAgyMetaTool(merged.toolName)) return;
-
 		const turn = active.get(conversationId);
-		if (!turn || turn.ended) return;
+		const turnActive = Boolean(turn && !turn.ended);
+		const finalStatus = isFinalToolStatus(update.status);
+
+		// 仅在活跃回合才允许创建/更新子代理追踪，避免 session/load 历史重放或回合结束后误建僵尸 running 卡片
+		if (turnActive) {
+			subagents.onToolStart(conversationId, merged);
+		}
+
+		// 若该 toolCallId 已在追踪且收到终态 tool_call_update，无论回合是否已结束都要通知 subagents.onToolEnd
+		if (finalStatus && (!turn || !turn.finished.has(facts.toolCallId))) {
+			const ended = toolEndEvent(update);
+			if (ended.type === "tool_end") {
+				subagents.onToolEnd(conversationId, facts.toolCallId, ended.status, ended.output, update.rawOutput);
+			}
+			if (isAgyMetaTool(merged.toolName) || !turnActive || !turn) return;
+			if (!turn.started.has(facts.toolCallId)) {
+				turn.started.add(facts.toolCallId);
+				turn.onEvent(toolStartEvent(merged));
+			}
+			turn.finished.add(facts.toolCallId);
+			turn.onEvent(ended);
+			return;
+		}
+
+		if (isAgyMetaTool(merged.toolName) || !turnActive || !turn) return;
 
 		if (!turn.started.has(facts.toolCallId)) {
 			turn.started.add(facts.toolCallId);
 			turn.onEvent(toolStartEvent(merged));
 		}
-		if (!isFinalToolStatus(update.status) || turn.finished.has(facts.toolCallId)) return;
-		turn.finished.add(facts.toolCallId);
-		const ended = toolEndEvent(update);
-		if (ended.type === "tool_end") {
-			subagents.onToolEnd(conversationId, facts.toolCallId, ended.status, ended.output);
-		}
-		turn.onEvent(ended);
 	};
 
 	const handleNotification = (notification: { method: string; params: Record<string, unknown> }): void => {
@@ -567,8 +582,11 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 				settledAt.set(sessionId, Date.now());
 				const usage = usageEventOf(result);
 				if (usage && !turn.ended) onEvent(usage);
-				if (!turn.ended) onEvent({ type: "turn_end", reason: stopReasonToTurnEnd(result?.stopReason) });
+				const reason = stopReasonToTurnEnd(result?.stopReason);
+				subagents.onTurnEnd(sessionId, reason, entriesOf(sessionId));
+				if (!turn.ended) onEvent({ type: "turn_end", reason });
 			} catch (error) {
+				subagents.onTurnEnd(sessionId, "error", entriesOf(sessionId));
 				throw new Error(friendlyAgyError(error));
 			} finally {
 				turn.ended = true;

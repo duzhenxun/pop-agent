@@ -11,6 +11,7 @@ import type {
 	CanvasNodeStatus,
 	PendingApproval,
 	PiProject,
+	PiSessionSummary,
 	Notice,
 	ProtocolError,
 	SendMode,
@@ -25,6 +26,7 @@ import type {
 import type { ServerState } from "../snapshot/state.js";
 import type { SuggestTitleResult } from "./suggest-title.js";
 import type { GenerateTemplatePromptResult, TemplatePromptInput } from "./template-prompt.js";
+import type { BotProfileGenInput, GenerateBotProfileResult } from "../bots/profile-generator.js";
 import type { GenerateCronPromptResult } from "./cron-prompt.js";
 import type { CompleteTextInput, TextCompletion } from "./one-shot.js";
 import type { NewChatSuggestInput, NewChatSuggestResult } from "./newchat-suggestions.js";
@@ -129,6 +131,11 @@ export type Runtime = {
 		input: Partial<Record<keyof TemplatePromptInput, unknown>>,
 		conversationId?: string | null,
 	): Promise<GenerateTemplatePromptResult>;
+	/** 新建/编辑 Bot 表单的「✨ AI 生成」：一句话生成简介、SOUL、系统指令与开场白 */
+	generateBotProfile(
+		input: Partial<Record<keyof BotProfileGenInput, unknown>>,
+		conversationId?: string | null,
+	): Promise<GenerateBotProfileResult>;
 	/** 定时任务「AI 生成」：按任务标题写一段任务描述（不落盘，结果交回界面） */
 	generateCronPrompt(name: unknown, conversationId?: string | null): Promise<GenerateCronPromptResult>;
 	/**
@@ -248,6 +255,8 @@ export type Runtime = {
 	canvasStartNode(conversationId: string, nodeId: string, parent?: string | null): Promise<Result>;
 	/** 停掉一个子代理（只停它，不动主会话那一轮） */
 	interruptSubagent(runId: string): Promise<Result>;
+	/** 向运行中的单个子代理发送中途纠偏指令（Pi 原生 session.steer） */
+	steerSubagent(runId: string, text: string): Promise<Result>;
 	/** 写入/更新一条外部编排子代理卡片（跨引擎交叉验证），并可选绑定停止回调 */
 	upsertSubagentRun(run: SubagentRunView, onInterrupt?: () => Promise<void> | void): void;
 	/** 新建 / 覆盖一个子代理模板（写 `~/.pi/agent/agents/<id>.md`） */
@@ -266,6 +275,12 @@ export type Runtime = {
 	probeModel(modelId: string): Promise<import("../engine/port.js").ModelProbeResult>;
 	/** 重新扫 pi 已有的项目/会话（ADR-0021 §1）；带最小间隔，避免每次刷新都扫盘 */
 	refreshPiSessions(force?: boolean): Promise<void>;
+	/** 重新扫独立常驻 Bot 会话目录并同步到快照 */
+	refreshBotSessions(): Promise<void>;
+	/** 重新加载 `~/.pi/agent/agents` 下的 Bot / 子代理模板（跨引擎同步用） */
+	syncSubagentProfiles(): void;
+	/** 判断给定会话是否属于常驻 Bot（独立于顶栏主引擎） */
+	isBotSession(conversationId: string): boolean;
 	/** 给宿主其他部分（引擎、启动流程）推一条界面提示 */
 	notify(text: string, level?: Notice["level"]): void;
 	/**
@@ -296,6 +311,16 @@ export type RuntimeOptions = {
 	/** 启动信息（只进日志，不进对话流） */
 	onStartupInfo?: (text: string) => void;
 	engine: EnginePort;
+	/** 独立常驻 Bot 引擎（跨主引擎共享，切顶栏 Agent 不释放、不清状态） */
+	botEngine?: EnginePort;
+	/** 按引擎名获取任意引擎的 per-runtime 代理（支持 Bot 选择 agy / codex / claude / opencode / dsh） */
+	botEngineFor?: (engineName: string) => EnginePort | null;
+	/** 独立常驻 Bot 会话目录扫描器（`<dataDir>/bot-sessions`） */
+	botSessions?: () => Promise<PiSessionSummary[]>;
+	/** 非 Pi 外部引擎单 Bot 会话的轻量元数据索引（`<dataDir>/bot-ext-sessions.json`） */
+	extBotSessions?: import("../bots/ext-session-store.js").ExternalBotSessionStore;
+	/** 多 Bot 群聊共享时间线存储（`<dataDir>/bot-groups`） */
+	botGroupStore?: import("../bots/group-store.js").BotGroupStore;
 	/**
 	 * 取某条会话的画布（快照里带上它，画布标签据此渲染）。
 	 * 不给 = 一律 null（没有画布）：单测／最小启动不需要画布。

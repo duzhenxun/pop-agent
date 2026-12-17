@@ -49,7 +49,12 @@ import { createCloseEphemeral } from "./close-ephemeral.js";
 import { createForkSession } from "./fork-session.js";
 import { createTurnSender } from "./turn-send.js";
 import { createSessionsRefresher } from "./pi-refresh.js";
-import { applySettingsPatch, defaultSettings } from "./settings.js";
+import { homedir } from "node:os";
+import { applySettingsPatch, defaultSettings, emptyBotPrefs } from "./settings.js";
+import { findSubagentProfile } from "../subagents/profile-store.js";
+import { createBotGroupDispatcher } from "../bots/group-dispatcher.js";
+import { createBotProfileGenerator } from "../bots/profile-generator.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 import { createTurnContext } from "./turn-events.js";
 import { createEngineSwitcher, engineOptionsFor } from "./engine-switch.js";
 import { createSwitchableEngine } from "../engine/switchable.js";
@@ -92,11 +97,49 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	const withCarried = (conversationId: string, messages: import("../protocol.js").UiMessage[]) =>
 		prependCarriedMessages(handoffStore.getCarriedMessages(conversationId), messages);
 
-	// 引擎槽：下游模块拿到的都是这个稳定代理，切引擎时不用重建任何一个
-	const slot = createSwitchableEngine(options.engine);
-	const engine = slot.port;
-
 	const state = createServerState(options.workspace, options.engineName ?? "pi", options.approvalMode ?? "allow");
+	const subagentAgentDir = options.subagentAgentDir ?? options.workspace;
+	// 已登记的常驻 Bot / 群聊会话 id 与其绑定的执行引擎名（内存实时登记 + settings.botPrefs + 扫盘）
+	const botSessionIds = new Set<string>();
+	const botSessionEngines = new Map<string, string>();
+	const isGroupSession = (conversationId: string): boolean =>
+		Boolean(
+			options.botGroupStore?.has(conversationId) ||
+				state.settings.botPrefs?.sessionGroupMap?.[conversationId] ||
+				state.botGroupSessions.some((item) => item.id === conversationId),
+		);
+	const isBotSession = (conversationId: string): boolean =>
+		botSessionIds.has(conversationId) ||
+		Boolean(state.settings.botPrefs?.sessionBotMap[conversationId]) ||
+		Boolean(options.extBotSessions?.get(conversationId)) ||
+		state.botSessions.some((item) => item.id === conversationId) ||
+		isGroupSession(conversationId);
+	const engineNameForBotId = (botId: string): string =>
+		findSubagentProfile(subagentAgentDir, botId)?.engine?.trim().toLowerCase() || "pi";
+	const engineNameForBotSession = (conversationId: string): string => {
+		const mem = botSessionEngines.get(conversationId);
+		if (mem) return mem;
+		const ext = options.extBotSessions?.get(conversationId)?.engine;
+		if (ext) return ext;
+		const mapped = state.settings.botPrefs?.sessionEngineMap?.[conversationId]?.trim().toLowerCase();
+		if (mapped) return mapped;
+		const botId = state.settings.botPrefs?.sessionBotMap[conversationId];
+		return botId ? engineNameForBotId(botId) : "pi";
+	};
+
+	// 引擎槽：下游模块拿到的都是这个稳定代理；普通会话走当前主引擎，Bot 会话按配置透明路由到目标引擎
+	const slot = createSwitchableEngine(options.engine, {
+		botEngine: options.botEngine ?? null,
+		botEngineFor: options.botEngineFor,
+		isBotSession,
+		engineNameForBotId,
+		engineNameForBotSession,
+		onBotSessionCreated: (sessionId, _botId, engineName) => {
+			botSessionIds.add(sessionId);
+			botSessionEngines.set(sessionId, engineName);
+		},
+	});
+	const engine = slot.port;
 	if (options.engineCapabilities) state.engineCapabilities = { ...options.engineCapabilities };
 	state.engines = engineOptionsFor(
 		options.engineName ?? "pi",
@@ -232,12 +275,60 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 	// 子代理（多开 + 模板管理）：引擎跑、宿主投影进快照；模板与开关落 ~/.pi/agent/agents
 	const subagentBridge = createSubagentBridge({
-		agentDir: options.subagentAgentDir ?? options.workspace,
+		agentDir: subagentAgentDir,
 		engine,
 		state,
 		pushSnapshot,
 		onNotice: (text, level) => notice(text, level),
 	});
+
+	/** 刷新独立常驻 Bot 与多 Bot 群聊会话清单（与主引擎 piProjects 物理隔离；合并 Pi 与外部引擎 Bot 会话） */
+	const refreshBotSessions = async (): Promise<void> => {
+		if (options.botGroupStore) {
+			const groupList = options.botGroupStore.listSessions();
+			state.botGroupSessions = groupList;
+			for (const session of groupList) botSessionIds.add(session.id);
+		}
+		const merged = new Map<string, import("../protocol.js").PiSessionSummary>();
+		if (options.botSessions) {
+			try {
+				const list = await options.botSessions();
+				for (const session of list) merged.set(session.id, session);
+			} catch {
+				// 扫盘失败不阻塞主流程
+			}
+		}
+		if (options.extBotSessions) {
+			for (const session of options.extBotSessions.list()) {
+				const extEntry = options.extBotSessions.get(session.id);
+				if (extEntry?.engine) botSessionEngines.set(session.id, extEntry.engine);
+				if (!merged.has(session.id)) merged.set(session.id, session);
+			}
+		}
+		if (options.botSessions || options.extBotSessions) {
+			const combined = [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+			state.botSessions = combined;
+			for (const session of combined) botSessionIds.add(session.id);
+			piOpener.rememberFlat(combined);
+		}
+		pushSnapshot();
+	};
+
+	/** 刷新独立常驻 Bot 引擎的可用模型表（不随顶栏切主引擎清空） */
+	const refreshBotModels = async (): Promise<void> => {
+		const botPort = slot.botEngine();
+		if (!botPort?.listModels) return;
+		try {
+			const list = await botPort.listModels();
+			if (list.length > 0) {
+				state.botModels = enrichModelOptions(
+					list.map((item) => ({ id: item.id, label: item.label })),
+				);
+			}
+		} catch {
+			// 没配 pi key 时模型表为空，前端会给出明确引导
+		}
+	};
 
 	// 上游有没有新版本（抬头那行标红用）：后台查，拿到值才推一帧；
 	// 离线/超时一直拿不到就一直是 null —— 界面不标红，功能一个不受影响
@@ -261,7 +352,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	let lastNotifiedApprovalId: string | null = null;
 
 	const services = createRuntimeServices({
-		options,
+		// 必须传 `engine`（SwitchableEngine 代理）而非原始 `options.engine`：
+		// 这样 `setApprovalHandler` 与看门狗才会同时挂到主引擎与常驻 `botEngine`，
+		// 否则单 Bot 与多 Bot 群聊的写/执行工具会因 `approvalHandler === null` 被静默拒绝且永不弹窗。
+		options: { ...options, engine },
 		now,
 		nextId,
 		onNotice: (entry) => {
@@ -272,7 +366,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			options.emit.event({ type: "event", event: "notice", notice: entry });
 			pushSnapshot();
 		},
-		onPending: (nextPending) => {
+		onPending: (nextPending, pendingConversationId) => {
 			state.pendingApproval = nextPending;
 			/**
 			 * 只有「这一轮真的还在跑」时才翻状态。
@@ -284,13 +378,33 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			 * `runningByConversation` 才是「这轮还在不在跑」的权威标记（开跑时写、收尾时删）。
 			 */
 			const current = state.running.conversationId;
+			const targetConv = pendingConversationId ?? current ?? Object.keys(state.runningByConversation)[0] ?? null;
 			const stillRunning = current !== null && state.runningByConversation[current] !== undefined;
-			if (stillRunning) state.running.status = nextPending ? "awaiting_approval" : "streaming";
+			if (stillRunning) {
+				const matchesGlobal = targetConv === null || targetConv === current;
+				if (matchesGlobal) state.running.status = nextPending ? "awaiting_approval" : "streaming";
+			}
+			// 同步更新按会话运行表：多标签 / 群聊后台回合等待审批时，对应会话视图也能立刻切到 awaiting_approval
+			for (const [cid, entry] of Object.entries(state.runningByConversation)) {
+				if (nextPending && cid === targetConv) {
+					if (entry.status !== "awaiting_approval") {
+						state.runningByConversation = {
+							...state.runningByConversation,
+							[cid]: { ...entry, status: "awaiting_approval" },
+						};
+					}
+				} else if (entry.status === "awaiting_approval") {
+					state.runningByConversation = {
+						...state.runningByConversation,
+						[cid]: { ...entry, status: "streaming" },
+					};
+				}
+			}
 			if (nextPending === null) {
 				lastNotifiedApprovalId = null;
 			} else if (nextPending.requestId !== lastNotifiedApprovalId) {
 				lastNotifiedApprovalId = nextPending.requestId;
-				const conversationId = current ?? Object.keys(state.runningByConversation)[0] ?? "";
+				const conversationId = targetConv ?? "";
 				const meta = state.conversations.find((item) => item.id === conversationId);
 				const workspace =
 					meta?.workspace ?? (conversationId ? state.filesRootByConversation[conversationId] : undefined) ?? options.workspace;
@@ -309,9 +423,17 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	});
 	const { notice, approval, watchdog } = services;
 
-	/** 更新会话元数据（只在内存里，不再有自建索引） */
-	const touchConversation = (conversationId: string, patch: { title?: string } = {}): void =>
+	/** 更新会话元数据（只在内存里，不再有自建索引；非 Pi 外部引擎 Bot 会话同步刷到轻量索引） */
+	const touchConversation = (conversationId: string, patch: { title?: string } = {}): void => {
 		touchConversationIn(state, conversationId, now(), patch);
+		if (options.extBotSessions?.get(conversationId)) {
+			options.extBotSessions.touch(conversationId, {
+				...(patch.title !== undefined ? { title: patch.title } : {}),
+				model: state.modelByConversation[conversationId] ?? undefined,
+				updatedAt: now(),
+			});
+		}
+	};
 
 	const piOpener = createPiSessionOpener({
 		engine,
@@ -337,6 +459,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		piOpener.pathOf(conversationId) ??
 		state.piProjects.flatMap((project) => project.sessions).find((session) => session.id === conversationId)
 			?.sessionPath ??
+		state.botSessions.find((session) => session.id === conversationId)?.sessionPath ??
 		null;
 
 	const conversations = createConversationFactory({
@@ -349,7 +472,31 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		now,
 		titleChars,
 		defaultModelFor: (workspace) => state.settings.defaultModels[workspace] ?? piOpener.projectModel(workspace), // 项目默认 > 该项目最近会话，见 conversation-create
+		botProfileOf: (botId) => findSubagentProfile(subagentAgentDir, botId),
+		onBotSessionCreated: (info) => {
+			botSessionIds.add(info.id);
+			botSessionEngines.set(info.id, info.engine);
+			if (info.engine !== "pi" && options.extBotSessions) {
+				options.extBotSessions.upsert({
+					id: info.id,
+					botId: info.botId,
+					engine: info.engine,
+					title: info.title,
+					workspace: info.workspace,
+					...(info.engineSessionId ? { engineSessionId: info.engineSessionId } : {}),
+					model: info.model ?? null,
+					createdAt: info.now,
+					updatedAt: info.now,
+				});
+			}
+		},
 		onReady: (id) => {
+			if (isBotSession(id)) {
+				void refreshStats(id);
+				void models.refreshThinking(id);
+				void refreshBotSessions();
+				return;
+			}
 			void models.refresh(id);
 			void refreshStats(id);
 			void models.refreshThinking(id);
@@ -387,6 +534,31 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		// 删除的 turns 条目上，永远读不到（死代码，已删）。
 		finish: (conversationId, reason) => void finishTurn(conversationId, reason),
 	});
+
+	const groupDispatcher = options.botGroupStore
+		? createBotGroupDispatcher({
+				state,
+				botEngine: () => slot.botEngine() ?? slot.current(),
+				engineForBot: (engineName) => slot.botEngineFor(engineName),
+				groupStore: options.botGroupStore,
+				profileOf: (botId) => findSubagentProfile(subagentAgentDir, botId),
+				now,
+				nextId,
+				titleChars,
+				turnContext,
+				completeText: options.completeText,
+				notice,
+				touchConversation,
+				refreshGroupSessions: () => {
+					if (options.botGroupStore) {
+						state.botGroupSessions = options.botGroupStore.listSessions();
+					}
+				},
+				pushSnapshot,
+				cancelPendingApproval: (conversationId) => approval.cancelPending(conversationId),
+				onGroupTurnFinished: options.onTurnFinished,
+			})
+		: null;
 
 	const refreshStats = createStatsRefresher({
 		state,
@@ -491,7 +663,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		// 切走的那条会话放开引擎写锁（codex）：否则 Codex 桌面端打不开它
 		parkPrevious: (id) => {
 			if (turns.has(id)) return;
-			void engine.parkSession?.(id).catch(() => undefined);
+			void Promise.resolve(engine.parkSession?.(id)).catch(() => undefined);
 		},
 		isTurnActive: (id) => turns.has(id),
 		withCarried,
@@ -548,6 +720,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		refreshThinking: (id) => models.refreshThinking(id),
 		clientView,
 		touchConversation,
+		botProfileOf: (botId) => findSubagentProfile(subagentAgentDir, botId),
+		botEngineNameOf: engineNameForBotSession,
 		// 挂着的插队：一到「一步结束」就真插进去
 		steerAtBoundary: (conversationId) => flushSteer(conversationId),
 		uploadStore: options.uploadStore,
@@ -562,9 +736,45 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	 * 引擎会话句柄都还在 —— 表现就是「删了还在侧栏、点进去还能读、还能发消息」。
 	 */
 	const discardConversation = (conversationId: string): void => {
+		const wasBot = isBotSession(conversationId);
+		botSessionIds.delete(conversationId);
+		botSessionEngines.delete(conversationId);
+		options.extBotSessions?.delete(conversationId);
 		clientView.forget(conversationId);
 		piOpener.forget(conversationId);
 		state.conversations = state.conversations.filter((conversation) => conversation.id !== conversationId);
+		if (wasBot) {
+			state.botSessions = state.botSessions.filter((session) => session.id !== conversationId);
+			const curBotPrefs = state.settings.botPrefs ?? emptyBotPrefs();
+			const hasEngineEntry = Boolean(curBotPrefs.sessionEngineMap && conversationId in curBotPrefs.sessionEngineMap);
+			if (
+				conversationId in curBotPrefs.sessionBotMap ||
+				hasEngineEntry ||
+				Object.values(curBotPrefs.primarySessionByBot).includes(conversationId)
+			) {
+				const nextMap = { ...curBotPrefs.sessionBotMap };
+				delete nextMap[conversationId];
+				const nextEngineMap = curBotPrefs.sessionEngineMap ? { ...curBotPrefs.sessionEngineMap } : undefined;
+				if (nextEngineMap) delete nextEngineMap[conversationId];
+				const nextPrimary: Record<string, string> = {};
+				for (const [bId, sId] of Object.entries(curBotPrefs.primarySessionByBot)) {
+					if (sId !== conversationId) nextPrimary[bId] = sId;
+				}
+				void applySettingsPatch({
+					state,
+					store: settings,
+					patch: {
+						botPrefs: {
+							...curBotPrefs,
+							sessionBotMap: nextMap,
+							...(nextEngineMap && Object.keys(nextEngineMap).length > 0 ? { sessionEngineMap: nextEngineMap } : {}),
+							primarySessionByBot: nextPrimary,
+						},
+					},
+					onError: (message) => notice(message, "warn"),
+				});
+			}
+		}
 		const { [conversationId]: _messages, ...remainingMessages } = state.messages;
 		state.messages = remainingMessages;
 		// 这个会话的子代理也要停：删掉的会话不该还在后台烧 token
@@ -593,9 +803,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	const deleteSession = createSessionDeleter({
 		engine,
 		projects: () => state.piProjects,
+		botSessions: () => state.botSessions,
 		handleOf: (id) => piOpener.handleOf(id),
 		discard: discardConversation,
-		refresh: () => piRefresher.refresh(true),
+		refresh: async () => {
+			await piRefresher.refresh(true);
+			await refreshBotSessions();
+		},
 		pushSnapshot,
 	});
 
@@ -663,14 +877,15 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		engines: options.engines ?? null,
 		sessionsSlot: sessionsRefresher.slot,
 		clientView,
-		clearSessions: () => piOpener.clear(),
+		clearSessions: () => piOpener.clear(isBotSession),
+		isBotSession,
 		approvalHandler: approval.handler,
 		rememberVersion: rememberEngineVersion,
 		cancelAllPending: () => approval.cancelPending(null, { allTurnsDone: true }),
 		refreshModels,
 		refreshSessions: (force) => piRefresher.refresh(force),
 		loadProviders: options.loadProviders ?? null,
-		isBusy: () => turns.size > 0,
+		isBusy: () => [...turns.keys()].some((id) => !isBotSession(id)),
 		notice,
 		pushSnapshot,
 	});
@@ -680,8 +895,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		renameSessionWith({
 			engine,
 			handleOf: (id) => piOpener.handleOf(id),
-			refresh: () => piRefresher.refresh(true),
-			onRenamed: (id, title) => touchConversation(id, { title }),
+			refresh: async () => {
+				if (isBotSession(conversationId)) await refreshBotSessions();
+				else await piRefresher.refresh(true);
+			},
+			onRenamed: (id, nextTitle) => touchConversation(id, { title: nextTitle }),
 			notice,
 			pushSnapshot,
 		})(conversationId, title);
@@ -729,6 +947,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 	};
 	/** 提示词模板的「AI 生成」：系统提示词是「标准提示词」那一套 */
 	const generateTemplatePrompt = createTemplatePromptGenerator({ ask: askOneShot });
+	/** Bot 表单的「✨ AI 生成」：按名字或一句话补全简介、SOUL、系统指令与快捷开场白 */
+	const generateBotProfile = createBotProfileGenerator({ ask: askOneShot });
 	/** 定时任务的「AI 生成」：按任务标题写一段任务描述 */
 	const generateCronPrompt = createCronPromptGenerator({ ask: askOneShot });
 	/** 新会话页的「AI 推荐开场」：只走补全、不碰会话（新会话还没建） */
@@ -741,9 +961,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			const ruleCount = await approval.loadRules(); // 「总是允许」规则只记日志，不占对话流
 			if (ruleCount > 0) options.onStartupInfo?.(`已装载 ${ruleCount} 条审批规则（这些操作不会再询问）`);
 			state.settings = settings ? await settings.load() : defaultSettings();
+			for (const sessionId of Object.keys(state.settings.botPrefs?.sessionBotMap ?? {})) {
+				botSessionIds.add(sessionId);
+			}
 			subagentBridge.init();
 			await piRefresher.refresh(true);
+			await refreshBotSessions();
 			await apiRef?.refreshProviders();
+			await refreshBotModels();
 			pushSnapshot();
 			// 引擎版本表：后台探，探到就推一帧（探不到就不动 —— 面板只是少一行字）
 			if (!options.skipVersionProbe) {
@@ -775,6 +1000,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		},
 
 		refreshPiSessions: (force?: boolean) => piRefresher.refresh(force),
+		refreshBotSessions,
+		syncSubagentProfiles: () => {
+			subagentBridge.reload();
+			pushSnapshot();
+		},
+		isBotSession,
 
 		/**
 		 * 模型测速：**当时**的引擎说了算（切引擎后按钮自然落到新引擎上）。
@@ -793,6 +1024,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		},
 		refreshProviders: async () => {
 			await refreshModels(); // 模型表挂在会话上：先保证有会话，再重读
+			await refreshBotModels();
 			// provider 配置是 pi 独有的（models-store.json）：别的引擎不碰这张表
 			const ownConfig = options.engines?.get(state.engine)?.descriptor.providerConfig !== false;
 			if (options.loadProviders && ownConfig) state.providers = await options.loadProviders();
@@ -800,6 +1032,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		refreshModelSpecs: async () => {
 			if (state.models.length > 0) {
 				state.models = enrichModelOptions(state.models);
+			}
+			if (state.botModels.length > 0) {
+				state.botModels = enrichModelOptions(state.botModels);
 			}
 			const ids = new Set<string>(Object.keys(state.statsByConversation));
 			if (state.activeId) ids.add(state.activeId);
@@ -849,9 +1084,26 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			notice(text, level);
 		},
 
-		sendMessage: sendTurn,
+		sendMessage: async (text, attachments, mode, targetConversationId, clientId, sendOptions) => {
+			const resolvedConv = targetConversationId ?? clientView.activeFor(clientId, state.activeId);
+			if (resolvedConv && groupDispatcher && isGroupSession(resolvedConv)) {
+				return groupDispatcher.send(resolvedConv, text);
+			}
+			return sendTurn(text, attachments, mode, targetConversationId, clientId, sendOptions);
+		},
 
 		async interrupt(requested?: string) {
+			const groupTarget = requested
+				? groupDispatcher?.isRunning(requested)
+					? requested
+					: null
+				: state.activeId && groupDispatcher?.isRunning(state.activeId)
+					? state.activeId
+					: null;
+			if (groupTarget && groupDispatcher) {
+				await groupDispatcher.interrupt(groupTarget);
+				return { ok: true };
+			}
 			/**
 			 * 只停「确实在跑」的那条，**不再兜底到任意一条**。
 			 *
@@ -1048,14 +1300,93 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		searchSessions: (query, searchOptions) => sessionSearcher.search(query, searchOptions),
 
-		// 子代理：面板的四个动作（停运行 / 存模板 / 删模板 / 改开关）+ 外部编排卡片上报
+		// 子代理：面板的动作（停运行 / 中途纠偏 / 存模板 / 删模板 / 改开关）+ 外部编排卡片上报
 		interruptSubagent: (runId) => subagentBridge.interrupt(runId),
+		steerSubagent: (runId, text) => subagentBridge.steer(runId, text),
 		upsertSubagentRun: (run, onInterrupt) => subagentBridge.upsertExternal(run, onInterrupt),
 		saveSubagentProfile: (profile) => subagentBridge.saveProfile(profile),
-		deleteSubagentProfile: (profileId) => subagentBridge.deleteProfile(profileId),
+		deleteSubagentProfile: async (profileId) => {
+			const result = await subagentBridge.deleteProfile(profileId);
+			if (result.ok) {
+				const cur = state.settings.botPrefs ?? emptyBotPrefs();
+				const nextOrder = cur.order.filter((id) => id !== profileId);
+				const nextPinned = cur.pinned.filter((id) => id !== profileId);
+				const nextPrimary = { ...cur.primarySessionByBot };
+				delete nextPrimary[profileId];
+				const nextMap: Record<string, string> = {};
+				for (const [sId, bId] of Object.entries(cur.sessionBotMap)) {
+					if (bId !== profileId) nextMap[sId] = bId;
+				}
+				await applySettingsPatch({
+					state,
+					store: settings,
+					patch: {
+						botPrefs: {
+							...cur,
+							order: nextOrder,
+							pinned: nextPinned,
+							primarySessionByBot: nextPrimary,
+							sessionBotMap: nextMap,
+						},
+					},
+					onError: (message) => notice(message, "warn"),
+				});
+				pushSnapshot();
+			}
+			return result;
+		},
 		setSubagentSettings: (patch) => subagentBridge.applySettings(patch),
 
 		newConversation: async (workspace, clientId, seed) => {
+			if (seed?.groupId) {
+				if (!options.botGroupStore) {
+					return { ok: false, error: { code: "group.unavailable", message: "群聊存储未就绪" } };
+				}
+				const group = state.settings.botPrefs?.groups?.find((item) => item.id === seed.groupId) ?? null;
+				if (!group) {
+					return { ok: false, error: { code: "group.not_found", message: `群组不存在：${seed.groupId}` } };
+				}
+				const id = options.idSeq ? nextId("grp") : `grp-${newConversationId()}`;
+				const previousWorkspace = state.activeId
+					? state.conversations.find((item) => item.id === state.activeId)?.workspace
+					: undefined;
+				const groupWs =
+					group.workspaceMode === "fixed" && group.workspace
+						? group.workspace
+						: group.workspaceMode === "none"
+							? homedir()
+							: undefined;
+				const resolvedWs = canonicalCwd(workspace ?? groupWs ?? previousWorkspace ?? state.files?.root ?? state.workspace);
+				const createdAt = now();
+				options.botGroupStore.create({
+					id,
+					groupId: group.id,
+					title: group.name,
+					workspace: resolvedWs,
+					now: createdAt,
+				});
+				botSessionIds.add(id);
+				state.messages[id] = [];
+				state.conversations = [
+					{
+						id,
+						title: group.name,
+						createdAt,
+						updatedAt: createdAt,
+						workspace: resolvedWs,
+						messageCount: 0,
+					},
+					...state.conversations,
+				];
+				state.activeId = id;
+				state.sessionStats = null;
+				state.files = { root: resolvedWs, treeVersion: (state.files?.treeVersion ?? 0) + 1 };
+				state.filesRootByConversation[id] = resolvedWs;
+				if (clientId) clientView.setActive(clientId, id);
+				state.botGroupSessions = options.botGroupStore.listSessions();
+				pushSnapshot();
+				return { ok: true as const, conversationId: id };
+			}
 			const result = await newConversationWith({ create: conversations.create, clientView, notice, pushSnapshot })(
 				workspace,
 				clientId,
@@ -1142,6 +1473,34 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		},
 
 		deleteSession: async (conversationId, deleteOptions) => {
+			if (options.botGroupStore && isGroupSession(conversationId)) {
+				await groupDispatcher?.interrupt(conversationId);
+				options.botGroupStore.delete(conversationId, deleteOptions?.purge === true);
+				discardConversation(conversationId);
+				const cur = state.settings.botPrefs ?? emptyBotPrefs();
+				const nextGroupMap: Record<string, string> = { ...cur.sessionGroupMap };
+				delete nextGroupMap[conversationId];
+				const nextPrimaryGroup: Record<string, string> = {};
+				for (const [gId, sId] of Object.entries(cur.primarySessionByGroup ?? {})) {
+					if (sId !== conversationId) nextPrimaryGroup[gId] = sId;
+				}
+				await applySettingsPatch({
+					state,
+					store: settings,
+					patch: {
+						botPrefs: {
+							...cur,
+							sessionGroupMap: nextGroupMap,
+							primarySessionByGroup: nextPrimaryGroup,
+						},
+					},
+					onError: (message) => notice(message, "warn"),
+				});
+				state.botGroupSessions = options.botGroupStore.listSessions();
+				pushSnapshot();
+				options.onSessionDeleted?.(conversationId);
+				return { ok: true as const, mode: deleteOptions?.purge ? ("purged" as const) : ("file" as const) };
+			}
 			const result = await deleteSession(conversationId, deleteOptions);
 			if (result.ok) options.onSessionDeleted?.(conversationId);
 			return result;
@@ -1149,10 +1508,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 		moveSession: (conversationId, workspace) => moveSession(conversationId, workspace),
 
-		renameSession: (conversationId, title) => renameSession(conversationId, title),
+		renameSession: async (conversationId, title) => {
+			if (options.botGroupStore && isGroupSession(conversationId)) {
+				const ok = options.botGroupStore.rename(conversationId, title, now());
+				if (!ok) return { ok: false as const, error: { code: "session.rename_failed", message: "群会话重命名失败" } };
+				touchConversation(conversationId, { title: title.trim() });
+				state.botGroupSessions = options.botGroupStore.listSessions();
+				pushSnapshot();
+				return { ok: true as const };
+			}
+			return renameSession(conversationId, title);
+		},
 
 		suggestSessionTitle: (conversationId) => suggestSessionTitle(conversationId),
 		generateTemplatePrompt: (input, conversationId) => generateTemplatePrompt(input, conversationId ?? null),
+		generateBotProfile: (input, conversationId) => generateBotProfile(input, conversationId ?? null),
 		generateNewChatSuggestions: (input) => generateNewChatSuggestions(input),
 		generateCronPrompt: (name, conversationId) => generateCronPrompt(name, conversationId ?? null),
 		/** 「想想」也走同一个补全入口：不再发隐藏回合，不占会话、不进历史 */
@@ -1221,6 +1591,35 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		},
 
 		switchConversation: async (conversationId, clientId) => {
+			if (options.botGroupStore && isGroupSession(conversationId)) {
+				const header = options.botGroupStore.getHeader(conversationId);
+				if (!header) {
+					return { ok: false as const, error: { code: "session.not_found", message: `群会话不存在：${conversationId}` } };
+				}
+				if (!state.messages[conversationId]) {
+					state.messages[conversationId] = options.botGroupStore.readMessages(conversationId);
+				}
+				if (!state.conversations.some((item) => item.id === conversationId)) {
+					state.conversations = [
+						{
+							id: header.id,
+							title: header.title,
+							createdAt: header.createdAt,
+							updatedAt: header.updatedAt,
+							workspace: header.workspace,
+							messageCount: state.messages[conversationId]?.length ?? 0,
+						},
+						...state.conversations,
+					];
+				}
+				state.activeId = conversationId;
+				state.sessionStats = null;
+				state.files = { root: header.workspace, treeVersion: (state.files?.treeVersion ?? 0) + 1 };
+				state.filesRootByConversation[conversationId] = header.workspace;
+				if (clientId) clientView.setActive(clientId, conversationId);
+				pushSnapshot();
+				return { ok: true as const };
+			}
 			const result = await switchTo(conversationId, clientId);
 			if (result.ok && typeof clientId === "string" && clientId.trim() !== "" && !clientId.startsWith("side-")) {
 				const isEphemeral = state.conversations.some((item) => item.id === conversationId && item.ephemeral);

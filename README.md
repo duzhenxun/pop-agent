@@ -18,7 +18,7 @@
 npm -g install pop-agent
 ```
 
-**What it is**: a front end that lays an agent's *process* open — thinking blocks, tool calls, changed files, tokens and cost all sit in the conversation, and you can cut in mid-turn. Above the composer sit templates, quick commands and Think, so *how you ask* is clickable too.
+**What it is**: a front end that lays an agent's *process* open — thinking blocks, tool calls, changed files, tokens and cost all sit in the conversation, and you can cut in mid-turn. It natively wires **13 major engines**, adds **resident roles (Bots) with multi-bot group chat**, and introduces **Commander Mode with a holographic Command Room**. Above the composer sit templates, quick commands and Think, so *how you ask* is clickable too.
 
 **What it isn't**: not another agent engine, and not a SaaS that moves your sessions to the cloud. It doesn't rewrite prompts or take over tool implementations — it gives the engines you already installed a readable UI, clickable buttons and a session list that stays on disk. Three hard rules:
 
@@ -40,19 +40,32 @@ The row above the composer makes “how do I even ask this” clickable (server-
 
 ---
 
-## Nine things most agent front-ends never bother with
+## Eleven things most agent front-ends never bother with
 
-Cross-engine verification, selective forking, infinite canvas, free-relay remote access, session sharing, voice, scheduling, computer control and push all live in the same process — not bolted-on tools: they share the same sessions, the same workspace and the same approval rules.
+Resident Bots & group chat, Commander Mode & Command Room, cross-engine verification & delegation, selective forking, infinite canvas, free-relay remote access, session sharing, voice, scheduling, computer control and push all live in the same process — not bolted-on tools: they share the same sessions, the same workspace and the same approval rules.
 
-### ① Multi-engine cross-verification & PK: let Codex and Claude Code audit each other
+### ① Resident roles (Bots) & multi-bot group chat: a persistent team that never gets mixed up
+
+- **Dedicated left `Bots` zone**: lives independently from your project threads — switching the main engine never interrupts a running Bot, and every Bot keeps its own isolated sessions so contexts never bleed across projects.
+- **Per-Bot cross-engine customization**: bind each Bot to its own engine, model, thinking level, default workspace and `SOUL.md` persona — or click **✨ AI Generate** to draft a complete role profile in one shot.
+- **Multi-bot group chat with 4 dispatch modes & 5 guardrails**: mix Bots from different engines in one room with distinct avatar bubbles, choose between **`@mention / @all`, Smart Router, Sequential All, or Pipeline Relay**, and stay protected by **5 anti-loop guardrails** (hop cap, anti-self-mention, ping-pong circuit breaker, one-click stop-all, and instant user-interrupt takeover).
+- **Main thread, sub-topics & centered welcome screen**: keep recurring chats tidy with a main conversation plus side sub-topics, backed by a clean centered welcome screen on fresh Bot views.
+
+### ② Commander Mode & Holographic Command Room: dynamic squads on demand
+
+- **One-click switch between Commander & Solo**: flip a session into **Commander Mode** to lead instead of grinding alone — by default it **assembles a squad purely on demand** for the current task (no hardcoded roles; optionally toggle **Allow reusing saved roles**). On the **Pi** engine, direct file/shell tools are physically stripped from the commander so it stays dedicated to planning, dispatch and review.
+- **3D BotFace holographic Command Room**: the right pane renders a live star-ring topology with **7 geometric BotFace silhouettes** and real-time energy flows showing who is executing and reporting back.
+- **Mid-flight steer, save as role & per-project toggle**: send a **Steer** correction to any running teammate mid-turn without halting the squad, click **Save as Role** to promote an ad-hoc specialist into a permanent Bot, and toggle Commander Mode on or off per project.
+
+### ③ Multi-engine cross-verification, `@engine` delegation & PK: let Codex and Claude Code team up or audit each other
 
 ![Multi-engine cross-verification in chat: typing @codex @claude runs parallel read-only audits side by side, showing each engine's independent verdict card with model, tool count, tokens and cost, followed by a synthesized comparison table.](docs/screenshots/en/25-cross-verify.png)
 
-- **`@` another engine mid-thread**: type `@codex`, `@claude`, `@opencode`, `@dsh` or `@pi` right in the composer to run parallel, **read-only, ephemeral** audits against the previous answer — nothing pollutes their session lists and write tools stay locked out.
+- **General `@engine` parallel delegation & read-only audits**: type `@codex`, `@claude`, `@opencode`, `@dsh`, `@pi` (or any enabled engine) right in the composer — assign independent tasks to multiple engines in a single message (even in a brand-new empty session), or run parallel **read-only, ephemeral** audits against the previous answer without polluting their session lists or touching workspace files.
 - **Side-by-side cards + synthesized verdict**: each engine reports live progress, model, tool calls, tokens and cost in its own expandable card, then the main session aggregates agreements, disagreements and edge cases into one comparison table.
 - **Multi-engine PK on new chats**: flip on **Multi-engine PK** in the new-chat bar to pick two or more engines, ask one question once, and compare independent answers head-to-head.
 
-### ② Flexible forking: branch from any turn, cherry-pick turns, or switch engines
+### ④ Flexible forking: branch from any turn, cherry-pick turns, or switch engines
 
 ![Select turns to fork dialog: pick any target engine (Pi, Codex, DeepSeek, Opencode, Claude Code), check or uncheck individual turns to drop dead-ends, use one-click range helpers (From / Up to / Drop / Only), and preview native fork vs. clean handoff.](docs/screenshots/en/26-selective-fork.png)
 
@@ -60,7 +73,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - **Cherry-pick the turns you want**: open **Select turns to fork** to check or uncheck individual Q&A turns, drop dead-ends and noisy detours in one click (`#N → From / Up to / Drop / Only`), and spin up a clean branch with live character/turn counts.
 - **Fork across engines**: hand off the selected turns (or the whole thread) directly to **Pi, Codex, DeepSeek, Opencode or Claude Code** — same-engine branches keep native session history, while cross-engine forks attach a clean one-time handoff summary automatically.
 
-### ③ Infinite canvas: 12 layouts that turn complex plans into interactive graphs
+### ⑤ Infinite canvas: 12 layouts that turn complex plans into interactive graphs
 
 ![Infinite canvas on the right pane: 8 typed nodes (doc, decision, task, risk, milestone) and dependency edges in Flowchart view with live Done / Doing / To do status badges, auto-layout switcher across 12 views, zoom and pan controls.](docs/screenshots/en/18-canvas.png)
 
@@ -68,7 +81,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - **Typed nodes with live status**: nodes carry kinds (`task` / `milestone` / `risk` / `decision` / `doc`) and live states (`To do` / `Doing` / `Done`), so blockers and decisions stand out immediately as work progresses.
 - **Sub-plans & undoable edits**: drill into sub-plans to keep the main graph clean, drag nodes or redraw edges, marquee-select, tidy layout in one click, and `⌘Z` undo up to 50 steps — all saved per session on disk.
 
-### ④ Remote access with free built-in relay: reach your machine from anywhere
+### ⑥ Remote access with free built-in relay: reach your machine from anywhere
 
 ![Remote panel: Public Relay (Web Access) online via the free official relay.xs25.cn with automatic geo-routing, edge colo and latency pill, instant public HTTPS web URL, signed-in browser sessions with one-click revoke, mobile app QR pairing and brute-force login protection.](docs/screenshots/en/21-remote.png)
 
@@ -78,7 +91,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 
 ![The same workbench on a phone: single column, icon-only top bar, 18px composer so iOS doesn't zoom, project sidebar collapsed into a drawer. The point: the same session, away from the desk.](docs/screenshots/en/16-mobile.png)
 
-### ⑤ Session sharing: cloud short links, LAN links, and offline HTML
+### ⑦ Session sharing: cloud short links, LAN links, and offline HTML
 
 ![Share session dialog: publish a public short link or zero-config LAN read-only link, choose 1/3/7-day expiry, toggle canvas, thinking blocks and tool calls, download a self-contained offline HTML file, or copy and revoke active links.](docs/screenshots/en/27-share-session.png)
 
@@ -86,7 +99,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - **Share the canvas too — control what stays private**: choose per share whether to include the **infinite canvas**, **thinking blocks**, and **tool call details**, update an existing link in place, or set an automatic expiry (1 / 3 / 7 days).
 - **Read-only, CSP-hardened, revocable**: shared pages are strictly static snapshots isolated from your workbench APIs; check view counts and **revoke** any link immediately from the share dialog or the **Shares** panel.
 
-### ⑥ Live voice: speak and it types along; it reads its answer back
+### ⑧ Live voice: speak and it types along; it reads its answer back
 
 ![Voice panel: four event cues and local TTS settings](docs/screenshots/en/10-voice.png)
 
@@ -94,7 +107,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - **It reads the answer back**: TTS plays the final reply with adjustable speed and voice, plus pause / resume / stop; start / end / error / waiting-for-approval each have their own cue, previewable, with their own volume.
 - **Offline by default**: recognition prefers macOS local (`SFSpeechRecognizer`) and speech uses the system voice — nothing leaves the machine, no network, no cost. Want one consistent voice? Switch to `edge` (Microsoft) or your own `kokoro` / `qwen3`.
 
-### ⑦ Scheduled tasks: say it once, it runs every morning
+### ⑨ Scheduled tasks: say it once, it runs every morning
 
 ![Scheduled tasks panel: task list, cron expression and next run](docs/screenshots/en/19-cron.png)
 
@@ -102,7 +115,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - **You can create one in chat**: say "check this repo every morning at 9" and the agent fills in the name, workspace and timezone itself.
 - **Unattended means unattended**: nobody is there to click an approval box at 3am, so **writes are denied by default** unless you tick "allow file changes" on the task; past the watchdog limit the turn is interrupted and recorded as failed — a half answer is never reported as success.
 
-### ⑧ Computer control: the agent actually drives your desktop
+### ⑩ Computer control: the agent actually drives your desktop
 
 ![Computer control panel: helper status and system permissions](docs/screenshots/en/20-computer.png)
 
@@ -110,7 +123,7 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 - Click, type / set values / paste (long text goes through the clipboard and your previous clipboard is restored), send shortcuts, scroll, drag in steps, run menu paths — waiting for the UI to settle between steps.
 - Password fields are never filled in for you; system authentication and apps protected by System Settings stay off-limits. The master switch is the skill itself, so **any engine with bash** can drive the desktop, not just pi.
 
-### ⑨ Push to your phone: it buzzes when a turn ends
+### ⑪ Push to your phone: it buzzes when a turn ends
 
 ![Push panel: subscription state and multiple devices](docs/screenshots/en/11-push.png)
 
@@ -121,31 +134,42 @@ Cross-engine verification, selective forking, infinite canvas, free-relay remote
 
 ---
 
-## Multiple engines: each runs its own native loop
+## Multiple engines: 13 native loops, one workbench
 
-An engine is not "the same prompt in a different skin": each is wired to its own official loop, and capability differences hide buttons in the UI.
+An engine is not "the same prompt in a different skin": PopAgent natively wires **13 major engines** to their own official loops, and capability differences hide unsupported buttons in the UI.
 
 | Engine | How it's wired | Notes |
 |---|---|---|
-| **pi** (default) | native SDK | full plugin / skill ecosystem, lazy tool loading, approval gate, subagents, **native steering**; models and providers are managed by this workbench |
-| **Codex** | app-server (JSON-RPC) | its own loop and sandbox; sessions shared with Codex Desktop / CLI; approvals are command- and file-level |
-| **DeepSeek Harness** | ACP | model and reasoning level switchable, permissions confirmed per call |
-| **opencode** | ACP | brings its own tools / MCP / plugins, sessions shared with the opencode CLI / TUI; approvals follow opencode's own `permission` config |
-| **Claude Code** | ACP (`claude-code-acp` adapter) | models switchable, tools confirmed per call, sessions shared with the `claude` CLI; this ACP surface exposes neither reasoning levels nor subagents |
+| **Pi** (default) | native SDK | full plugin / skill ecosystem, lazy tool loading, fine-grained approvals, native subagents, **native steering**, tool stripping in Commander Mode; workbench-managed providers & subscriptions |
+| **Codex** | app-server (JSON-RPC) | OpenAI's loop and sandbox, native multi-agent support, sessions shared with Codex Desktop / CLI; command- and file-level approvals |
+| **Claude Code** | ACP (`claude-code-acp`) | switchable models, per-call tool confirmation, sessions shared with the `claude` CLI; this ACP surface does not expose reasoning levels |
+| **DeepSeek** | ACP (`dsh`) | DeepSeek Harness with switchable models and reasoning levels, per-call permission confirmation |
+| **OpenCode** | ACP | brings its own tools / MCP / plugins, sessions shared with OpenCode CLI / TUI; approvals follow OpenCode's own `permission` config |
+| **Antigravity** | ACP (`agy`) | Google's agent with long context, multi-model reasoning levels, desktop session sync, and **native subagent live tracking & history replay** |
+| **FreeHand** *(v0.5.0)* | ACP | Microsoft Research's minimalist harness (~200-word prompt + single bash tool); native config read/write, ChatGPT subscription login, **6 `reasoning_effort` levels**, and session history scanning |
+| **Qwen Code** | generic ACP | Alibaba Qwen Code (`qwen --acp`), Qwen OAuth or OpenAI-compatible APIs |
+| **Kimi CLI** | generic ACP | Moonshot long-context CLI (`kimi-code` / `kimi acp`) |
+| **GitHub Copilot CLI** | generic ACP | reuses your GitHub Copilot subscription (`copilot --acp`) |
+| **Grok Build** | generic ACP | xAI's coding agent (`grok agent stdio`, formerly Cursor CLI) |
+| **Goose** | generic ACP | Block's open-source MCP-first agent (`goose acp`) |
+| **Cline** | generic ACP | open-source Plan/Act autonomous agent (`cline --acp`) |
 
-Capability differences (`server/engine/registry.ts`; the UI hides buttons accordingly):
+Capability differences (`server/engine/registry.ts` & `server/providers/engine-providers/registry.ts`; the UI hides buttons accordingly):
 
-| Capability | pi | codex | dsh | opencode | claude |
-|---|:-:|:-:|:-:|:-:|:-:|
-| Approvals | ✅ | ✅ | ✅ | per config | ✅ |
-| Model / reasoning level | ✅ | ✅ | ✅ | ✅ | model only / no levels |
-| Resume past sessions | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Steering | ✅ native | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend |
-| Subagent panel | ✅ | — | — | — | — |
-| Workbench-managed providers | ✅ | — | — | — | — |
-| Side chat (in memory) | ✅ | — | — | — | — |
+| Capability | Pi | Codex | Claude Code | DeepSeek | OpenCode | Antigravity | FreeHand | Other ACP (6) |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Approvals | ✅ | ✅ | ✅ | ✅ | per config | ✅ | ✅ | ✅ |
+| Model / reasoning level | ✅ | ✅ | model only | ✅ | ✅ | ✅ | ✅ (6 levels) | ✅ |
+| Resume past sessions | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Steering | ✅ native | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend | ✅ stop-and-resend |
+| Cross-engine squads & Command Room | ✅ native | ✅ native | ✅ | ✅ | ✅ | ✅ live trace & replay | ✅ | ✅ |
+| Native provider / model config | ✅ workbench | ✅ native | ✅ native | ✅ native | ✅ native | account | ✅ native + login | 4 native / 2 account* |
+| Side chat (in memory) | ✅ | — | — | — | — | — | — | — |
 
-**Models / plugins / MCP follow the current engine**: switch to Codex and the panels read Codex's own things; claude reads `~/.claude.json` and `~/.claude/settings.json`; opencode reads `opencode.json`. A panel that isn't wired says so instead of borrowing pi's config. The engine is switched in the **bottom status bar**, and each session remembers its own engine, model and thinking level.
+<sub>* Among the 6 other generic ACP engines, **Qwen Code, Kimi CLI, Goose and Cline** support direct native config read/write; **GitHub Copilot CLI and Grok Build** are managed via their official account / subscription logins.</sub>
+
+- **Pure-native multi-engine model & provider config**: models, plugins and MCP follow the current engine — providers are edited directly in each engine's own native config files (zero shadow files in `~/.pop-agent`), with **one-click smart import & adaptation from Pi** plus native **`google-generative-ai` / `google-vertex`** support. A panel that isn't wired says so instead of borrowing Pi's config.
+- **Drag-and-drop engine ordering**: freely reorder engines under **`Settings → Engines → Available Engines`** — the order persists and syncs across the **Web top-bar switcher, Multi-engine PK, `@` delegation, Bot role forms, and mobile**. Each session remembers its own engine, model and thinking level.
 
 ---
 
@@ -226,7 +250,7 @@ The README stops here on purpose; everything else lives in the docs:
 - engine & protocol: `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-mcp`
 - server: `express`, `ws`, `web-push`, `node-edge-tts`, `node-pty` (optional, for the embedded terminal)
 - UI: `react` / `react-dom`, `react-markdown` / `remark-gfm` / `rehype-highlight`, `highlight.js`, `mermaid`, `@xterm/xterm` / `@xterm/addon-fit`
-- tooling: `vite`, `typescript`, `electron` / `electron-builder`, `playwright-core`, `oxlint`, `prettier`, `tsx`
+- tooling: `vite`, `typescript`, `Tauri v2`, `playwright-core`, `oxlint`, `prettier`, `tsx`
 
 **Thanks to my colleagues**: Dou Xin, Li Huimeng, Song Hepeng, Chen Zhaoyang, Lü Qinyan, Shi Chao, Zhang Bing, Qin Zhaoyin, Wang Jichao
 

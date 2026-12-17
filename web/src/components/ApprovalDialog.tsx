@@ -11,7 +11,7 @@ export function ApprovalDialog({ approval }: { approval: PendingApproval }) {
 	const t = useT();
 	return (
 		<div
-			className="modal-backdrop"
+			className="modal-backdrop approval-modal-backdrop"
 			role="dialog"
 			aria-modal="true"
 			aria-label={t("危险操作确认", "Confirm a risky operation")}

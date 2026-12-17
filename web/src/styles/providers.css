@@ -572,6 +572,16 @@
 	flex: 1 1 auto;
 }
 
+.engine-models .prov-list-body {
+	flex: none;
+}
+
+.prov-list-items {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
 /* 收起整块：隐藏列表，「添加服务商」按钮仍留在外面。 */
 .prov-list-body-closed {
 	display: none;
@@ -1244,6 +1254,17 @@
 	border-radius: 10px;
 	border: 1px solid var(--border);
 	background: var(--bg);
+}
+
+.engine-prov-pi-card.is-disabled {
+	opacity: 0.72;
+	background: var(--bg-soft, var(--bg));
+}
+
+.engine-prov-pi-reason {
+	font-size: 11.5px;
+	color: var(--warn, #b45309);
+	line-height: 1.4;
 }
 
 .engine-prov-pi-card-main {

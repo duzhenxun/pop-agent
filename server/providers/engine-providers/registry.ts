@@ -1,6 +1,7 @@
 import {
 	createClaudeProviderAdapter,
 	createClineProviderAdapter,
+	createFreehandProviderAdapter,
 	createOpencodeProviderAdapter,
 	createQwenProviderAdapter,
 } from "./adapters-json.js";
@@ -56,6 +57,7 @@ export function createEngineProviderRegistry(options: {
 	register(createKimiProviderAdapter({ home: options.home }));
 	register(createGooseProviderAdapter({ home: options.home }));
 	register(createClineProviderAdapter({ home: options.home }));
+	register(createFreehandProviderAdapter({ home: options.home }));
 	register(createDshProviderAdapter({ dshHome: options.dshHome, home: options.home }));
 
 	// 3 个官方账号 / 订阅托管模型引擎（提供快捷终端登录入口）

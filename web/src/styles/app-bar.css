@@ -1134,6 +1134,13 @@ html.is-resizing .appbar::after {
 	-webkit-app-region: no-drag;
 }
 
+/* Bot / 群聊身份条（顶栏最右端的胶囊 + 它的下拉浮层）：整块都得能点。
+ * 不列进来的话它落在 `.appbar-main` 的 drag 矩形里 —— 胶囊点不动、浮层里的成员芯片
+ * 和「群设置」也会被当成拖窗区（Chromium 的 drag 是按矩形相减，不看谁画在上层）。 */
+:root[data-shell="desktop-mac"] .appbar .bot-bar-anchor {
+	-webkit-app-region: no-drag;
+}
+
 /* ---- 压在顶栏矩形上的浮层：必须 no-drag ----
  *
  * 拖动区是 Chromium 按**矩形**算的：所有 `drag` 元素的矩形取并集，再减掉 `no-drag` 的矩形 ——

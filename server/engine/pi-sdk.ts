@@ -35,7 +35,8 @@ import { makeAppearanceToolExtension } from "./pi-appearance-tool.js";
 import { makeSettingsToolExtension } from "./pi-settings-tool.js";
 import { makeCanvasToolExtension } from "./pi-canvas-tool.js";
 import { makeBackgroundTaskToolExtension } from "./pi-bg-tool.js";
-import { enabledSubagentSpecs, readSubagentSettings } from "../subagents/profile-store.js";
+import { readSubagentSettings, type SubagentProfileSpec } from "../subagents/profile-store.js";
+import { buildBotGuidance } from "../bots/guidance.js";
 import { readSessionModel } from "./pi-session-model.js";
 import { entriesToUiMessages } from "./pi-transcript.js";
 import type {
@@ -80,6 +81,14 @@ type PiSdkEngineOptions = {
 	 * 不给就按默认 4~5 条教模型（见 suggestion-guidance.ts）。
 	 */
 	thinkCount?: () => number;
+	/** 当前界面语言（用于子代理起名提示词、Agent 工具说明与语言切换热刷新） */
+	uiLanguage?: () => "zh" | "en";
+	/** 判断指定会话是否开启了「纯粹总指挥（指挥模式）」：开启后剥离主会话读写与命令工具，强制走 Agent 派单 */
+	isCommanderSession?: (sessionId: string) => boolean;
+	/** 查询指定会话绑定的常驻 Bot 规格（命中后注入 SOUL/人设与工具白名单，配置变动自动热重载；支持显式 botId 供群聊执行） */
+	botProfileFor?: (sessionId: string, explicitBotId?: string) => SubagentProfileSpec | null;
+	/** 查询指定工作区按项目禁用的子代理岗位 id 列表 */
+	disabledSubagentsFor?: (workspace: string) => readonly string[];
 	/**
 	 * 会话里的 `cron` 工具（ADR-0049）：让模型在聊天里直接建/查/改定时任务。
 	 * 惰性 getter：宿主先建运行时、后建 cron 服务，建会话时两边都好了。
@@ -528,10 +537,10 @@ const OAUTH_LABELS: Record<string, string> = {
  * 「只填 key 还不够」的 provider：还得有端点 / 云凭证。
  * 写死名单而不是去猜 provider 定义：这些的 baseUrl 要么挂在模型上、要么要 account id，
  * 而 pi 的 provider 对象没有「需不需要额外配置」这个字段。
+ * 注：`google-vertex` 已支持直接用 API Key 调用（`createClientWithApiKey`），不再列入。
  */
 const NEEDS_EXTRA_CONFIG = new Set([
 	"amazon-bedrock",
-	"google-vertex",
 	"azure",
 	"cloudflare-ai-gateway",
 	"cloudflare-workers-ai",
@@ -583,12 +592,13 @@ function toAuthEvent(event: unknown): ProviderAuthEvent {
 }
 
 /** 教模型怎么写「下一步建议」（ADR-0022）：刻意写得短（每次请求都付 token） */
+import { COMMANDER_GUIDANCE, commanderGuidance } from "./commander-guidance.js";
 import { reloadModelRegistry } from "./model-registry-reload.js";
 import { NARRATE_GUIDANCE } from "./narrate-guidance.js";
 import { SUGGESTION_GUIDANCE, suggestionGuidance } from "./suggestion-guidance.js";
-import { SUBAGENT_GUIDANCE } from "./subagent-guidance.js";
+import { SUBAGENT_GUIDANCE, subagentGuidance } from "./subagent-guidance.js";
 
-export { NARRATE_GUIDANCE, SUGGESTION_GUIDANCE, SUBAGENT_GUIDANCE };
+export { COMMANDER_GUIDANCE, NARRATE_GUIDANCE, SUGGESTION_GUIDANCE, SUBAGENT_GUIDANCE };
 
 import { createPiThinking } from "./pi-thinking.js";
 import { piSdkVersion } from "./pi-version.js";
@@ -631,6 +641,10 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	/** 日志出口：没接线时是空函数（单测里就这么跑） */
 	const log: EngineLog = (level, text, ctx) => options.log?.(level, text, ctx);
 
+	// 显式按 createSession({ botId }) 绑定的 Bot ID（服务于群聊成员临时执行句柄与新建首轮零竞态）
+	const explicitBotBySession = new Map<string, string>();
+	// 显式按 createSession({ approvalConversationId }) 绑定的审批归属会话 ID（群聊临时句柄映射回群会话）
+	const approvalConversationBySession = new Map<string, string>();
 	// 子代理运行时（ADR：多开 + 面板管理）：会话文件放在父会话旁边，工具白名单来自模板
 	const resolvedAgentDir = resolveAgentDir();
 	const subagentSettings = readSubagentSettings(resolvedAgentDir);
@@ -713,13 +727,20 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		const agentDir = resolveAgentDir();
 		// 子会话要按父会话归档：会话文件名在 createAgentSession 之后才确定，所以用一个懒引用
 		const parentSessionPath = () => sessionManager.getSessionFile() ?? sessionPath;
-		const extensionFactories: InlineExtension[] = [makeApprovalExtension(workspace, sessionId)];
-		// 子代理开着、且有可用模板时，才把「什么时候派活」这段拼进系统提示
+		const approvalConversationId = approvalConversationBySession.get(sessionId) ?? sessionId;
+		const extensionFactories: InlineExtension[] = [makeApprovalExtension(workspace, approvalConversationId)];
+		const disabledForWorkspace = () => options.disabledSubagentsFor?.(workspace) ?? [];
+		// 只要全局启用了子代理（非只读/非预热会话），即使 0 常驻模板也可以按需动态组建临时小队并开启指挥模式
 		const subagentReady =
 			!readOnly &&
 			sessionId !== PREWARM_ID &&
-			readSubagentSettings(agentDir).enabled &&
-			enabledSubagentSpecs(agentDir).length > 0;
+			readSubagentSettings(agentDir).enabled;
+		const commanderActive = subagentReady && Boolean(options.isCommanderSession?.(sessionId));
+		const botProfile =
+			!readOnly && sessionId !== PREWARM_ID
+				? (options.botProfileFor?.(sessionId, explicitBotBySession.get(sessionId)) ?? null)
+				: null;
+		const botExplicitTools = botProfile !== null && botProfile.tools.length > 0 ? [...botProfile.tools] : null;
 		// 预热会话与只读交叉验证会话不暴露写/副作用扩展（定时任务、外观、画布、后台任务、子代理）
 		if (!readOnly && sessionId !== PREWARM_ID && options.cron) {
 			extensionFactories.push(
@@ -744,6 +765,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				}),
 			);
 		}
+		const lang = options.uiLanguage?.() ?? "zh";
 		if (!readOnly && sessionId !== PREWARM_ID) {
 			extensionFactories.push(
 				makeSubagentToolExtension({
@@ -752,6 +774,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					conversationId: sessionId,
 					workspace,
 					parentSessionPath,
+					disabledSubagents: disabledForWorkspace,
+					language: () => options.uiLanguage?.() ?? "zh",
 				}),
 			);
 		}
@@ -768,7 +792,12 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				: [
 						suggestionGuidance(options.thinkCount?.() ?? null),
 						NARRATE_GUIDANCE,
-						...(subagentReady ? [SUBAGENT_GUIDANCE] : []),
+						...(botProfile ? [buildBotGuidance(botProfile, lang)] : []),
+						...(commanderActive
+							? [commanderGuidance(lang)]
+							: subagentReady
+								? [subagentGuidance(lang)]
+								: []),
 					],
 		});
 		await resourceLoader.reload();
@@ -779,14 +808,38 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			resourceLoader,
 			// ADR-0021 §2：转录的事实源就是 SDK 自己的会话文件（新建或打开的那个）
 			sessionManager,
-			// 只读验证硬隔离：只开放只读检索工具，不暴露 bash / edit / write
-			...(readOnly ? { tools: ["read", "grep", "find", "ls"] as never } : {}),
+			// 只读验证硬隔离：只开放只读检索工具；纯粹总指挥模式：noTools="builtin" + excludeTools 物理禁用全部内置读写/命令工具，完整保留 Agent / canvas 等编排扩展
+			...(readOnly
+				? { tools: ["read", "grep", "find", "ls"] as never }
+				: commanderActive
+					? {
+							noTools: "builtin",
+							excludeTools: ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"],
+						}
+					: botExplicitTools
+						? { tools: botExplicitTools as never }
+						: {}),
 		});
 
 		const subscriptions = new Set<() => void>();
-		// 指纹清单在会话级别用一个：路径不会变，变的只有「内容 / 启停」
+		// 指纹清单在会话级别用一个：指挥开关或按项目禁用岗位变化时，下一轮自动无损重开会话更新工具集
 		const resourceWatch = resourceWatchFor(workspace, agentDir, options.skillPaths ?? []);
-		const resourceExtra = () => [`think:${options.thinkCount?.() ?? ""}`];
+		const resourceExtra = () => {
+			const currentBot =
+				!readOnly && sessionId !== PREWARM_ID
+					? (options.botProfileFor?.(sessionId, explicitBotBySession.get(sessionId)) ?? null)
+					: null;
+			const botSig = currentBot
+				? `${currentBot.id}|${currentBot.label}|${currentBot.tools.join(",")}|${currentBot.skills?.join(",") ?? ""}|${currentBot.soul ?? ""}|${currentBot.systemPrompt}`
+				: "";
+			return [
+				`think:${options.thinkCount?.() ?? ""}`,
+				`lang:${options.uiLanguage?.() ?? "zh"}`,
+				`cmd:${options.isCommanderSession?.(sessionId) ? "1" : "0"}`,
+				`dis:${[...(options.disabledSubagentsFor?.(workspace) ?? [])].sort().join(",")}`,
+				`bot:${botSig}`,
+			];
+		};
 		const handle: SessionHandle = {
 			session: session as unknown as SessionHandle["session"],
 			workspace,
@@ -1031,7 +1084,9 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 
 		async createSession(sessionOptions: EngineSessionOptions) {
 			const { SessionManager } = (await requirePiBundle()).codingAgent;
-			const { sessionId, workspace, ephemeral, readOnly, fork } = sessionOptions;
+			const { sessionId, workspace, ephemeral, readOnly, fork, botId, approvalConversationId } = sessionOptions;
+			if (botId) explicitBotBySession.set(sessionId, botId);
+			if (approvalConversationId) approvalConversationBySession.set(sessionId, approvalConversationId);
 
 			// ── 派生（分支）：与 pi 自己 `/fork` 的做法一致（见 SDK 的 agent-session-runtime）──
 			// 关键是**另开一个 manager 读同一个文件**：`createBranchedSession` 会把它自己指向新文件，
@@ -1713,6 +1768,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		sessionModel: async (sessionId) => readSessionModel(sessions.get(sessionId)),
 
 		async closeSession(sessionId: string) {
+			explicitBotBySession.delete(sessionId);
+			approvalConversationBySession.delete(sessionId);
 			const handle = sessions.get(sessionId);
 			if (!handle) return;
 			handle.unsubscribe();
@@ -1755,6 +1812,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					// 已经关掉了
 				}
 				sessions.delete(id);
+				explicitBotBySession.delete(id);
+				approvalConversationBySession.delete(id);
 			}
 		},
 	} as EnginePort;

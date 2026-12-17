@@ -185,6 +185,7 @@ export type CodexSubagentPolicy = {
 	enabled: boolean;
 	concurrency: number;
 	profiles: { id: string; label: string; description: string; systemPrompt?: string; tools?: string[] }[];
+	language?: "zh" | "en";
 };
 
 type CodexEngineOptions = {
@@ -514,7 +515,7 @@ export function createCodexEngine(options: CodexEngineOptions = {}): CodexEngine
 			NARRATE_GUIDANCE,
 			suggestionGuidance(options.thinkCount?.() ?? null),
 			...(hasMcp ? [CANVAS_AGENT_GUIDANCE, BACKGROUND_TASK_GUIDANCE, SETTINGS_AGENT_GUIDANCE] : []),
-			codexSubagentGuidance({ enabled: plan.enabled, profiles: plan.profiles }),
+			codexSubagentGuidance({ enabled: plan.enabled, profiles: plan.profiles, language: plan.language }),
 		]
 			.filter((part): part is string => part !== null)
 			.join("\n\n");

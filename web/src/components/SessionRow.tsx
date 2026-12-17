@@ -38,11 +38,14 @@ export function SessionRow({
 	unseen = false,
 	title,
 	pinned,
+	botPrimaryBadge = false,
 	selected = false,
 	menuPoint,
 	onOpenMenu,
 	onSwitch,
 	onPin,
+	onSetBotPrimary,
+	onSaveAsBot,
 	onRename,
 	onAiRename,
 	onArchive,
@@ -70,6 +73,8 @@ export function SessionRow({
 	unseen?: boolean;
 	title: string;
 	pinned: boolean;
+	/** 是否为所属 Bot 的常驻主对话（行首展示小星标） */
+	botPrimaryBadge?: boolean;
 	/** 多选中的一条（Shift 连选 / Ctrl·⌘ 加减选出来的那一批）：只换样式，不加交互 */
 	selected?: boolean;
 	/** 非空时菜单就浮在这个位置（右键点出来的地方） */
@@ -82,6 +87,8 @@ export function SessionRow({
 	 */
 	onSwitch: (modifiers: { shift: boolean; toggle: boolean }) => void;
 	onPin: () => void;
+	onSetBotPrimary?: () => void;
+	onSaveAsBot?: () => void;
 	/** 提交新名字（就地编辑保存时调用） */
 	onRename: (title: string) => void;
 	/**
@@ -307,6 +314,11 @@ export function SessionRow({
 						>
 							{/* 文字单独一层：悬停时平移的是这一层，外层继续负责裁剪与末尾淡出 */}
 							<span ref={titleTextRef} className="pi-row-title-text">
+								{botPrimaryBadge ? (
+									<span className="bot-primary-star" title={t("主对话", "Main chat")} aria-hidden="true">
+										★
+									</span>
+								) : null}
 								{title}
 							</span>
 						</span>
@@ -356,6 +368,8 @@ export function SessionRow({
 					pinned={pinned}
 					onClose={onCloseMenu}
 					onPin={onPin}
+					onSetBotPrimary={onSetBotPrimary}
+					onSaveAsBot={onSaveAsBot}
 					onAiRename={onAiRename ? runAiRename : undefined}
 					aiRenaming={aiRenaming}
 					onOpenInNewTab={onOpenInNewTab}

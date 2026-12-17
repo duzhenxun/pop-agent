@@ -1,6 +1,9 @@
+import { useEffect, useState } from "react";
 import { useAppSelector } from "../store.ts";
 import type { ChatSurface } from "../chat-surface.ts";
+import type { ModelOption } from "../types.ts";
 import { setModel, setSettings } from "../ws.ts";
+import { fetchEngineModels, getCachedEngineModels } from "../bots/engine-models.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { ThinkingPicker } from "./ThinkingPicker.tsx";
 import { useT } from "../use-language.ts";
@@ -30,7 +33,54 @@ export function ModelChips({
 	const t = useT();
 	// hook 不能条件调用：这一面自己带快照时也照样订阅（代价只是这一片的订阅，不是全量 state）
 	const appSnapshot = useAppSelector((state) => state.snapshot);
+	const newSessionBotId = useAppSelector((state) => state.newSession?.botId ?? null);
+	const newSessionGroupId = useAppSelector((state) => state.newSession?.groupId ?? null);
 	const snapshot = surface ? surface.snapshot : appSnapshot;
+	const activeConvId = snapshot?.active.conversationId ?? null;
+	const activeBotProfile = newSessionBotId
+		? snapshot?.subagentProfiles.find((item) => item.id === newSessionBotId)
+		: activeConvId
+			? snapshot?.subagentProfiles.find((item) => item.id === snapshot.settings.botPrefs?.sessionBotMap[activeConvId])
+			: undefined;
+	const isGroupContext =
+		!surface &&
+		Boolean(newSessionGroupId || (activeConvId && snapshot?.settings.botPrefs?.sessionGroupMap?.[activeConvId]));
+	const isBotContext = !surface && (Boolean(activeBotProfile) || isGroupContext);
+	const botEngineName = activeBotProfile
+		? (activeConvId ? snapshot?.settings.botPrefs?.sessionEngineMap?.[activeConvId] : undefined) ||
+			activeBotProfile.engine ||
+			"pi"
+		: "pi";
+
+	const [extModels, setExtModels] = useState<Record<string, ModelOption[]>>({});
+	useEffect(() => {
+		if (!isBotContext || isGroupContext) return;
+		if (botEngineName === "pi" || botEngineName === snapshot?.engine) return;
+		const cached = getCachedEngineModels(botEngineName);
+		if (cached && cached.models.length > 0) {
+			setExtModels((prev) => ({ ...prev, [botEngineName]: cached.models }));
+			return;
+		}
+		let cancelled = false;
+		void fetchEngineModels(botEngineName, false).then((res) => {
+			if (!cancelled && res.models.length > 0) {
+				setExtModels((prev) => ({ ...prev, [botEngineName]: res.models }));
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [isBotContext, isGroupContext, botEngineName, snapshot?.engine]);
+
+	const availableModels = (() => {
+		if (!isBotContext) return snapshot?.models ?? [];
+		if (isGroupContext || botEngineName === "pi") {
+			return (snapshot?.botModels?.length ?? 0) > 0 ? (snapshot?.botModels ?? []) : (snapshot?.models ?? []);
+		}
+		if (botEngineName === snapshot?.engine) return snapshot?.models ?? [];
+		return extModels[botEngineName] ?? [];
+	})();
+	const canSwitchModel = isBotContext ? availableModels.length > 0 : Boolean(snapshot?.engineCapabilities.modelSwitch);
 	// 当前项目 = 当前会话的工作区（新会话还没落盘时退回文件树根）；「项目默认模型」按它存
 	const activeWorkspace =
 		snapshot?.conversations.find((item) => item.id === snapshot.active.conversationId)?.workspace ??
@@ -54,12 +104,12 @@ export function ModelChips({
 		<>
 			{/* 模型槽位**永远在**：列表没到 / 引擎暂时取不到时显示占位，
 			    免得用户以为功能坏了（"怎么又不见了" 就是清空列表造成的） */}
-			{part !== "thinking" && snapshot && snapshot.models.length > 0 && snapshot.engineCapabilities.modelSwitch ? (
+			{part !== "thinking" && snapshot && availableModels.length > 0 && canSwitchModel ? (
 				<ModelPicker
-					models={snapshot.models}
-					// 面板里停用的模型不在选择器里出现（空白名单 = 全开；enabledModels 仅属于 pi 引擎）
-					enabledAllowlist={(snapshot.engine ?? "pi") === "pi" ? (snapshot.enabledModels ?? []) : []}
-					current={snapshot.model}
+					models={availableModels}
+					// 面板里停用的模型不在选择器里出现（空白名单 = 全开；enabledModels 仅属于 pi / botEngine）
+					enabledAllowlist={isBotContext || (snapshot.engine ?? "pi") === "pi" ? (snapshot.enabledModels ?? []) : []}
+					current={newSessionBotId ? (activeBotProfile?.model ?? snapshot.model) : snapshot.model}
 					defaultModel={defaultModels[activeWorkspace] ?? null}
 					onSetDefault={setProjectDefault}
 					onSwitch={

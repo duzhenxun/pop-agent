@@ -13,6 +13,8 @@ const API_KINDS = [
 	"openai-responses",
 	"openai-codex-responses",
 	"anthropic-messages",
+	"google-generative-ai",
+	"google-vertex",
 	"typesafe-system-one",
 ];
 const DEFAULT_API_KIND = "openai-completions";

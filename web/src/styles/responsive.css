@@ -778,6 +778,13 @@ html.is-mobile-shell body {
 	gap: 10px;
 }
 
+.is-mobile-shell .workspace.workspace-newchat .newchat-below.newchat-below-spacer {
+	margin-top: 0;
+	padding-top: 0;
+	padding-bottom: clamp(16px, 4.5vh, 40px);
+	gap: 0;
+}
+
 /* 文件管理区在手机上默认折叠（它太占地，需要时再点开）；展开后一撑到底，见下面那段 */
 
 .is-mobile-shell .composer {

@@ -21,8 +21,8 @@ type ApprovalBridgeOptions = {
 	rules: RuleStore;
 	now: () => number;
 	nextId: (prefix: string) => string;
-	/** 弹窗状态变化时调用（null = 已清空） */
-	onPending: (pending: PendingApproval | null) => void;
+	/** 弹窗状态变化时调用（null = 已清空）；第二参为该待审批请求归属会话 */
+	onPending: (pending: PendingApproval | null, conversationId: string | null) => void;
 	onNotice: (text: string, level: "info" | "warn" | "error") => void;
 	/**
 	 * 这个会话当前是「询问」还是「全部放行」。
@@ -99,7 +99,7 @@ export function createApprovalBridge(options: ApprovalBridgeOptions): ApprovalBr
 	});
 	const showHead = (): void => {
 		const head = pending[0];
-		options.onPending(head ? viewOf(head) : null);
+		options.onPending(head ? viewOf(head) : null, head?.conversationId ?? null);
 	};
 
 	const bridge: ApprovalBridge = {
@@ -125,7 +125,10 @@ export function createApprovalBridge(options: ApprovalBridgeOptions): ApprovalBr
 				settle,
 			});
 			// 已经有一条在显示时不抢镜：等队首处理完再顶上（否则界面上那条会突然被换掉）
-			if (pending.length === 1) options.onPending(viewOf(pending[0] as PendingEntry));
+			if (pending.length === 1) {
+				const head = pending[0] as PendingEntry;
+				options.onPending(viewOf(head), head.conversationId);
+			}
 			return promise;
 		},
 

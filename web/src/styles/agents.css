@@ -437,8 +437,23 @@
 	cursor: pointer;
 }
 
-.agents-run-stop {
+.agents-run-stop,
+.agents-run-steer-btn {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 22px;
+	padding: 0 7px;
+	border-radius: 6px;
+	font-size: 11px;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.agents-run-stop:hover:not(:disabled) {
+	border-color: var(--red);
+	color: var(--red);
 }
 
 .agents-run-body {

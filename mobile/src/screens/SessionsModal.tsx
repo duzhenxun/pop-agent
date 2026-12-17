@@ -2,6 +2,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { EngineLogo } from "../components/EngineLogo";
+import { selectVisibleEngines } from "../engine-order";
 import { LIGHT_THEME, type AppTheme } from "../theme";
 import type { Snapshot } from "../types";
 
@@ -100,10 +101,11 @@ export function SessionsPanel({
 		onSelectEngine(engineName);
 	};
 	const enabledEngines = snapshot?.settings?.enabledEngines ?? [];
-	const engines =
-		enabledEngines.length > 0
-			? allEngines.filter((eng) => enabledEngines.includes(eng.name) || eng.name === currentEngine)
-			: allEngines;
+	const engines = selectVisibleEngines(allEngines, {
+		enabledEngines,
+		engineOrder: snapshot?.settings?.engineOrder,
+		alwaysInclude: [currentEngine],
+	});
 	const activeEngineObj = engines.find((eng) => eng.name === currentEngine) ?? engines[0];
 
 	const finish = () => {

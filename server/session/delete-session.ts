@@ -14,7 +14,7 @@
 import { rename, unlink } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { EnginePort } from "../engine/port.js";
-import type { PiProject } from "../protocol.js";
+import type { PiProject, PiSessionSummary } from "../protocol.js";
 
 /** 引擎侧「本来就没有」的错误文案（codex：no rollout / thread not found）→ 统一当作未找到 */
 function isMissingError(message: string): boolean {
@@ -37,6 +37,8 @@ export type DeleteOptions = {
 export function createSessionDeleter(deps: {
 	engine: EnginePort;
 	projects: () => PiProject[];
+	/** 独立常驻 Bot 会话清单（删 Bot 会话时可定位其磁盘文件） */
+	botSessions?: () => PiSessionSummary[];
 	/** 引擎自己的会话句柄（引擎 id 优先，没有就用文件路径） */
 	handleOf: (conversationId: string) => string | null;
 	/**
@@ -70,7 +72,8 @@ export function createSessionDeleter(deps: {
 			deps
 				.projects()
 				.flatMap((project) => project.sessions)
-				.find((item) => item.id === conversationId);
+				.find((item) => item.id === conversationId) ??
+			(deps.botSessions?.() ?? []).find((item) => item.id === conversationId);
 		/** 拿到文件后那条路：改名（默认）或真删（purge） */
 		const byFile = async (sessionPath: string): Promise<DeleteResult> => {
 			const target = `${sessionPath}.deleted-${Date.now()}`;

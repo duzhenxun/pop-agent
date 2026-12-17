@@ -26,12 +26,16 @@ import {
 	type SubagentPolicy,
 } from "../subagents/policy.js";
 import { createEngineCatalog, type EngineCatalog } from "./catalog.js";
+import type { EnginePort } from "./port.js";
+import { createPiSdkEngine } from "./pi-sdk.js";
+import type { SubagentProfileSpec } from "../subagents/profile-store.js";
 import { createClaudeSessionsProvider } from "./claude-sessions.js";
 import { createClaudeClient } from "./claude-transport.js";
 import { createCodexSessionsProvider } from "./codex-sessions.js";
 import type { CodexClient } from "./codex-transport.js";
 import { createCodexClient } from "./codex-transport.js";
 import { createDshClient } from "./dsh-transport.js";
+import { createFreehandSessionsProvider } from "./freehand-sessions.js";
 import { readDshNativeDefaultModel } from "../providers/engine-providers/adapters-toml-yaml.js";
 import { writeDshSuggestionPatch } from "./dsh-prompt-patch.js";
 import { suggestionGuidance } from "./suggestion-guidance.js";
@@ -63,6 +67,8 @@ type EngineWiring = {
 	 * 不另开第二个子进程（两份配置视图还会互相看不见对方刚写的东西）。
 	 */
 	codexClient: CodexClient;
+	/** 独立常驻 Bot 运行时引擎（会话物理隔离，切顶栏主引擎绝不释放、不清状态） */
+	botEngine?: EnginePort;
 };
 
 /**
@@ -132,6 +138,9 @@ export function createEngineWiring(options: {
 	 * —— 它的系统提示是进程级 patch，启动时 compose（见 dsh-prompt-patch.ts）。
 	 */
 	thinkCount?: () => number;
+	uiLanguage?: () => "zh" | "en";
+	isCommanderSession?: (sessionId: string) => boolean;
+	disabledSubagentsFor?: (workspace: string) => readonly string[];
 	/**
 	 * 定时任务工具的宿主端口（ADR-0049）：只接给 pi（工具是 SDK 的扩展点）。
 	 * 宿主先建引擎、后建 cron 服务，所以传的是惰性 getter。
@@ -149,6 +158,10 @@ export function createEngineWiring(options: {
 	aliasSession?: (fromId: string, toId: string) => void;
 	/** 启动指定引擎子进程前动态读取额外环境变量（如工作台保存的 API Key 映射） */
 	extraEnvFor?: (engine: string) => Record<string, string>;
+	/** 常驻 Bot 独立会话存储目录（如 `<dataDir>/bot-sessions/all`） */
+	botSessionDir?: string;
+	/** 查询指定会话绑定的常驻 Bot 规格（注入 SOUL / systemPrompt / 工具白名单） */
+	botProfileFor?: (sessionId: string, explicitBotId?: string) => SubagentProfileSpec | null;
 }): EngineWiring {
 	const codexClient = createCodexClient({
 		bin: options.codexBin,
@@ -157,7 +170,10 @@ export function createEngineWiring(options: {
 		log: (text) => options.onLog(text, { engine: "codex" }),
 	});
 
-	const subagentPolicy = (): SubagentPolicy => readSubagentPolicy(options.subagentAgentDir);
+	const subagentPolicy = (): SubagentPolicy => ({
+		...readSubagentPolicy(options.subagentAgentDir),
+		language: options.uiLanguage?.() ?? "zh",
+	});
 
 	/**
 	 * dsh 的 patch 叠加层：每次拉起 dsh 子进程时现写最新提示词与子代理开关，
@@ -312,6 +328,7 @@ export function createEngineWiring(options: {
 		return {
 			enabled: plan.enabled,
 			concurrency: plan.concurrency,
+			language: plan.language,
 			profiles: plan.profiles.map((profile) => ({
 				id: profile.id,
 				label: profile.label,
@@ -327,6 +344,9 @@ export function createEngineWiring(options: {
 		...(options.skillPaths ? { skillPaths: options.skillPaths } : {}),
 		onLog: (text) => options.onLog(text),
 		...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+		...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
+		...(options.isCommanderSession ? { isCommanderSession: options.isCommanderSession } : {}),
+		...(options.disabledSubagentsFor ? { disabledSubagentsFor: options.disabledSubagentsFor } : {}),
 		...(options.subagentAgentDir ? { subagentPolicy } : {}),
 		...(options.cron ? { cron: options.cron } : {}),
 		...(options.appearance ? { appearance: options.appearance } : {}),
@@ -388,6 +408,8 @@ export function createEngineWiring(options: {
 			}),
 			// claude 的历史会话清单：直接读 `~/.claude/projects/*/*.jsonl`（标题/时间/模型都在文件里）
 			claude: createClaudeSessionsProvider({ log: (text) => options.onLog(text) }),
+			// freehand 的历史会话清单：直接读 `~/.freehand/sessions/*/session.json` + `messages.json`
+			freehand: createFreehandSessionsProvider({ log: (text) => options.onLog(text) }),
 			// agy 的历史会话清单：ACP `session/list`（全局）+ `brain/<id>/.../transcript.jsonl` 模型与时间补全
 			agy: createAgySessionsProvider({
 				client: agyClient,
@@ -404,11 +426,33 @@ export function createEngineWiring(options: {
 		});
 	}
 
+	const botEngine = options.botSessionDir
+		? createPiSdkEngine({
+				sessionDir: options.botSessionDir,
+				onNotice: (text, level) => {
+					options.onLog(text);
+					options.onNotice(text, level);
+				},
+				log: (level, text, ctx) => options.onLog(text, { ...ctx, level, engine: "bot-pi" }),
+				...(options.skillPaths ? { skillPaths: options.skillPaths } : {}),
+				...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+				...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
+				...(options.botProfileFor ? { botProfileFor: options.botProfileFor } : {}),
+				...(options.disabledSubagentsFor ? { disabledSubagentsFor: options.disabledSubagentsFor } : {}),
+				...(options.cron ? { cron: options.cron } : {}),
+				...(options.appearance ? { appearance: options.appearance } : {}),
+				...(options.settings ? { settings: options.settings } : {}),
+				...(options.canvas ? { canvas: options.canvas } : {}),
+				...(options.backgroundTasks ? { backgroundTasks: options.backgroundTasks } : {}),
+			})
+		: undefined;
+
 	return {
 		registry,
 		catalog,
 		resolved,
 		codexClient,
+		...(botEngine ? { botEngine } : {}),
 		// 收掉外部引擎的子进程；pi 是进程内 SDK，不需要额外收
 		close: () => {
 			codexClient.close();

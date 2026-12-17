@@ -28,9 +28,11 @@ export function groupArchived(projects: PiProject[], prefs: SessionPrefs): Archi
 /** 项目默认展开规则：显式记录优先；否则第一个项目或含当前会话的项目展开 */
 export function isProjectOpen(
 	project: { cwd: string; sessions: { id: string }[] },
-	index: number,
+	_index: number,
 	openMap: Record<string, boolean>,
 	activeId: string | null,
 ): boolean {
-	return openMap[project.cwd] ?? (index === 0 || project.sessions.some((session) => session.id === activeId));
+	if (Object.hasOwn(openMap, project.cwd)) return openMap[project.cwd] === true;
+	// 未手动展开过的项目默认收起（不再强制展开第一个项目），仅在包含当前活跃会话时临时展开
+	return activeId !== null && project.sessions.some((session) => session.id === activeId);
 }

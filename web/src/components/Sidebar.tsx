@@ -1,11 +1,27 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { buildBotSidebarData } from "../bots/groups.ts";
 import { normalizeCwd } from "../path-utils.ts";
 import { buildProjectGroups } from "../project-groups.ts";
 import { useAppSelector } from "../store.ts";
-import type { ConversationMeta, PiProject, PiSessionSummary, ProjectPrefs } from "../types.ts";
+import type {
+	BotGroupSpec,
+	ConversationMeta,
+	PiProject,
+	PiSessionSummary,
+	ProjectPrefs,
+	SubagentProfileView,
+} from "../types.ts";
 import { reorderProjects, sortProjects } from "../project-sort.ts";
 import { splitHiddenProjects } from "../project-hide.ts";
-import { moveSession, renameSession, setSettings, suggestSessionTitle, switchConversation } from "../ws.ts";
+import {
+	moveSession,
+	patchBotPrefs,
+	renameSession,
+	setSettings,
+	suggestSessionTitle,
+	switchConversation,
+} from "../ws.ts";
+import { SidebarBots } from "../bots/SidebarBots.tsx";
 import { ArchivedEntryRow } from "./ArchivedEntryRow.tsx";
 import { ArchivedSessions } from "./ArchivedSessions.tsx";
 import { SessionBatchMenu } from "./SessionBatchMenu.tsx";
@@ -100,6 +116,11 @@ function SidebarInner({
 	onNewProject,
 	/** 收起这一栏（品牌行最右端那颗方图标的回调，见下面 `.sidebar-brand-toggle`） */
 	onCollapse,
+	onCreateBot,
+	onCreateGroup,
+	onEditBot,
+	onEditGroup,
+	onSaveAsBot,
 }: {
 	conversations: ConversationMeta[];
 	activeId: string | null;
@@ -130,6 +151,16 @@ function SidebarInner({
 	 */
 	onCollapse?: () => void;
 	onNewProject: () => void;
+	/** 打开「新建常驻 Bot」弹窗 */
+	onCreateBot?: () => void;
+	/** 打开「新建多 Bot 群聊」弹窗 */
+	onCreateGroup?: () => void;
+	/** 打开「编辑常驻 Bot」弹窗 */
+	onEditBot?: (profile: SubagentProfileView) => void;
+	/** 打开「编辑多 Bot 群聊」弹窗 */
+	onEditGroup?: (group: BotGroupSpec) => void;
+	/** 普通会话右键「存为 Bot…」 */
+	onSaveAsBot?: (session: PiSessionSummary) => void;
 }) {
 	const t = useT();
 	/** 侧栏顶部那条「品牌 + 新会话」（2026-11-23 从顶栏左段搬来，网页与 App 同一套） */
@@ -141,6 +172,10 @@ function SidebarInner({
 	 */
 	const projectPrefsFromStore = useAppSelector((state) => state.snapshot?.settings.projectPrefs ?? null);
 	const sessionPrefsFromStore = useAppSelector((state) => state.snapshot?.settings.sessionPrefs ?? null);
+	const botPrefsFromStore = useAppSelector((state) => state.snapshot?.settings.botPrefs ?? null);
+	const subagentProfilesFromStore = useAppSelector((state) => state.snapshot?.subagentProfiles ?? null);
+	const botSessionsFromStore = useAppSelector((state) => state.snapshot?.botSessions ?? null);
+	const botGroupSessionsFromStore = useAppSelector((state) => state.snapshot?.botGroupSessions ?? null);
 	const currentEngine = useAppSelector((state) => state.snapshot?.engine ?? "");
 	// 每个项目默认展示几条会话：设置 → 界面 → 侧栏能改（默认 10），改完立刻生效
 	const [sessionsPerProject] = useStoredNumber(
@@ -177,8 +212,36 @@ function SidebarInner({
 			hidden: (raw.hidden ?? []).map(normalizeCwd),
 		};
 	};
-	// 受控展开：菜单里的「折叠其他项目 / 展开全部」需要它
-	const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+	// 受控展开并持久化到 localStorage：刷新页面严格保留用户最后一次展开/收起状态，不再自动摊开已收起的项目
+	const PROJECT_OPEN_STORAGE_KEY = "pop-agent:sidebar-project-open-map";
+	const [openMap, setOpenMapState] = useState<Record<string, boolean>>(() => {
+		try {
+			const raw = window.localStorage.getItem(PROJECT_OPEN_STORAGE_KEY);
+			if (!raw) return {};
+			const parsed = JSON.parse(raw) as unknown;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+			const out: Record<string, boolean> = {};
+			for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+				if (typeof v === "boolean") out[normalizeCwd(k)] = v;
+			}
+			return out;
+		} catch {
+			return {};
+		}
+	});
+	const setOpenMap = (
+		updater: Record<string, boolean> | ((current: Record<string, boolean>) => Record<string, boolean>),
+	) => {
+		setOpenMapState((current) => {
+			const next = typeof updater === "function" ? updater(current) : updater;
+			try {
+				window.localStorage.setItem(PROJECT_OPEN_STORAGE_KEY, JSON.stringify(next));
+			} catch {
+				// 隐私模式或配额满时忽略
+			}
+			return next;
+		});
+	};
 	/**
 	 * 刚才那一下按的是不是**非左键**（右键 / 中键）—— 用来压掉「右键顺便把项目展开」。
 	 *
@@ -507,7 +570,29 @@ function SidebarInner({
 	 * 用户报的「新建项目出来两个」的根源 —— 同一条会话的 workspace（`/a/b/`，带尾斜杠）
 	 * 与 pi 扫出来的 cwd（`/a/b`）不相等，于是同一个项目被画成两组。
 	 */
-	const allGroups: PiProject[] = buildProjectGroups(piProjects, conversations, t("未分组", "Ungrouped"));
+	const botData = buildBotSidebarData({
+		profiles: subagentProfilesFromStore ?? [],
+		botSessions: botSessionsFromStore ?? [],
+		botGroupSessions: botGroupSessionsFromStore ?? [],
+		conversations,
+		botPrefs: botPrefsFromStore,
+		sessionPrefs: sessionPrefsFromStore,
+		runningIds,
+		unseenIds: new Set(Object.keys(unseen)),
+	});
+	// 归属到常驻 Bot 的会话只在 Bots 区块显示，避免下方「项目」分组重复出现同一条会话
+	const filteredPiProjects: PiProject[] = piProjects
+		.map((project) => ({
+			...project,
+			sessions: project.sessions.filter((session) => !botData.botSessionIds.has(session.id)),
+		}))
+		.filter((project) => project.sessions.length > 0);
+	const filteredConversations = conversations.filter((conv) => !botData.botSessionIds.has(conv.id));
+	const allGroups: PiProject[] = buildProjectGroups(
+		filteredPiProjects,
+		filteredConversations,
+		t("未分组", "Ungrouped"),
+	);
 	// 排序统一走 ADR-0028 的纯函数：置顶 → 显式顺序 → 新项目落最上面
 	allGroups.splice(0, allGroups.length, ...sortProjects(allGroups, prefs));
 	/**
@@ -725,7 +810,14 @@ function SidebarInner({
 	};
 	const renderSession = (
 		session: PiSessionSummary,
-		options: { project?: PiProject; pinnedGroup?: boolean; noDrag?: boolean } = {},
+		options: {
+			project?: PiProject;
+			pinnedGroup?: boolean;
+			noDrag?: boolean;
+			botId?: string;
+			groupId?: string;
+			isBotPrimary?: boolean;
+		} = {},
 	) => (
 		<SessionRow
 			key={session.id}
@@ -736,6 +828,7 @@ function SidebarInner({
 			unseen={unseen[session.id] !== undefined}
 			title={titleOf(session) || t("（无标题）", "(untitled)")}
 			pinned={sessionPrefs.pinned.includes(session.id)}
+			botPrimaryBadge={options.isBotPrimary === true}
 			menuPoint={sessionMenu?.id === session.id ? sessionMenu.point : null}
 			onOpenMenu={(point) => {
 				// 右键落在「已经选中且不止一条」上 = 想动这一批 → 批量菜单（见 SessionBatchMenu）
@@ -787,6 +880,26 @@ function SidebarInner({
 					pinned: pinned.includes(session.id) ? pinned.filter((id) => id !== session.id) : [...pinned, session.id],
 				});
 			}}
+			onSetBotPrimary={
+				(options.botId || options.groupId) && !options.isBotPrimary
+					? () => {
+							if (options.botId) {
+								const botId = options.botId;
+								patchBotPrefs((current) => ({
+									...current,
+									primarySessionByBot: { ...current.primarySessionByBot, [botId]: session.id },
+								}));
+							} else if (options.groupId) {
+								const groupId = options.groupId;
+								patchBotPrefs((current) => ({
+									...current,
+									primarySessionByGroup: { ...current.primarySessionByGroup, [groupId]: session.id },
+								}));
+							}
+						}
+					: undefined
+			}
+			onSaveAsBot={!options.botId && !options.groupId && onSaveAsBot ? () => onSaveAsBot(session) : undefined}
 			/*
 			 * 菜单里的「AI 重命名」：跟顶栏标题前那枚气泡图标是同一个 RPC
 			 * （服务端拿不到内存里的消息时会去读转录，所以**不必先打开这条会话**）。
@@ -923,6 +1036,18 @@ function SidebarInner({
 					) : null}
 				</section>
 			) : null}
+			<SidebarBots
+				entries={botData.entries}
+				activeId={activeId}
+				onCreateBot={() => onCreateBot?.()}
+				onCreateGroup={onCreateGroup}
+				onEditBot={(profile) => onEditBot?.(profile)}
+				onEditGroup={onEditGroup}
+				onClearUnseen={(id) => clearUnseen(id)}
+				renderBotSession={(session, { botId, groupId, isPrimary }) =>
+					renderSession(session, { noDrag: true, botId, groupId, isBotPrimary: isPrimary })
+				}
+			/>
 			<div className={`sidebar-head${selectedIds.length > 0 ? " sidebar-head-selecting" : ""}`}>
 				{/* 标题 = 整块的开关（跟下面「文件管理」一致）：点一下把这条列表整体收起，再点展开 */}
 				<button
@@ -1365,6 +1490,8 @@ function SidebarInner({
 										details.open = projectOpen;
 										return;
 									}
+									// 忽略 React 同步属性触发的冗余 toggle，只记录用户真实手动开合
+									if (next === projectOpen) return;
 									setOpenMap((current) => ({ ...current, [project.cwd]: next }));
 								}}
 								onDragOver={(event) => {

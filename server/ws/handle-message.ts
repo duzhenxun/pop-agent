@@ -7,6 +7,7 @@
 import { isKnownRequestType, parseClientRequest } from "../protocol-parse.js";
 import type { AttachmentRef, ProtocolError, Snapshot } from "../protocol.js";
 import { groupMessagesIntoTurns, selectTurnsForHandoff } from "../session/handoff-transcript.js";
+import { emptyBotPrefs } from "../session/settings.js";
 import type { Logger } from "../util/log.js";
 import type { Runtime } from "../session/runtime-types.js";
 
@@ -58,6 +59,8 @@ type HandleDeps = {
 	>;
 	/** 共享设置改动后的跨引擎内存同步钩子 */
 	afterSettingsChange?: () => void;
+	/** Bot 模板或 Bot 会话改动后的跨引擎同步钩子 */
+	afterBotsChange?: () => void;
 	/**
 	 * 回包：`{ ok: true }` 是「做成了、没有载荷」，`{ ok: true, result }` 是「做成了、带上载荷」。
 	 * **载荷一定要塞进 `result`**（`reply()` 只转发这一格，见 server/index.ts）；
@@ -157,9 +160,63 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				deps.reply(socket, request.id, deps.runtime.approve(request.payload.requestId, request.payload.decision));
 				return;
 			case "new_chat": {
-				// 临时对话（pi 的 `--no-session`）只在显式要的时候开：不传就是普通会话
-				const seed = request.payload?.ephemeral ? { ephemeral: true } : undefined;
+				const botId = request.payload?.botId?.trim() || undefined;
+				const groupId = !botId ? request.payload?.groupId?.trim() || undefined : undefined;
+				// 临时对话（pi 的 `--no-session`）只在显式要的时候开；Bot / 群会话统一落盘在独立常驻通道
+				const seed = botId
+					? { botId }
+					: groupId
+						? { groupId }
+						: request.payload?.ephemeral
+							? { ephemeral: true }
+							: undefined;
 				const created = await deps.runtime.newConversation(request.payload?.workspace, deps.clientId, seed);
+				if (created.ok && created.conversationId) {
+					if (botId) {
+						const curBotPrefs = deps.runtime.state().settings.botPrefs ?? emptyBotPrefs();
+						const botProfile = deps.runtime.state().subagentProfiles.find((p) => p.id === botId);
+						const botEngineName = botProfile?.engine?.trim().toLowerCase() || "pi";
+						const nextMap = { ...curBotPrefs.sessionBotMap, [created.conversationId]: botId };
+						const nextEngineMap = { ...curBotPrefs.sessionEngineMap, [created.conversationId]: botEngineName };
+						const hasPrimary = Boolean(curBotPrefs.primarySessionByBot[botId]);
+						const shouldSetPrimary = !hasPrimary || request.payload?.setAsPrimary === true;
+						const nextPrimary = shouldSetPrimary
+							? { ...curBotPrefs.primarySessionByBot, [botId]: created.conversationId }
+							: curBotPrefs.primarySessionByBot;
+						await deps.runtime.applySettings({
+							botPrefs: {
+								...curBotPrefs,
+								sessionBotMap: nextMap,
+								sessionEngineMap: nextEngineMap,
+								primarySessionByBot: nextPrimary,
+							},
+						});
+						deps.afterBotsChange?.();
+					} else if (groupId) {
+						const curBotPrefs = deps.runtime.state().settings.botPrefs ?? emptyBotPrefs();
+						const nextGroupMap = { ...curBotPrefs.sessionGroupMap, [created.conversationId]: groupId };
+						const hasPrimary = Boolean(curBotPrefs.primarySessionByGroup?.[groupId]);
+						const shouldSetPrimary = !hasPrimary || request.payload?.setAsPrimary === true;
+						const nextPrimaryGroup = shouldSetPrimary
+							? { ...curBotPrefs.primarySessionByGroup, [groupId]: created.conversationId }
+							: (curBotPrefs.primarySessionByGroup ?? {});
+						await deps.runtime.applySettings({
+							botPrefs: {
+								...curBotPrefs,
+								sessionGroupMap: nextGroupMap,
+								primarySessionByGroup: nextPrimaryGroup,
+							},
+						});
+						deps.afterBotsChange?.();
+					} else if (request.payload?.commander === true) {
+						const curPrefs = deps.runtime.state().settings.sessionPrefs;
+						const nextCommander = [...new Set([...(curPrefs.commander ?? []), created.conversationId])];
+						await deps.runtime.applySettings({
+							sessionPrefs: { ...curPrefs, commander: nextCommander },
+						});
+						deps.afterSettingsChange?.();
+					}
+				}
 				/**
 				 * **载荷要塞进 `result` 里**：`reply()`（server/index.ts）只转发 `result.result`，
 				 * 扁平地传 `{ ok: true, conversationId }` 会被它当成「没有载荷」丢掉 ——
@@ -471,12 +528,25 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 			case "interrupt_subagent":
 				deps.reply(socket, request.id, await deps.runtime.interruptSubagent(request.payload.runId));
 				return;
-			case "save_subagent_profile":
-				deps.reply(socket, request.id, await deps.runtime.saveSubagentProfile(request.payload.profile));
+			case "steer_subagent":
+				deps.reply(
+					socket,
+					request.id,
+					await deps.runtime.steerSubagent(request.payload.runId, request.payload.text),
+				);
 				return;
-			case "delete_subagent_profile":
-				deps.reply(socket, request.id, await deps.runtime.deleteSubagentProfile(request.payload.profileId));
+			case "save_subagent_profile": {
+				const result = await deps.runtime.saveSubagentProfile(request.payload.profile);
+				if (result.ok) deps.afterBotsChange?.();
+				deps.reply(socket, request.id, result);
 				return;
+			}
+			case "delete_subagent_profile": {
+				const result = await deps.runtime.deleteSubagentProfile(request.payload.profileId);
+				if (result.ok) deps.afterBotsChange?.();
+				deps.reply(socket, request.id, result);
+				return;
+			}
 			case "set_subagent_settings":
 				deps.reply(socket, request.id, await deps.runtime.setSubagentSettings(request.payload));
 				return;

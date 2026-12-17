@@ -10,6 +10,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { onAgentInstallChanged } from "../agent-install.ts";
+import { selectVisibleEngines } from "../engine-order.ts";
 import { belowPopoverAnchor, centeredPopoverAnchor } from "../popover-anchor.ts";
 import { useAppSelector } from "../store.ts";
 import { setEngine } from "../ws.ts";
@@ -94,11 +95,12 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 	const allEngines: EngineOption[] = snapshot?.engines ?? [];
 	const activeName = snapshot?.engine ?? "";
 	const enabledAllowlist = snapshot?.settings.enabledEngines ?? [];
-	// 设置里勾了白名单时，只展示勾选的引擎（当前正在用的引擎始终保留，避免切不回来）
-	const engines: EngineOption[] =
-		enabledAllowlist.length > 0
-			? allEngines.filter((engine) => enabledAllowlist.includes(engine.name) || engine.name === activeName)
-			: allEngines;
+	// 设置里勾了白名单或调整了顺序时，按用户排好的顺序展示可见引擎（当前正在用的引擎始终保留，避免切不回来）
+	const engines: EngineOption[] = selectVisibleEngines(allEngines, {
+		enabledEngines: enabledAllowlist,
+		engineOrder: snapshot?.settings.engineOrder,
+		alwaysInclude: [activeName],
+	});
 	const active = allEngines.find((engine) => engine.name === activeName);
 	// 其它引擎在后台的运行态（多引擎池保活并发跑：当前有任务也可自由切换）
 	const otherEngines = engines.filter((engine) => engine.name !== activeName);
@@ -232,15 +234,15 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 
 	const triggerTitle = otherPendingApproval
 		? t(
-				"切换智能体引擎（有其它引擎在后台等待审批）",
-				"Switch agent engine (another engine is waiting for approval)",
+				"切换引擎（有其它引擎在后台等待审批）",
+				"Switch engine (another engine is waiting for approval)",
 			)
 		: otherRunningCount > 0
 			? t(
-					`切换智能体引擎（后台另有 ${otherRunningCount} 个会话运行中）`,
-					`Switch agent engine (${otherRunningCount} session(s) running in other engines)`,
+					`切换引擎（后台另有 ${otherRunningCount} 个会话运行中）`,
+					`Switch engine (${otherRunningCount} session(s) running in other engines)`,
 				)
-			: t("切换智能体引擎（仅切换本标签页，原引擎后台继续运行）", "Switch agent engine (this tab only; other engines keep running)");
+			: t("切换引擎（仅切换本标签页，原引擎后台继续运行）", "Switch engine (this tab only; other engines keep running)");
 
 	return (
 		<div className={`engine-picker${placement === "statusbar" ? " engine-picker-in-statusbar" : ""}`} ref={box}>
@@ -253,8 +255,8 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 				aria-haspopup="listbox"
 				aria-expanded={open}
 				aria-label={t(
-					`智能体引擎：${activeVersion ? `${label} ${activeVersion}` : label}`,
-					`Agent engine: ${activeVersion ? `${label} ${activeVersion}` : label}`,
+					`引擎：${activeVersion ? `${label} ${activeVersion}` : label}`,
+					`Engine: ${activeVersion ? `${label} ${activeVersion}` : label}`,
 				)}
 			>
 				{/* 与下拉列表完全一致：显示统一引擎 Logo、全称与版本号（未安装时直接提示） */}
@@ -278,7 +280,7 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 					ref={popRef}
 					className="engine-pop"
 					role="listbox"
-					aria-label={t("智能体引擎")}
+					aria-label={t("引擎", "Engine")}
 					// 先按不可见渲染一帧量宽度，再落到最终坐标（避免从静态位置闪一下）
 					style={anchor ? { left: anchor.left, top: anchor.top } : { visibility: "hidden" }}
 				>
@@ -286,7 +288,7 @@ export function EnginePicker({ placement = "appbar" }: { placement?: "appbar" | 
 					    它必须留在**滚动层外面** —— 浮层自己是 overflow: visible，一裁尾巴就没了。 */}
 					{anchor ? <span className="engine-pop-arrow" style={{ left: anchor.arrow }} aria-hidden="true" /> : null}
 					<div className="engine-pop-head">
-						<span className="engine-pop-title">{t("智能体引擎")}</span>
+						<span className="engine-pop-title">{t("引擎", "Engine")}</span>
 						<span className="engine-pop-note">
 							{t("仅切本标签页，原引擎后台继续运行", "Switches this tab only; other engines keep running")}
 						</span>

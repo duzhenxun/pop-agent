@@ -83,8 +83,9 @@ export function validateProviderInput(
 			? normalizeProviderId(obj.previousId)
 			: undefined;
 	const name = typeof obj.name === "string" && obj.name.trim() !== "" ? obj.name.trim() : undefined;
+	const useBuiltinCatalog = obj.useBuiltinCatalog === true;
 	const baseUrl = typeof obj.baseUrl === "string" ? obj.baseUrl.trim() : "";
-	if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+	if (!useBuiltinCatalog && (!baseUrl || !/^https?:\/\//i.test(baseUrl))) {
 		return { ok: false, error: "Base URL 必须以 http:// 或 https:// 开头" };
 	}
 	const api = normalizeApi(obj.api);
@@ -94,7 +95,7 @@ export function validateProviderInput(
 			? obj.apiKeyEnv.trim()
 			: undefined;
 	const models = normalizeModels(obj.models);
-	if (models.length === 0) {
+	if (!useBuiltinCatalog && models.length === 0) {
 		return { ok: false, error: "至少需要填写一个模型 ID" };
 	}
 	const setAsDefault = obj.setAsDefault === true;
@@ -102,7 +103,19 @@ export function validateProviderInput(
 		typeof obj.defaultModelId === "string" && obj.defaultModelId.trim() !== "" ? obj.defaultModelId.trim() : undefined;
 	return {
 		ok: true,
-		value: { id, previousId, name, api, baseUrl, apiKey, apiKeyEnv, models, setAsDefault, defaultModelId },
+		value: {
+			id,
+			previousId,
+			name,
+			api,
+			baseUrl,
+			apiKey,
+			apiKeyEnv,
+			models,
+			setAsDefault,
+			defaultModelId,
+			...(useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
+		},
 	};
 }
 

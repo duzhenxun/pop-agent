@@ -176,6 +176,7 @@ export type Snapshot = {
 	actions?: ActionItem[];
 	settings?: {
 		enabledEngines?: string[];
+		engineOrder?: string[];
 		templates?: PromptTemplate[];
 		quickPhrases?: QuickPhrase[];
 		thinkCount?: number;

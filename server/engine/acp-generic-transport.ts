@@ -7,6 +7,8 @@
  *     `session/resume`、`session/fork`、`session/close`、`image`），让通用引擎自适应不同 CLI 的协议子集；
  *   - 支持通过环境变量 `POP_AGENT_<KEY>_BIN` / `POP_AGENT_<KEY>_ARGS` 覆写命令与附加参数。
  */
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { findExecutable } from "../util/spawn-cli.js";
 import { createJsonRpcStdioClient } from "./jsonrpc-stdio.js";
 import type { GenericAcpAgentSpec } from "./acp-catalog.js";
@@ -66,6 +68,16 @@ export function resolveGenericAcpBin(
 	if (explicit) return explicit;
 	for (const bin of spec.bins) {
 		if (find(bin, env)) return bin;
+	}
+	if (process.platform !== "win32") {
+		const home = env.HOME?.trim() || homedir();
+		if (home) {
+			const localBin = join(home, ".local", "bin");
+			for (const bin of spec.bins) {
+				const found = find(bin, { ...env, PATH: localBin });
+				if (found) return found;
+			}
+		}
 	}
 	return spec.bins[0];
 }

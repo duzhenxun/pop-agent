@@ -2,6 +2,7 @@
  * 入口：一个 HTTP 端口 + 实时通道（WS 或 SSE/RPC，ADR-0032）。
  */
 import { defaultSkillsDir } from "./skills/skill-store.js";
+import { canonicalCwd } from "./util/canonical-cwd.js";
 import { suppressSqliteExperimentalWarning } from "./util/sqlite.js";
 
 suppressSqliteExperimentalWarning();
@@ -11,6 +12,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { createEngineWiring } from "./engine/wiring.js";
+import { createSharedBotEngine } from "./engine/switchable.js";
 import type { EngineProviderCatalogEntry } from "./engine/port.js";
 import { createFileRuleStore } from "./approval/rules.js";
 import { existsSync, mkdirSync, statSync } from "node:fs";
@@ -19,8 +21,12 @@ import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
 import { createRuntime, type Runtime } from "./session/runtime.js";
 import { createRuntimePool, type RuntimePool } from "./session/runtime-pool.js";
 import { clearLastSession, readLastView, resolveBootEngine, saveLastEngine, saveLastSession } from "./session/last-view.js";
-import { createFileSettingsStore, readSettingsSync } from "./session/settings.js";
-import { createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
+import { createFileSettingsStore, readSettingsSync, resolveUiLanguage } from "./session/settings.js";
+import { createBotSessionsProvider, createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
+import { findSubagentProfile } from "./subagents/profile-store.js";
+import { createBotGroupStore } from "./bots/group-store.js";
+import { createExternalBotSessionStore } from "./bots/ext-session-store.js";
+import { enrichModelOptions } from "./util/model-specs.js";
 import { createUploadStore } from "./uploads/upload-store.js";
 import { createProviderWiring } from "./providers/provider-handlers.js";
 import { providerPool } from "./providers/provider-pool.js";
@@ -251,6 +257,11 @@ const activeRuntime = (clientId = currentClientId()): Runtime => {
 };
 
 const piSessions = createPiSessionsProvider({ agentDir: piAgentDir(), dataDir: config.dataDir });
+const botSessionsRoot = join(config.dataDir, "bot-sessions");
+const botSessionDir = join(botSessionsRoot, "all");
+const botSessions = createBotSessionsProvider({ sessionsRoot: botSessionsRoot, dataDir: config.dataDir });
+const extBotSessions = createExternalBotSessionStore(config.dataDir);
+const botGroupStore = createBotGroupStore(config.dataDir);
 
 /**
  * 会话里的 `cron` 工具（ADR-0049）：引擎先建、定时任务服务后建，
@@ -432,6 +443,14 @@ const engineWiring = createEngineWiring({
 	// 「下一步建议」要几条 = 设置里「想想」的那个数：pi / codex 建会话时现读（读的是盘上的
 	// settings.json，改了设置下一条会话就生效）；dsh 只能在启动时取一次（进程级 patch）
 	thinkCount: () => readSettingsSync(config.dataDir).thinkCount,
+	uiLanguage: () => resolveUiLanguage(readSettingsSync(config.dataDir)),
+	isCommanderSession: (sessionId) =>
+		Boolean(readSettingsSync(config.dataDir).sessionPrefs.commander?.includes(sessionId)),
+	disabledSubagentsFor: (ws) => {
+		const map = readSettingsSync(config.dataDir).projectPrefs.disabledSubagents;
+		if (!map || !ws) return [];
+		return map[canonicalCwd(ws)] ?? [];
+	},
 	// 会话里的 cron 工具（建任务默认绑当前会话，见 cron/tool.ts）
 	cron: () => cronToolPort,
 	// 外观字号工具（在对话里改字，ADR-0050）
@@ -446,6 +465,12 @@ const engineWiring = createEngineWiring({
 	aliasSession: (fromId, toId) => canvasMcpBridge.aliasConversation(fromId, toId),
 	workspace: config.workspace,
 	piSessions,
+	botSessionDir,
+	botProfileFor: (sessionId, explicitBotId) => {
+		const botId = explicitBotId || readSettingsSync(config.dataDir).botPrefs?.sessionBotMap[sessionId];
+		if (!botId) return null;
+		return findSubagentProfile(piAgentDir(), botId);
+	},
 	onNotice: (text, level) => poolRef.current?.forClient().notify(text, level),
 	// 引擎子进程的 stderr / 诊断输出：正常运行时它是噪声（codex、dsh 都会吐），
 	// 真正要用户知道的事走 onNotice（界面提示）。所以记日志光进文件，别占终端。
@@ -623,6 +648,30 @@ const agyUsageFetcher = createAgyUsageFetcher({
 	cacheFile: join(config.dataDir, "agy-usage-cache.json"),
 });
 
+const sharedBotEngine = engineWiring.botEngine ? createSharedBotEngine(engineWiring.botEngine) : null;
+/** 按引擎名懒建共享审批多路复用器：无论作为主引擎还是跨引擎 Bot/群聊发言引擎，各 Runtime 的审批互不覆盖 */
+const sharedCatalogEngines = new Map<string, ReturnType<typeof createSharedBotEngine>>();
+const sharedCatalogEngineFor = (engineName: string) => {
+	const name = engineName.trim().toLowerCase();
+	if (!name) return null;
+	if (name === "pi" && sharedBotEngine) return sharedBotEngine;
+	const existing = sharedCatalogEngines.get(name);
+	if (existing) return existing;
+	const entry = engineCatalog.get(name);
+	if (!entry) return null;
+	const mux = createSharedBotEngine(entry.engine);
+	sharedCatalogEngines.set(name, mux);
+	return mux;
+};
+const sharedMainEngineFor = (engineName: string, fallback: import("./engine/port.js").EnginePort) => {
+	const name = engineName.trim().toLowerCase();
+	const existing = sharedCatalogEngines.get(name);
+	if (existing) return existing.forRuntime();
+	const mux = createSharedBotEngine(fallback);
+	sharedCatalogEngines.set(name, mux);
+	return mux.forRuntime();
+};
+
 const runtimePool = createRuntimePool({
 	defaultEngine: resolved.descriptor.name,
 	catalog: engineCatalog,
@@ -649,7 +698,12 @@ const runtimePool = createRuntimePool({
 	createForEngine: (entry, emit) => {
 		const ownRef: { current: Runtime | null } = { current: null };
 		const created = createRuntime({
-			engine: entry.engine,
+			engine: sharedMainEngineFor(entry.descriptor.name, entry.engine),
+			...(sharedBotEngine ? { botEngine: sharedBotEngine.forRuntime() } : {}),
+			botEngineFor: (engineName) => sharedCatalogEngineFor(engineName)?.forRuntime() ?? null,
+			botSessions,
+			extBotSessions,
+			botGroupStore,
 			// 自定义 provider 来自 models-store.json；不主动读一次，界面上就只剩内置的那几个
 			loadProviders: providerListFor(entry.descriptor.name, () => ownRef.current),
 			// 标题 / 模板 / 想想三处共用：绑定到本引擎自己的 Runtime，多引擎并行不串台
@@ -685,6 +739,9 @@ const runtimePool = createRuntimePool({
 			},
 			onSessionDeleted: (conversationId) => {
 				clearLastSession(config.dataDir, entry.descriptor.name, conversationId);
+				if (ownRef.current?.isBotSession(conversationId)) {
+					poolRef.current?.syncBotsFrom(entry.descriptor.name);
+				}
 			},
 			workspace: config.workspace,
 			engineName: entry.descriptor.name,
@@ -833,6 +890,7 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			return started.ok ? { ok: true, result: started.result } : started;
 		},
 		afterSettingsChange: () => runtimePool.syncSettingsFrom(targetRuntime.state().engine),
+		afterBotsChange: () => runtimePool.syncBotsFrom(targetRuntime.state().engine),
 		reply,
 		sender: {
 			pushSnapshot: () => runtimePool.pushSnapshotForClient(clientId),
@@ -1218,8 +1276,44 @@ registerClientLogRoutes(app, logger);
 registerVoiceSettingsRoutes(app, { dataDir: config.dataDir, logger });
 // 工作台全量设置 REST API（/api/settings、/api/settings/schema、/api/settings/reset）
 registerSettingsRoutes(app, { port: () => settingsToolPort });
-// 引擎装没装 / 点一下装（ADR-0052）：只读查询 + 用户点了才装的安装接口
-registerEngineRoutes(app, { dataDir: config.dataDir, log: logger });
+// 引擎装没装 / 点一下装（ADR-0052）+ 按引擎查可用模型与思考档（Bot 编辑器两级联动）
+registerEngineRoutes(app, {
+	dataDir: config.dataDir,
+	log: logger,
+	listModelsForEngine: async (engineName, refresh) => {
+		const entry = engineCatalog.get(engineName);
+		if (!entry) return null;
+		if (engineName === "pi" && engineWiring.botEngine?.listModels) {
+			const raw = await engineWiring.botEngine.listModels();
+			const models = enrichModelOptions(raw.map((item) => ({ id: item.id, label: item.label })));
+			const thinkingLevels = (await engineWiring.botEngine.listThinkingLevels?.()) ?? [
+				"off",
+				"minimal",
+				"low",
+				"medium",
+				"high",
+				"xhigh",
+			];
+			return {
+				engine: entry.descriptor.name,
+				models,
+				thinkingLevels,
+				capabilities: entry.descriptor.capabilities,
+			};
+		}
+		const rt = await runtimePool.readyEngine(engineName);
+		if (refresh || rt.state().models.length === 0) {
+			await rt.reloadModels().catch(() => undefined);
+		}
+		const rtState = rt.state();
+		return {
+			engine: entry.descriptor.name,
+			models: rtState.models,
+			thinkingLevels: rtState.thinkingLevels,
+			capabilities: entry.descriptor.capabilities,
+		};
+	},
+});
 
 const workspaceOf = () => activeRuntime().state().files?.root ?? config.workspace;
 
@@ -1312,6 +1406,10 @@ const auxRoutes = registerAuxRoutes(app, {
 	generateTemplatePrompt: (input, conversationId) => {
 		const rt = activeRuntime();
 		return rt.generateTemplatePrompt(input, conversationId ?? rt.state().activeId);
+	},
+	generateBotProfile: (input, conversationId) => {
+		const rt = activeRuntime();
+		return rt.generateBotProfile(input, conversationId ?? rt.state().activeId);
 	},
 	// 定时任务表单的「AI 生成」：按任务标题写任务描述；同样回退到当前会话挑模型
 	generateCronPrompt: (name, conversationId) => {

@@ -11,6 +11,50 @@ export type SessionPrefs = {
 	 * 拖动互换位置后落盘。不在这个数组里的会话按创建时间倒序排在「有顺序的」之后。
 	 */
 	order: string[];
+	/**
+	 * 开启了「指挥模式（纯粹总指挥）」的会话 id 列表：
+	 * 开启后主 Agent 收起读写与终端工具，只负责拆解需求、调度子代理与验收汇总。
+	 */
+	commander?: string[];
+};
+
+export type BotWorkspaceMode = "follow_active" | "fixed" | "none";
+
+export type BotAvatar =
+	| { kind: "botface"; shape: string; color?: string }
+	| { kind: "emoji"; value: string };
+
+/** V2 群聊预留：群内无人 @ 时的发言调度模式 */
+export type BotGroupDispatchMode = "mention" | "router" | "all" | "relay";
+
+/** V2 群聊预留：一个多 Bot 协作群的配置 */
+export type BotGroupSpec = {
+	id: string;
+	name: string;
+	description?: string;
+	memberBotIds: string[];
+	dispatchMode: BotGroupDispatchMode;
+	maxHops?: number;
+	workspaceMode?: BotWorkspaceMode;
+	workspace?: string;
+};
+
+/** 左侧 Bots 偏好与会话归属（跨引擎持久化，切主 Agent 不清空） */
+export type BotPrefs = {
+	/** 左侧 Bots 手动排序（botId[]；V2 兼容 `group:<id>`） */
+	order: string[];
+	/** 置顶的 Bot（botId[]） */
+	pinned: string[];
+	/** 每个 Bot 当前的常驻主会话：botId -> conversationId */
+	primarySessionByBot: Record<string, string>;
+	/** 会话归属映射：conversationId -> botId */
+	sessionBotMap: Record<string, string>;
+	/** 单 Bot 会话创建时绑定的执行引擎：conversationId -> engineName（缺省 pi） */
+	sessionEngineMap?: Record<string, string>;
+	/** V2 群聊预留：群配置、常驻群会话与归属映射 */
+	groups?: BotGroupSpec[];
+	primarySessionByGroup?: Record<string, string>;
+	sessionGroupMap?: Record<string, string>;
 };
 
 /** 项目偏好（ADR-0028）：显式顺序 + 置顶 + 显示名别名（身份仍是 cwd） */
@@ -25,6 +69,11 @@ export type ProjectPrefs = {
 	 * 取消隐藏（「已隐藏 · N」入口 / 刚隐藏时那条提示的「撤销」）就回来了。
 	 */
 	hidden: string[];
+	/**
+	 * 按项目目录（canonical cwd）禁用的子代理岗位 id 列表（如纯后端项目关掉 `["ui"]`）：
+	 * 被禁用的岗位在该项目下不进入主指挥的派单名单，也不消耗任何上下文。
+	 */
+	disabledSubagents?: Record<string, string[]>;
 };
 
 /** 提示词模板（P5）：一个模板 = 名字 + 一句说明 + 图标 + 正文 */
@@ -160,10 +209,18 @@ export type SettingsView = {
 	projectPrefs: ProjectPrefs;
 	/** 会话级偏好：置顶 / 重命名 / 归档（本轮新增） */
 	sessionPrefs: SessionPrefs;
+	/** 左侧 Bots 排序 / 置顶 / 常驻会话与归属映射（独立于顶栏主引擎） */
+	botPrefs?: BotPrefs;
 	/** 每个项目的默认模型（workspace 绝对路径 → `provider/model`）：新会话按它起步 */
 	defaultModels: Record<string, string>;
-	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示） */
+	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示；同时保留排序） */
 	enabledEngines: string[];
+	/**
+	 * 引擎显示顺序（可选，引擎名数组）：
+	 * 在「设置 → 引擎 → 可用引擎」拖拽排序后持久化，覆盖前台切换器、多引擎 PK、@ 委派、
+	 * 角色表单、定时任务、跨引擎分叉与手机端等全部引擎列表。缺省/空时回退 enabledEngines / 注册表顺序。
+	 */
+	engineOrder?: string[];
 	/** 「想想」一次生成几条下一步建议（1–8） */
 	thinkCount: number;
 	/** 「想想」最多等多久（秒，5–180）：超时就中断那个隐藏回合 */
@@ -178,4 +235,6 @@ export type SettingsView = {
 	appearance: AppearanceView | null;
 	/** AI / API 写入的本机界面偏好覆盖包（主题 / 语言 / 布局 / 快捷键等），`null` 表示从未通过服务端下发 */
 	clientPrefs?: ClientPrefsView | null;
+	/** 浏览器当前界面语言的轻量同步副本（供服务端提示词与子代理角色命名按语言自适应；不触碰 clientPrefs.rev） */
+	uiLanguage?: "zh" | "en";
 };

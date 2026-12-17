@@ -30,6 +30,7 @@ type SubagentBridge = {
 	/** 写入/更新一条宿主编排的外部子代理运行记录（例如跨引擎交叉验证卡片），并可选注册停止回调 */
 	upsertExternal(run: SubagentRunView, onInterrupt?: () => Promise<void> | void): void;
 	interrupt(runId: string): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
+	steer(runId: string, text: string): Promise<Result>;
 	saveProfile(
 		profile: SubagentProfileView,
 	): Promise<{ ok: true } | { ok: false; error: { code: string; message: string } }>;
@@ -164,6 +165,34 @@ export function createSubagentBridge(options: {
 			if (!known) return fail("subagent.not_found", `没有这个子代理：${runId}`);
 			await port.interrupt(runId);
 			return { ok: true };
+		},
+
+		async steer(runId, text) {
+			const trimmed = text.trim();
+			if (!trimmed) return fail("subagent.invalid_steer", "纠偏指令不能为空");
+			const known = Object.values(state.subagentsByConversation)
+				.flat()
+				.find((run) => run.id === runId);
+			if (!known) return fail("subagent.not_found", `没有这个子代理：${runId}`);
+			if (externalInterrupts.has(runId)) {
+				return fail("subagent.steer_unsupported", "当前引擎不支持对运行中的子代理单独纠偏（可在 Pi 引擎中使用）");
+			}
+			const port = options.engine.subagents;
+			if (!port?.steer) {
+				return fail(
+					"subagent.steer_unsupported",
+					"当前引擎不支持对运行中的子代理单独纠偏（可在 Pi 引擎中使用）",
+				);
+			}
+			if (known.status !== "running") {
+				return fail("subagent.not_running", "该子代理当前不在运行中，无法纠偏");
+			}
+			try {
+				await port.steer(runId, trimmed);
+				return { ok: true };
+			} catch (error) {
+				return fail("subagent.steer_failed", error instanceof Error ? error.message : String(error));
+			}
 		},
 
 		async saveProfile(profile) {

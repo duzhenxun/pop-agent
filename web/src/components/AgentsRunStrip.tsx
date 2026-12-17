@@ -16,11 +16,13 @@
  * 以前只铺「最新一批（起始时间 30 秒内）」，于是模型分两波派活时（先 4 个、过会儿再 3 个）
  * 先开的那几张跑完就“不见了”，用户会以为记录被删了。要看整轮的账，就得一条不落。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { subagentBotKeyForRun } from "../botface/agent.ts";
+import { requestOpenCommandRoom } from "../commander-prefs.ts";
 import { summarizeAgentsStripHeader } from "../delegated-display.ts";
 import { useAppSelector } from "../store.ts";
 import { compact, costText, countsLabel, durationMs, isActive, totalsOf } from "../subagent-view.tsx";
-import type { SubagentRunView } from "../types.ts";
+import type { SubagentProfileView, SubagentRunView } from "../types.ts";
 import { AgentsRunCard } from "./AgentsRunCard.tsx";
 import { useT } from "../use-language.ts";
 
@@ -84,9 +86,20 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 		setOpen(localStorage.getItem(OPEN_KEY) !== "0");
 	}, [snapshot?.active.conversationId]);
 
+	const pinnedProfileMap = useMemo(() => {
+		const map = new Map<string, SubagentProfileView>();
+		for (const profile of snapshot?.subagentProfiles ?? []) {
+			map.set(profile.id, profile);
+		}
+		return map;
+	}, [snapshot?.subagentProfiles]);
+	const pinnedProfileIds = useMemo(() => new Set(pinnedProfileMap.keys()), [pinnedProfileMap]);
+	const engine = snapshot?.engine ?? "";
+
 	if (ordered.length === 0) return null;
 	const header = summarizeAgentsStripHeader(ordered);
 	const stripTitle = t(header.titleZh, header.titleEn);
+	const firstFocusBotId = ordered[0] ? subagentBotKeyForRun(ordered[0], pinnedProfileIds) : undefined;
 
 	return (
 		<section className={`agents-strip${live ? " agents-strip-live" : ""}`} aria-label={stripTitle}>
@@ -97,28 +110,9 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 					onClick={() => setOpen((value) => !value)}
 					aria-expanded={open}
 					title={
-						open ? t("收起子代理卡片", "Collapse the subagent cards") : t("展开子代理卡片", "Expand the subagent cards")
+						open ? t("收起小队卡片", "Collapse the squad cards") : t("展开小队卡片", "Expand the squad cards")
 					}
 				>
-					{header.kind !== "delegated" ? (
-						<svg
-							viewBox="0 0 16 16"
-							width="13"
-							height="13"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth={1.4}
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							aria-hidden="true"
-						>
-							<rect x="3.2" y="5.6" width="9.6" height="7.4" rx="2.2" />
-							<path d="M8 5.6V3.3" />
-							<circle cx="6" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
-							<circle cx="10" cy="8.7" r="0.7" fill="currentColor" stroke="none" />
-							<path d="M6.2 11h3.6" />
-						</svg>
-					) : null}
 					<span className="agents-strip-name">{stripTitle}</span>
 					<span className="agents-strip-count">{countsLabel(active, ordered.length)}</span>
 					<svg
@@ -134,7 +128,10 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 						<path d="m4 6.4 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
 					</svg>
 				</button>
-				<span className="agents-strip-total" title={t("统计本轮全部子代理（含已完成的）")}>
+				<span
+					className="agents-strip-total"
+					title={t("统计本轮全部队员（含已完成的）", "Totals across all squad members in this turn (including completed)")}
+				>
 					{totals.ms > 0 ? <>⏱ {durationMs(totals.ms)}</> : null}
 					{totals.tokens > 0 ? (
 						<>
@@ -144,11 +141,28 @@ export function AgentsRunStrip({ runs }: { runs: readonly SubagentRunView[] }) {
 					) : null}
 					{totals.cost > 0 ? <> · {costText(totals.cost)}</> : null}
 				</span>
+				<button
+					type="button"
+					className="agents-strip-room-btn"
+					onClick={() => requestOpenCommandRoom(firstFocusBotId)}
+					title={t("在右侧分栏展开完整的「指挥室」拓扑大屏", "Open full Command Room in right split panel")}
+				>
+					<span>{t("指挥室", "Command Room")}</span>
+					<span aria-hidden="true">↗</span>
+				</button>
 			</header>
 			{open ? (
 				<ul className="agents-strip-cards">
 					{ordered.map((run) => (
-						<AgentsRunCard key={run.id} run={run} now={now} queueHint={queuedHints.get(run.id)} />
+						<AgentsRunCard
+							key={run.id}
+							run={run}
+							now={now}
+							queueHint={queuedHints.get(run.id)}
+							engine={engine}
+							pinnedProfileIds={pinnedProfileIds}
+							pinnedProfile={pinnedProfileMap.get(run.profile)}
+						/>
 					))}
 				</ul>
 			) : null}

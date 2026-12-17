@@ -86,16 +86,16 @@ const VALID_APPBAR = new Set<string>(APPBAR_TOGGLES);
 const VALID_COMPOSER = new Set<string>(COMPOSER_TOGGLES);
 const VALID_STATUSBAR = new Set<string>(STATUSBAR_TOGGLES);
 
-/** 快照到达时调用（在 `App.tsx` 中挂载一次） */
-export function syncClientPrefsFromSnapshot(view: ClientPrefsView | null | undefined): void {
+/** 快照到达时调用（在 `App.tsx` 中挂载一次）；返回本次实际应用的字段集合（未应用则为 null） */
+export function syncClientPrefsFromSnapshot(view: ClientPrefsView | null | undefined): Set<string> | null {
 	if (!view) {
 		if (lastAppliedRev === null) lastAppliedRev = readStoredRev();
-		return;
+		return null;
 	}
 	if (lastAppliedRev === null) lastAppliedRev = readStoredRev();
 
 	const keys = selectClientPrefsKeysToApply(lastAppliedRev, view);
-	if (!keys) return;
+	if (!keys) return null;
 
 	lastAppliedRev = view.rev;
 	saveStoredRev(view.rev);
@@ -202,6 +202,7 @@ export function syncClientPrefsFromSnapshot(view: ClientPrefsView | null | undef
 		}
 		writeShortcuts(next);
 	}
+	return keys;
 }
 
 /** 测试用：重置内存修订基线 */

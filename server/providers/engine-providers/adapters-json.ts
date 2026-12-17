@@ -3,16 +3,20 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	displayPath,
+	envVarNameFor,
 	maskKey,
 	readJsonObject,
 	writeJsonAtomic,
 } from "./helpers.js";
+import { readFreehandChatGptAuth, readFreehandChatGptModels } from "../../engine/freehand-config.js";
 import type {
 	EngineProviderAdapter,
 	EngineProviderApi,
 	EngineProviderInput,
 	EngineProviderModel,
 	EngineProviderRecord,
+	PiImportCandidate,
+	PiImportPlan,
 } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -127,12 +131,26 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 			if (input.previousId && input.previousId !== input.id) {
 				delete provMap[input.previousId];
 			}
-			const nextOpts: Record<string, unknown> = { ...prevOpts, baseURL: input.baseUrl };
+			const nextOpts: Record<string, unknown> = { ...prevOpts };
+			if (input.baseUrl && !/\{[^}]+\}/.test(input.baseUrl)) {
+				nextOpts.baseURL = input.baseUrl;
+			} else if (input.useBuiltinCatalog) {
+				delete nextOpts.baseURL;
+			}
 			if (apiKey) nextOpts.apiKey = apiKey;
+
+			const nativeNpm =
+				input.useBuiltinCatalog && input.id === "google-vertex"
+					? "@ai-sdk/google-vertex"
+					: input.useBuiltinCatalog && input.id === "google"
+						? "@ai-sdk/google"
+						: input.api === "anthropic-messages"
+							? "@ai-sdk/anthropic"
+							: "@ai-sdk/openai-compatible";
 
 			provMap[input.id] = {
 				...prevEntry,
-				npm: input.api === "anthropic-messages" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible",
+				npm: nativeNpm,
 				name: input.name ?? input.id,
 				options: nextOpts,
 				models: modelsObj,
@@ -181,6 +199,63 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 			const entry = provMap[providerId] && typeof provMap[providerId] === "object" ? (provMap[providerId] as Record<string, unknown>) : {};
 			const opts = entry.options && typeof entry.options === "object" ? (entry.options as Record<string, unknown>) : {};
 			return typeof opts.apiKey === "string" && opts.apiKey.trim() !== "" ? opts.apiKey.trim() : undefined;
+		},
+
+		resolvePiImport(source: PiImportCandidate): PiImportPlan {
+			if (source.isOAuth) {
+				return {
+					importable: false,
+					...(source.api ? { rawApi: source.api } : {}),
+					blockedReason: "OAuth 订阅凭据无法导出为静态 API Key，请在 Opencode 中原生登录或填写独立 Key",
+					blockedReasonEn: "OAuth subscription tokens cannot be exported as a static API key.",
+				};
+			}
+			if (source.id === "google" || source.api === "google-generative-ai") {
+				return {
+					importable: true,
+					targetId: "google",
+					api: "openai-completions",
+					baseUrl: source.baseUrl,
+					useBuiltinCatalog: true,
+					modeBadge: "Opencode 原生 @ai-sdk/google",
+					modeBadgeEn: "Opencode native @ai-sdk/google",
+				};
+			}
+			if (source.id === "google-vertex" || source.api === "google-vertex") {
+				return {
+					importable: true,
+					targetId: "google-vertex",
+					api: "openai-completions",
+					baseUrl: "",
+					useBuiltinCatalog: true,
+					modeBadge: "Opencode 原生 @ai-sdk/google-vertex",
+					modeBadgeEn: "Opencode native @ai-sdk/google-vertex",
+				};
+			}
+			const raw = (source.api ?? "").trim();
+			if (raw === "anthropic-messages" || raw === "anthropic") {
+				return { importable: true, api: "anthropic-messages", baseUrl: source.baseUrl };
+			}
+			if (raw === "" || raw === "openai-completions" || raw === "openai-responses" || raw === "responses") {
+				if (/\{[^}]+\}/.test(source.baseUrl)) {
+					return {
+						importable: false,
+						blockedReason: "Base URL 含未展开占位符，请切换到「自己输入」填写具体端点",
+						blockedReasonEn: "Base URL contains an unresolved placeholder.",
+					};
+				}
+				return {
+					importable: true,
+					api: raw === "openai-responses" || raw === "responses" ? "openai-responses" : "openai-completions",
+					baseUrl: source.baseUrl,
+				};
+			}
+			return {
+				importable: false,
+				rawApi: raw,
+				blockedReason: `Opencode 未内置协议「${raw}」，无法直接导入`,
+				blockedReasonEn: `Opencode does not include built-in support for protocol "${raw}".`,
+			};
 		},
 	};
 }
@@ -697,6 +772,381 @@ export function createClineProviderAdapter(options: { home?: string } = {}): Eng
 			const sec = readJsonObject(secretsFile);
 			const raw = providerId === "anthropic" ? sec.apiKey : sec.openAiApiKey;
 			return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------
+// 5. FreeHand（纯原生读写 `~/.freehand/config.json` 与 `~/.freehand/auth.json`）
+// ---------------------------------------------------------------------------
+
+function freehandProviderToApi(raw: unknown): EngineProviderApi {
+	if (raw === "anthropic") return "anthropic-messages";
+	if (raw === "openai-chat") return "openai-completions";
+	return "openai-responses";
+}
+
+function apiToFreehandProvider(api: EngineProviderApi | undefined): "openai-responses" | "anthropic" | "openai-chat" {
+	if (api === "anthropic-messages") return "anthropic";
+	if (api === "openai-completions") return "openai-chat";
+	return "openai-responses";
+}
+
+function freehandDefaultBaseUrl(fhProvider: string): string {
+	return fhProvider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1";
+}
+
+function freehandDefaultKeyEnv(fhProvider: string, providerId: string): string {
+	if (fhProvider === "anthropic") return "ANTHROPIC_API_KEY";
+	if (fhProvider === "openai-responses") return "OPENAI_API_KEY";
+	if (providerId === "openai" || providerId === "openai-chat") return "OPENAI_API_KEY";
+	return envVarNameFor("freehand", providerId);
+}
+
+function readFreehandApiKeys(authFile: string): Record<string, string> {
+	const auth = readJsonObject(authFile);
+	const raw = auth.api_keys;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof v === "string" && v.trim() !== "") out[k] = v.trim();
+	}
+	return out;
+}
+
+export function createFreehandProviderAdapter(options: { home?: string; freehandHome?: string | null } = {}): EngineProviderAdapter {
+	const home = options.home ?? homedir();
+	const freehandDir = options.freehandHome?.trim() || process.env.FREEHAND_HOME?.trim() || join(home, ".freehand");
+	const configFile = join(freehandDir, "config.json");
+	const authFile = join(freehandDir, "auth.json");
+	const modelsFile = join(freehandDir, "models.json");
+
+	const buildRecord = (
+		id: string,
+		name: string | undefined,
+		cfg: Record<string, unknown>,
+		rawModels: unknown,
+		apiKeys: Record<string, string>,
+		active: boolean,
+	): EngineProviderRecord => {
+		const fhProv = typeof cfg.provider === "string" && cfg.provider.trim() ? cfg.provider.trim() : "openai-responses";
+		const api = freehandProviderToApi(fhProv);
+		const baseUrl =
+			typeof cfg.api_base === "string" && cfg.api_base.trim() ? cfg.api_base.trim() : freehandDefaultBaseUrl(fhProv);
+		const keyEnv =
+			typeof cfg.api_key_env === "string" && cfg.api_key_env.trim()
+				? cfg.api_key_env.trim()
+				: freehandDefaultKeyEnv(fhProv, id);
+		const savedKey = apiKeys[keyEnv] ?? process.env[keyEnv] ?? "";
+		const modelId = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
+		const models: EngineProviderModel[] = [];
+		const seen = new Set<string>();
+		const pushModel = (value: unknown) => {
+			if (typeof value !== "string") return;
+			const trimmed = value.trim();
+			if (!trimmed || seen.has(trimmed)) return;
+			seen.add(trimmed);
+			models.push({ id: trimmed });
+		};
+		if (Array.isArray(rawModels)) {
+			for (const item of rawModels) pushModel(item);
+		}
+		pushModel(modelId);
+		return {
+			id,
+			name: name && name.trim() ? name.trim() : id,
+			api,
+			baseUrl,
+			hasKey: savedKey.trim() !== "",
+			keyHint: maskKey(savedKey),
+			apiKeyEnv: keyEnv,
+			models,
+			active,
+			source: "native",
+		};
+	};
+
+	const syncTopLevel = (doc: Record<string, unknown>, connCfg: Record<string, unknown>): void => {
+		const keys = ["provider", "model", "api_base", "api_key_env", "auth"] as const;
+		for (const k of keys) {
+			if (connCfg[k] !== undefined && connCfg[k] !== "") doc[k] = connCfg[k];
+			else delete doc[k];
+		}
+	};
+
+	return {
+		engine: "freehand",
+		editable: true,
+		configPath: () => displayPath(configFile),
+		note: "FreeHand 本身无独立账号，直接读写 ~/.freehand/config.json 与 auth.json：用 API Key / 第三方服务商直接点下方「新增服务商」或「一键导入」即可；用 ChatGPT Plus/Pro 订阅再点右上角登录。",
+		noteEn:
+			"FreeHand has no separate account and uses ~/.freehand/config.json & auth.json directly: use Add Provider / Import below for API keys, or Sign in with ChatGPT for a ChatGPT Plus/Pro subscription.",
+		loginCommand: "freehand login",
+		loginLabel: "ChatGPT 订阅登录",
+		loginLabelEn: "Sign in with ChatGPT",
+		needsReloadOnChange: true,
+
+		async list() {
+			const doc = readJsonObject(configFile);
+			const apiKeys = readFreehandApiKeys(authFile);
+			const chatgpt = readFreehandChatGptAuth(authFile);
+			const providers: EngineProviderRecord[] = [];
+			const connections =
+				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
+					? (doc.connections as Record<string, unknown>)
+					: null;
+			const activeId = typeof doc.active_connection === "string" ? doc.active_connection : "";
+
+			let hasChatGptConn = false;
+			if (connections !== null) {
+				for (const [id, rawEntry] of Object.entries(connections)) {
+					if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+					const entry = rawEntry as { name?: unknown; config?: unknown; models?: unknown };
+					const cfg =
+						entry.config && typeof entry.config === "object" && !Array.isArray(entry.config)
+							? (entry.config as Record<string, unknown>)
+							: {};
+					if (id === "chatgpt" || cfg.auth === "chatgpt") {
+						hasChatGptConn = true;
+						const models = [...new Set([...(Array.isArray(entry.models) ? entry.models : []), ...readFreehandChatGptModels(modelsFile)])];
+						const rec = buildRecord(id, typeof entry.name === "string" ? entry.name : id, cfg, models, apiKeys, id === activeId);
+						if (chatgpt.signedIn) {
+							rec.hasKey = true;
+							rec.keyHint = chatgpt.email ? `ChatGPT · ${chatgpt.email}` : "ChatGPT OAuth";
+						}
+						providers.push(rec);
+						continue;
+					}
+					providers.push(
+						buildRecord(id, typeof entry.name === "string" ? entry.name : id, cfg, entry.models, apiKeys, id === activeId),
+					);
+				}
+			} else if (doc.provider || doc.api_base || doc.model || doc.api_key_env || Object.keys(apiKeys).length > 0) {
+				const fhProv = typeof doc.provider === "string" && doc.provider.trim() ? doc.provider.trim() : "openai-responses";
+				const id = fhProv === "anthropic" ? "anthropic" : fhProv === "openai-chat" ? "openai-chat" : "openai";
+				providers.push(buildRecord(id, id, doc, undefined, apiKeys, true));
+			}
+
+			if (chatgpt.signedIn && !hasChatGptConn) {
+				const chatgptModels = readFreehandChatGptModels(modelsFile).map((id) => ({ id }));
+				const isChatGptActive =
+					(!doc.provider || doc.provider === "openai-responses") &&
+					(doc.auth === "chatgpt" || (!doc.api_base && !doc.api_key_env));
+				providers.unshift({
+					id: "chatgpt",
+					name: chatgpt.email ? `ChatGPT (${chatgpt.email})` : "ChatGPT",
+					api: "openai-responses",
+					baseUrl: "https://api.openai.com/v1",
+					hasKey: true,
+					keyHint: "ChatGPT OAuth",
+					models: chatgptModels,
+					active: isChatGptActive,
+					source: "native",
+				});
+			}
+
+			const defaultModel = typeof doc.model === "string" && doc.model.trim() ? doc.model.trim() : null;
+			return { providers, defaultModel };
+		},
+
+		async upsert(input: EngineProviderInput) {
+			const doc = readJsonObject(configFile);
+			const fhProv = apiToFreehandProvider(input.api);
+			const keyEnv = input.apiKeyEnv?.trim() || freehandDefaultKeyEnv(fhProv, input.id);
+			const chosen = input.defaultModelId ?? input.models[0]?.id ?? "";
+
+			const connections =
+				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
+					? { ...(doc.connections as Record<string, unknown>) }
+					: {};
+			if (input.previousId && input.previousId !== input.id) {
+				delete connections[input.previousId];
+				if (doc.active_connection === input.previousId) doc.active_connection = input.id;
+			}
+
+			const modelIds = [...new Set(input.models.map((m) => m.id.trim()).filter(Boolean))];
+			if (chosen && !modelIds.includes(chosen)) modelIds.unshift(chosen);
+			const connConfig: Record<string, unknown> = {
+				provider: fhProv,
+				api_base: input.baseUrl,
+				api_key_env: keyEnv,
+				auth: "api_key",
+				...(chosen ? { model: chosen } : {}),
+			};
+			connections[input.id] = {
+				name: input.name?.trim() || input.id,
+				...(modelIds.length > 0 ? { models: modelIds } : {}),
+				config: connConfig,
+			};
+			doc.connections = connections;
+
+			const shouldActivate =
+				input.setAsDefault === true ||
+				!doc.active_connection ||
+				doc.active_connection === input.id;
+			if (shouldActivate) {
+				doc.active_connection = input.id;
+				syncTopLevel(doc, connConfig);
+			}
+			writeJsonAtomic(configFile, doc);
+
+			if (input.apiKey) {
+				const auth = readJsonObject(authFile);
+				const apiKeys =
+					auth.api_keys && typeof auth.api_keys === "object" && !Array.isArray(auth.api_keys)
+						? { ...(auth.api_keys as Record<string, unknown>) }
+						: {};
+				apiKeys[keyEnv] = input.apiKey;
+				auth.api_keys = apiKeys;
+				writeJsonAtomic(authFile, auth, 0o600);
+			}
+		},
+
+		async remove(providerId: string) {
+			if (!existsSync(configFile)) return false;
+			const doc = readJsonObject(configFile);
+			const connections =
+				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
+					? { ...(doc.connections as Record<string, unknown>) }
+					: null;
+			if (connections && providerId in connections) {
+				const removedEntry = connections[providerId] as { config?: Record<string, unknown> } | undefined;
+				const removedEnv =
+					typeof removedEntry?.config?.api_key_env === "string" ? removedEntry.config.api_key_env.trim() : "";
+				delete connections[providerId];
+				doc.connections = connections;
+				if (doc.active_connection === providerId) {
+					const remainingIds = Object.keys(connections);
+					const nextId = remainingIds[0];
+					if (nextId) {
+						doc.active_connection = nextId;
+						const nextEntry = connections[nextId] as { config?: Record<string, unknown> } | undefined;
+						if (nextEntry?.config) syncTopLevel(doc, nextEntry.config);
+					} else {
+						delete doc.active_connection;
+						syncTopLevel(doc, {});
+					}
+				}
+				writeJsonAtomic(configFile, doc);
+				const stillUsed =
+					removedEnv !== "" &&
+					Object.values(connections).some((entry) => {
+						const cfg = (entry as { config?: Record<string, unknown> } | undefined)?.config;
+						return typeof cfg?.api_key_env === "string" && cfg.api_key_env.trim() === removedEnv;
+					});
+				if (removedEnv && !stillUsed && existsSync(authFile)) {
+					const auth = readJsonObject(authFile);
+					if (auth.api_keys && typeof auth.api_keys === "object" && !Array.isArray(auth.api_keys)) {
+						const nextKeys = { ...(auth.api_keys as Record<string, unknown>) };
+						if (removedEnv in nextKeys) {
+							delete nextKeys[removedEnv];
+							auth.api_keys = nextKeys;
+							writeJsonAtomic(authFile, auth, 0o600);
+						}
+					}
+				}
+				return true;
+			}
+			const hadFlat = Boolean(doc.provider || doc.api_base || doc.model || doc.api_key_env);
+			if (!hadFlat) return false;
+			syncTopLevel(doc, {});
+			writeJsonAtomic(configFile, doc);
+			return true;
+		},
+
+		async setDefaultModel(providerId: string, modelId: string) {
+			const doc = readJsonObject(configFile);
+			const connections =
+				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
+					? { ...(doc.connections as Record<string, unknown>) }
+					: null;
+			if (connections && providerId in connections) {
+				const entry = connections[providerId] as { name?: string; models?: unknown; config?: Record<string, unknown> };
+				const existingModels = Array.isArray(entry?.models)
+					? entry.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+					: [];
+				const nextModels = existingModels.includes(modelId) ? existingModels : [...existingModels, modelId];
+				const nextCfg: Record<string, unknown> = { ...entry?.config, model: modelId };
+				connections[providerId] = { name: entry?.name || providerId, models: nextModels, config: nextCfg };
+				doc.connections = connections;
+				doc.active_connection = providerId;
+				syncTopLevel(doc, nextCfg);
+			} else {
+				doc.model = modelId;
+			}
+			writeJsonAtomic(configFile, doc);
+		},
+
+		async readSecretKey(providerId: string) {
+			const doc = readJsonObject(configFile);
+			const apiKeys = readFreehandApiKeys(authFile);
+			const connections =
+				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
+					? (doc.connections as Record<string, unknown>)
+					: null;
+			const entry = connections?.[providerId] as { config?: Record<string, unknown> } | undefined;
+			const cfg = entry?.config ?? doc;
+			const fhProv = typeof cfg.provider === "string" ? cfg.provider : "openai-responses";
+			const keyEnv =
+				typeof cfg.api_key_env === "string" && cfg.api_key_env.trim()
+					? cfg.api_key_env.trim()
+					: freehandDefaultKeyEnv(fhProv, providerId);
+			const raw = apiKeys[keyEnv] ?? process.env[keyEnv];
+			return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
+		},
+
+		resolvePiImport(source: PiImportCandidate): PiImportPlan {
+			if (source.isOAuth) {
+				return {
+					importable: false,
+					...(source.api ? { rawApi: source.api } : {}),
+					blockedReason: "OAuth 订阅凭据无法导出为静态 API Key，请在 FreeHand 中原生登录或填写独立 Key",
+					blockedReasonEn: "OAuth subscription tokens cannot be exported as a static API key.",
+				};
+			}
+			const raw = (source.api ?? "").trim();
+			if (raw === "google-generative-ai" || source.id === "google") {
+				return {
+					importable: true,
+					targetId: "gemini",
+					api: "openai-completions",
+					baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+					modeBadge: "适配 FreeHand Gemini 端点",
+					modeBadgeEn: "Adapted to FreeHand Gemini endpoint",
+				};
+			}
+			if (raw === "google-vertex" || source.id === "google-vertex") {
+				return {
+					importable: false,
+					rawApi: raw || "google-vertex",
+					blockedReason: "FreeHand 的 Vertex AI 仅支持 gcloud 账号登录（freehand login vertex），不支持导入 Vertex API Key",
+					blockedReasonEn: "FreeHand Vertex AI uses gcloud sign-in (`freehand login vertex`), not a Vertex API key.",
+				};
+			}
+			if (/\{[^}]+\}/.test(source.baseUrl)) {
+				return {
+					importable: false,
+					...(raw ? { rawApi: raw } : {}),
+					blockedReason: "Base URL 含未展开占位符，请切换到「自己输入」填写具体端点",
+					blockedReasonEn: "Base URL contains an unresolved placeholder.",
+				};
+			}
+			if (raw === "anthropic-messages" || raw === "anthropic") {
+				return { importable: true, api: "anthropic-messages", baseUrl: source.baseUrl };
+			}
+			if (raw === "" || raw === "openai-completions" || raw === "openai-responses" || raw === "responses") {
+				return {
+					importable: true,
+					api: raw === "openai-responses" || raw === "responses" ? "openai-responses" : "openai-completions",
+					baseUrl: source.baseUrl,
+				};
+			}
+			return {
+				importable: false,
+				rawApi: raw,
+				blockedReason: `FreeHand 未内置协议「${raw}」，无法直接导入`,
+				blockedReasonEn: `FreeHand does not support protocol "${raw}".`,
+			};
 		},
 	};
 }

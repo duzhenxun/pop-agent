@@ -16,6 +16,7 @@ import {
 	type CronState,
 } from "../cron.ts";
 import { engineBrandName } from "../brand.ts";
+import { selectVisibleEngines } from "../engine-order.ts";
 import { useAppSelector } from "../store.ts";
 import { showToast } from "../toast.ts";
 import { useT } from "../use-language.ts";
@@ -183,13 +184,15 @@ export function CronPanel() {
 	};
 	const jobs = data?.jobs ?? [];
 	const totalRuns = data?.runs.length ?? 0;
-	/** 设置中勾选的所有可用 Agent（与顶栏 EnginePicker / 设置页共用 `settings.enabledEngines`） */
+	/** 设置中勾选的所有可用 Agent（与顶栏 EnginePicker / 设置页共用 `settings.enabledEngines` 与排序） */
 	const enabledAgents: CronAgentOption[] = useMemo(() => {
 		const all = snapshot?.engines ?? [];
-		const allowlist = snapshot?.settings.enabledEngines ?? [];
 		if (all.length > 0) {
-			const filtered = allowlist.length > 0 ? all.filter((engine) => allowlist.includes(engine.name)) : all;
-			const list = filtered.length > 0 ? filtered : all;
+			const list = selectVisibleEngines(all, {
+				enabledEngines: snapshot?.settings.enabledEngines,
+				engineOrder: snapshot?.settings.engineOrder,
+				fallbackToAll: true,
+			});
 			return list.map((engine) => ({
 				name: engine.name,
 				label: engine.label || engineBrandName(engine.name),
@@ -199,7 +202,7 @@ export function CronPanel() {
 			name,
 			label: engineBrandName(name),
 		}));
-	}, [snapshot?.engines, snapshot?.settings.enabledEngines, data?.agents]);
+	}, [snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.settings.engineOrder, data?.agents]);
 	/** Agent 显示名：优先取快照引擎表里的全称，与顶栏切换器同一份 */
 	const agentName = (agent: string) => {
 		const matched = snapshot?.engines.find((item) => item.name === agent);

@@ -18,7 +18,7 @@ export type GenericAcpInstallCommand = {
 	command: string;
 };
 
-export type GenericAcpAgentKey = "qwen" | "kimi" | "copilot" | "grok" | "goose" | "cline";
+export type GenericAcpAgentKey = "qwen" | "kimi" | "copilot" | "grok" | "goose" | "cline" | "freehand";
 
 export type GenericAcpAgentSpec = {
 	/** 引擎唯一 key（全链路统一标识） */
@@ -237,6 +237,48 @@ export const GENERIC_ACP_AGENTS: readonly GenericAcpAgentSpec[] = [
 		globalInstructionPaths: [".cline/rules"],
 		workspaceInstructionFiles: [".clinerules", "AGENTS.md"],
 		aliases: ["cline", "cline-cli", "cline cli"],
+	},
+	{
+		key: "freehand",
+		label: "FreeHand",
+		badge: "FreeHand",
+		description: "微软研究院极简前沿代理：只给模型约 200 词运行说明与一个 bash 工具，由模型自主管理上下文与执行节奏，支持原生 ACP 与多模型服务商",
+		descriptionEn:
+			"Microsoft Research's minimalist frontier harness: gives the model ~200 words of context and a single bash tool with self-managed memory, native ACP, and multi-provider support",
+		bins: ["freehand"],
+		binEnv: "POP_AGENT_FREEHAND_BIN",
+		acpArgs: ["acp"],
+		packages: [],
+		commands: [
+			{
+				label: "官方安装脚本（macOS / Linux，自动配置 uv 与 Python）",
+				labelEn: "Official installer (macOS / Linux, installs uv & Python)",
+				command: "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
+			},
+			{
+				label: "uv tool 安装（PyPI，推荐已装 uv）",
+				labelEn: "Install via uv tool (PyPI)",
+				command: "uv tool install freehand-ai",
+			},
+			{
+				label: "pip 安装（PyPI，需 Python 3.10+）",
+				labelEn: "Install via pip (PyPI, Python 3.10+)",
+				command: "pip install freehand-ai",
+			},
+		],
+		uninstallCommand:
+			'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; if command -v uv >/dev/null 2>&1 && uv tool list 2>/dev/null | grep -q \'^freehand-ai \'; then uv tool uninstall freehand-ai; elif command -v pipx >/dev/null 2>&1 && pipx list --short 2>/dev/null | grep -q \'^freehand-ai \'; then pipx uninstall freehand-ai; elif command -v pip3 >/dev/null 2>&1 && pip3 show freehand-ai >/dev/null 2>&1; then pip3 uninstall -y freehand-ai; else pip uninstall -y freehand-ai; fi',
+		guide: [
+			"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh（macOS / Linux 官方脚本）",
+			"uv tool install freehand-ai 或 pip install freehand-ai（PyPI，需 Python 3.10+）",
+		],
+		docsUrl: "https://github.com/microsoft/FreeHand/blob/main/README.zh-CN.md",
+		afterInstall: "FreeHand 无独立账号：装好后可在「模型」面板直接添加或一键导入 API 服务商，也可在终端运行 freehand login 登录 ChatGPT 订阅（或 freehand login copilot / anthropic / deepseek）",
+		afterInstallEn:
+			"FreeHand has no separate account: add or import any API provider in the Models panel, or run `freehand login` for ChatGPT (or `freehand login copilot` / `anthropic` / `deepseek`).",
+		globalInstructionPaths: [".freehand/AGENTS.md"],
+		workspaceInstructionFiles: ["AGENTS.md"],
+		aliases: ["freehand", "freehand-ai", "freehand ai", "microsoft freehand", "ms freehand"],
 	},
 ];
 

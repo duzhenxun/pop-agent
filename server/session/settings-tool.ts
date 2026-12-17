@@ -260,6 +260,7 @@ export const SETTINGS_SCHEMA_META = {
 	sections: SETTINGS_SECTIONS.filter((s) => s !== "all"),
 	agents: {
 		enabledEngines: "允许显示的 Agent 引擎 id 列表（空数组 [] 表示全部显示）；也支持增量字段 enableEngines / disableEngines",
+		engineOrder: "Agent 引擎显示顺序（引擎 id 数组，空数组 [] 表示恢复默认顺序）",
 	},
 	theme: {
 		theme: THEME_OPTIONS,
@@ -316,7 +317,7 @@ export const SETTINGS_TOOL_DESCRIPTION = [
 	"- `set`：按 `patch` 对象部分更新任意设置项（未传的项保持原样），返回精确的「改前 → 改后」明细。",
 	"- `reset`：把指定 `section`（或 `all`）恢复为出厂默认值。",
 	"常用字段示例（放在 `patch` 中）：",
-	"- Agent：`enabledEngines`（[] = 全部）、`enableEngines`、`disableEngines`",
+	"- Agent：`enabledEngines`（[] = 全部）、`enableEngines`、`disableEngines`、`engineOrder`（显示顺序，[] = 默认）",
 	"- 主题：`theme`（light / light-warm / light-cool / dark / dark-night / dark-warm / dark-vscode，支持中文如「深色」「暖纸」「摩卡」「北境」）",
 	"- 语言：`language`（zh / en）",
 	"- 外观：`chatPx`（2–50 双数，预设 12/14/20/30）、`projectPx` / `sessionPx`（2–30 双数）、`terminalFontPx`（8–24）、`chatWidthPx`（0=满宽 或 360–2400，支持 narrow/normal/wide/full）、`chatImageMaxWidth`（0=原尺寸 或 160–1200）",
@@ -346,6 +347,7 @@ export const SETTINGS_TOOL_JSON_SCHEMA: Record<string, unknown> = {
 				enabledEngines: { type: "array", items: { type: "string" } },
 				enableEngines: { type: "array", items: { type: "string" } },
 				disableEngines: { type: "array", items: { type: "string" } },
+				engineOrder: { type: "array", items: { type: "string" } },
 				theme: { type: "string" },
 				language: { type: "string" },
 				chatPx: { type: "number" },
@@ -506,8 +508,24 @@ function extractPatchObject(params: SettingsActionParams): Record<string, unknow
 
 function effectiveEngines(settings: SettingsView, catalog: EngineCatalogItem[]): string[] {
 	const allNames = catalog.map((e) => e.name);
-	if (settings.enabledEngines.length === 0) return allNames;
-	return settings.enabledEngines.filter((name) => allNames.length === 0 || allNames.includes(name));
+	const baseNames =
+		settings.enabledEngines.length === 0
+			? allNames
+			: settings.enabledEngines.filter((name) => allNames.length === 0 || allNames.includes(name));
+	const explicitOrder = settings.engineOrder ?? [];
+	if (explicitOrder.length === 0) return baseNames;
+	const rank = new Map<string, number>();
+	explicitOrder.forEach((name, idx) => {
+		if (!rank.has(name)) rank.set(name, idx);
+	});
+	return [...baseNames].sort((a, b) => {
+		const ra = rank.get(a);
+		const rb = rank.get(b);
+		if (ra !== undefined && rb !== undefined) return ra - rb;
+		if (ra !== undefined) return -1;
+		if (rb !== undefined) return 1;
+		return 0;
+	});
 }
 
 function formatReadReport(settings: SettingsView, catalog: EngineCatalogItem[], section: SettingsSection): string {
@@ -526,6 +544,9 @@ function formatReadReport(settings: SettingsView, catalog: EngineCatalogItem[], 
 			[
 				"【Agent】",
 				`- 当前启用：${settings.enabledEngines.length === 0 ? "全部" : enabled.join("、")}`,
+				...(settings.engineOrder && settings.engineOrder.length > 0
+					? [`- 显示顺序：${settings.engineOrder.join("、")}`]
+					: []),
 				`- 全部可选：${allList}`,
 			].join("\n"),
 		);
@@ -544,7 +565,7 @@ function formatReadReport(settings: SettingsView, catalog: EngineCatalogItem[], 
 		blocks.push(
 			[
 				"【语言】",
-				`- 当前语言：${cp?.language ?? "跟随浏览器/本机偏好（zh / en）"}`,
+				`- 当前语言：${cp?.language ?? settings.uiLanguage ?? "跟随浏览器/本机偏好（zh / en）"}`,
 			].join("\n"),
 		);
 	}
@@ -617,6 +638,7 @@ function buildResetPatch(
 
 	if (inc("agents")) {
 		settingsPatch.enabledEngines = [...DEFAULT_ENABLED_ENGINES];
+		settingsPatch.engineOrder = [];
 		changes.push(`可用 Agent：已恢复默认（${DEFAULT_ENABLED_ENGINES.join("、")}）`);
 	}
 	if (inc("theme")) {
@@ -626,6 +648,7 @@ function buildResetPatch(
 	}
 	if (inc("language")) {
 		nextCp.language = CLIENT_PREFS_DEFAULTS.language;
+		settingsPatch.uiLanguage = CLIENT_PREFS_DEFAULTS.language;
 		touchedKeys.push("language");
 		changes.push(`语言：已恢复默认（${CLIENT_PREFS_DEFAULTS.language}）`);
 	}
@@ -756,8 +779,29 @@ export async function executeSettingsAction(
 	const errors: string[] = [];
 	const diffs: string[] = [];
 
-	// --- 1. Agent 白名单 ---
+	// --- 1. Agent 白名单与显示顺序 ---
 	const allEngineNames = catalog.map((e) => e.name);
+	if ("engineOrder" in rawPatch) {
+		const rawOrder = rawPatch.engineOrder;
+		if (rawOrder === "default" || (Array.isArray(rawOrder) && rawOrder.length === 0)) {
+			settingsPatch.engineOrder = [];
+		} else if (Array.isArray(rawOrder)) {
+			const resolvedOrder: string[] = [];
+			for (const item of rawOrder) {
+				if (typeof item !== "string") continue;
+				const matched = resolveEngineName(item, catalog);
+				if (!matched) errors.push(`未知引擎：${item}`);
+				else if (!resolvedOrder.includes(matched)) resolvedOrder.push(matched);
+			}
+			if (resolvedOrder.length === 0) {
+				errors.push("engineOrder 至少需要包含一个有效引擎名称（或传空数组 [] 恢复默认）");
+			} else {
+				settingsPatch.engineOrder = resolvedOrder;
+			}
+		} else {
+			errors.push("engineOrder 必须是引擎名称数组（空数组表示恢复默认顺序）");
+		}
+	}
 	if ("enabledEngines" in rawPatch) {
 		const rawVal = rawPatch.enabledEngines;
 		if (rawVal === "all" || (Array.isArray(rawVal) && rawVal.length === 0)) {
@@ -775,6 +819,19 @@ export async function executeSettingsAction(
 			} else {
 				const allSelected = allEngineNames.length > 0 && allEngineNames.every((n) => resolved.includes(n));
 				settingsPatch.enabledEngines = allSelected ? [] : resolved;
+				// 未单独传 engineOrder 时，若全选顺序不同于注册表顺序或原本已有 engineOrder，同步保留本次指定顺序
+				if (!("engineOrder" in rawPatch)) {
+					const hasCustomAllOrder =
+						allSelected && resolved.some((name, idx) => name !== allEngineNames[idx]);
+					if (hasCustomAllOrder) {
+						settingsPatch.engineOrder = resolved;
+					} else if (before.engineOrder && before.engineOrder.length > 0) {
+						settingsPatch.engineOrder = [
+							...resolved,
+							...before.engineOrder.filter((n) => !resolved.includes(n)),
+						];
+					}
+				}
 			}
 		} else {
 			errors.push("enabledEngines 必须是引擎名称数组（空数组表示全部启用）");
@@ -800,9 +857,16 @@ export async function executeSettingsAction(
 		if (currentSet.size === 0) {
 			errors.push("至少需要保留一个可用的 Agent 引擎");
 		} else {
-			const list = [...currentSet];
+			const orderBase = settingsPatch.engineOrder ?? before.engineOrder ?? [];
+			const orderedList =
+				orderBase.length > 0
+					? [
+							...orderBase.filter((n) => currentSet.has(n)),
+							...[...currentSet].filter((n) => !orderBase.includes(n)),
+						]
+					: [...currentSet];
 			const allSelected = allEngineNames.length > 0 && allEngineNames.every((n) => currentSet.has(n));
-			settingsPatch.enabledEngines = allSelected ? [] : list;
+			settingsPatch.enabledEngines = allSelected ? [] : orderedList;
 		}
 	}
 
@@ -854,7 +918,10 @@ export async function executeSettingsAction(
 	if ("language" in rawPatch) {
 		const parsed = parseLanguageValue(rawPatch.language);
 		if (!parsed) errors.push(`未知语言：${String(rawPatch.language)}（可选：zh / en）`);
-		else cpPatch.language = parsed;
+		else {
+			cpPatch.language = parsed;
+			settingsPatch.uiLanguage = parsed;
+		}
 	}
 	if ("chatWidthPx" in rawPatch) {
 		const parsed = parseChatWidthValue(rawPatch.chatWidthPx);
@@ -950,6 +1017,11 @@ export async function executeSettingsAction(
 		const prev = before.enabledEngines.length === 0 ? "全部" : before.enabledEngines.join("、");
 		const next = after.enabledEngines.length === 0 ? "全部" : after.enabledEngines.join("、");
 		diffs.push(`可用 Agent：${prev} → ${next}`);
+	}
+	if ("engineOrder" in settingsPatch) {
+		const prev = before.engineOrder && before.engineOrder.length > 0 ? before.engineOrder.join("、") : "默认";
+		const next = after.engineOrder && after.engineOrder.length > 0 ? after.engineOrder.join("、") : "默认";
+		diffs.push(`引擎显示顺序：${prev} → ${next}`);
 	}
 	if ("thinkCount" in settingsPatch) {
 		diffs.push(`想想条数：${before.thinkCount} → ${after.thinkCount}`);

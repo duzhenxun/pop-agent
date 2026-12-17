@@ -363,6 +363,8 @@ export const EN: Record<string, string> = {
 		"Block's extensible open-source agent: excels at MCP toolchains, local automation recipes, and vendor-neutral multi-provider setups",
 	"开源自主规划代理：强在分步拆解、Plan/Act 透明执行与任意模型接入，每步变更清晰可控，深受开源社区信赖":
 		"Open-source autonomous planner: excels at transparent step-by-step Plan/Act execution and bring-your-own-model flexibility",
+	"微软研究院极简前沿代理：只给模型约 200 词运行说明与一个 bash 工具，由模型自主管理上下文与执行节奏，支持原生 ACP 与多模型服务商":
+		"Microsoft Research's minimalist frontier harness: gives the model ~200 words of context and a single bash tool with self-managed memory, native ACP, and multi-provider support",
 	审批拦截: "Approval gate",
 	自行授权: "Self-approved",
 	模型可切: "switchable models",
@@ -481,4 +483,35 @@ export const EN: Record<string, string> = {
 		"Ask and move on: this chat is never written to disk and disappears when closed.",
 	"流程，凭据写进": "flow — credentials are written into",
 	不在: "are not",
+
+	// ---- 统一术语（引擎 / 角色 / 小队）新增键，旧键保留兼容 ----
+	引擎: "Engine",
+	可用引擎: "Enabled Engines",
+	执行引擎: "Engine",
+	当前引擎: "Current engine",
+	角色: "Roles",
+	已存角色: "Saved Roles",
+	打开角色面板: "Open Roles panel",
+	直聊: "Chat",
+	显示在左侧直聊: "Show in sidebar",
+	允许小队委派: "Allow in squad",
+	启用小队协作: "Enable Squad",
+	允许复用已存角色: "Reuse saved roles",
+	小队: "Squad",
+	小队队员: "Squad members",
+	队员: "Squad member",
+	正在派出队员: "Starting a squad member",
+	已派出队员: "Started a squad member",
+	小队委派: "Squad delegation",
+	启动小队委派失败: "Failed to start squad delegation",
+	"关掉之后小队委派工具不再暴露给模型（已存角色保留）":
+		"When off, squad delegation tools are hidden from the model (saved roles are kept)",
+	"最多同时运行几个小队队员，超出的排队": "Max squad members running at once; the rest queue",
+	"删除这个角色（内置角色可另存同名用户文件后再删，以恢复默认）":
+		"Delete this role (a built-in role can be restored by deleting the user file with the same name)",
+	"内置角色：保存会生成一个同名用户文件（可再改回来）":
+		"Built-in role: saving creates a user file with the same name (you can revert later)",
+	"指挥室：总指挥与小队实时拓扑及角色启停":
+		"Command Room: live orchestrator & squad topology and role toggles",
+	"总指挥与小队实时拓扑及角色启停": "Live orchestrator & squad topology and role toggles",
 };

@@ -54,7 +54,7 @@ export function EngineProviderAddView({
 	useEffect(() => {
 		let cancelled = false;
 		setLoadingPi(true);
-		void fetchPiImportSources().then((list) => {
+		void fetchPiImportSources(engine).then((list) => {
 			if (cancelled) return;
 			setPiSources(list);
 			setLoadingPi(false);
@@ -65,8 +65,10 @@ export function EngineProviderAddView({
 		};
 	}, [engine]);
 
+	const importableCount = piSources.filter((src) => src.importable).length;
+
 	const handleImport = async (source: PiImportSource) => {
-		if (importingId) return;
+		if (importingId || !source.importable) return;
 		setImportingId(source.id);
 		setFeedback(null);
 		const res = await importEngineProviderFromPi({
@@ -80,11 +82,13 @@ export function EngineProviderAddView({
 			return;
 		}
 		setFeedback({
-			ok: true,
-			text: t(
-				`已同步「${source.id}」到 ${engineLabel} 原生配置${summary.needsReloadOnChange ? "，正在重载引擎…" : "。"}`,
-				`Synced "${source.id}" to ${engineLabel}${summary.needsReloadOnChange ? ", reloading engine…" : "."}`,
-			),
+			ok: !res.warning,
+			text:
+				res.warning ??
+				t(
+					`已同步「${source.id}」到 ${engineLabel} 原生配置${summary.needsReloadOnChange ? "，正在重载引擎…" : "。"}`,
+					`Synced "${source.id}" to ${engineLabel}${summary.needsReloadOnChange ? ", reloading engine…" : "."}`,
+				),
 		});
 		onUpdated(res.summary, source.id);
 		if (summary.needsReloadOnChange) await onReload();
@@ -101,7 +105,7 @@ export function EngineProviderAddView({
 						className={`engine-prov-tab${tab === "pi" ? " is-on" : ""}`}
 						onClick={() => setTab("pi")}
 					>
-						{t(`从 Pi 一键导入 ${piSources.length}`, `From Pi ${piSources.length}`)}
+						{t(`从 Pi 一键导入 ${importableCount}`, `From Pi ${importableCount}`)}
 					</button>
 					<button
 						type="button"
@@ -157,13 +161,20 @@ export function EngineProviderAddView({
 						</div>
 					) : (
 						piSources.map((src) => (
-							<div className="engine-prov-pi-card" key={src.id}>
+							<div className={`engine-prov-pi-card${src.importable ? "" : " is-disabled"}`} key={src.id}>
 								<div className="engine-prov-pi-card-main">
 									<div className="engine-prov-pi-card-top">
 										<strong>{src.name}</strong>
-										<span className="engine-prov-chip">{src.api}</span>
+										<span className={`engine-prov-chip${!src.importable && src.rawApi ? " is-warn" : ""}`}>
+											{src.rawApi ?? src.api}
+										</span>
+										{src.importable && src.modeBadge ? (
+											<span className="engine-prov-chip is-ok">
+												{t(src.modeBadge, src.modeBadgeEn ?? src.modeBadge)}
+											</span>
+										) : null}
 										{src.isOAuth ? (
-											<span className="engine-prov-chip is-warn">{t("OAuth 订阅（无静态 Key）", "OAuth")}</span>
+											<span className="engine-prov-chip is-warn">{t("OAuth 订阅（无静态 Key）", "OAuth (no static key)")}</span>
 										) : src.hasKey ? (
 											<span className="engine-prov-chip is-ok">
 												{t("已配 Key", "Key set")}
@@ -177,14 +188,28 @@ export function EngineProviderAddView({
 										</span>
 									</div>
 									<div className="engine-prov-pi-url mono">{src.baseUrl}</div>
+									{!src.importable && src.blockedReason ? (
+										<div className="engine-prov-pi-reason">
+											{t(src.blockedReason, src.blockedReasonEn ?? src.blockedReason)}
+										</div>
+									) : null}
 								</div>
 								<button
 									type="button"
-									className="btn btn-tiny btn-primary"
-									disabled={importingId !== null}
+									className={`btn btn-tiny${src.importable ? " btn-primary" : ""}`}
+									disabled={!src.importable || importingId !== null}
+									title={
+										!src.importable && src.blockedReason
+											? t(src.blockedReason, src.blockedReasonEn ?? src.blockedReason)
+											: undefined
+									}
 									onClick={() => void handleImport(src)}
 								>
-									{importingId === src.id ? t("导入中…", "Importing…") : t("一键导入", "Import")}
+									{!src.importable
+										? t("不支持导入", "Unavailable")
+										: importingId === src.id
+											? t("导入中…", "Importing…")
+											: t("一键导入", "Import")}
 								</button>
 							</div>
 						))
@@ -277,7 +302,13 @@ export function EngineProviderForm({
 	}, [initial, defaultApiForEngine]);
 
 	const activeRows = modelRows.filter((row) => row.on);
-	const showEnvField = engine === "dsh" || engine === "goose" || engine === "codex" || engine === "kimi" || engine === "qwen";
+	const showEnvField =
+		engine === "dsh" ||
+		engine === "goose" ||
+		engine === "codex" ||
+		engine === "kimi" ||
+		engine === "qwen" ||
+		engine === "freehand";
 
 	const toggleRow = (targetId: string, on: boolean) => {
 		setModelRows((rows) => rows.map((row) => (row.id === targetId ? { ...row, on } : row)));
@@ -394,11 +425,12 @@ export function EngineProviderForm({
 			setFeedback({ ok: false, text: t("请填写 provider 标识（如 deepseek / openrouter）", "Enter a provider ID") });
 			return;
 		}
-		if (!trimmedUrl) {
+		const builtinMode = initial?.useBuiltinCatalog === true && trimmedUrl === "" && models.length === 0;
+		if (!builtinMode && !trimmedUrl) {
 			setFeedback({ ok: false, text: t("请填写 base url", "Enter a base URL") });
 			return;
 		}
-		if (models.length === 0) {
+		if (!builtinMode && models.length === 0) {
 			setFeedback({ ok: false, text: t("请至少勾选或添加一个模型 ID", "Tick or add at least one model ID") });
 			return;
 		}
@@ -414,6 +446,7 @@ export function EngineProviderForm({
 			models,
 			setAsDefault,
 			defaultModelId: models[0]?.id,
+			...(builtinMode ? { useBuiltinCatalog: true } : {}),
 		});
 		if (!res.ok) {
 			setFeedback({ ok: false, text: res.message });

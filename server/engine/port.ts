@@ -144,6 +144,17 @@ export type EngineSessionOptions = {
 	 */
 	readOnly?: boolean;
 	/**
+	 * 归属到指定常驻 Bot：SwitchableEngine 据此将该会话透明路由到常驻独立 `botEngine`，
+	 * 落盘在独立的 `bot-sessions` 目录，不受顶栏主引擎切换影响。
+	 */
+	botId?: string;
+	/**
+	 * 审批归属会话 ID：群聊发言用临时 `execSessionId` 在 `botEngine` 上执行时，
+	 * 必须把审批归属映射回外层群会话 ID，才能读取该群的审批模式（默认放行 / 询问）
+	 * 并在群中断或结束时准确收尾挂起弹窗。
+	 */
+	approvalConversationId?: string;
+	/**
 	 * 派生：新会话的初始历史 = 源会话从根到 `leafId` 的那条路径（源会话一个字不动）。
 	 *
 	 * 为什么由引擎做：裁剪得按**引擎自己的会话树**走（entry 的 parentId 关系），
@@ -195,6 +206,7 @@ export type SubagentRequest = {
 		label: string;
 		systemPrompt: string;
 		tools: string[];
+		shape?: string;
 		model?: string;
 		thinking?: string;
 		maxTurns?: number;
@@ -210,6 +222,8 @@ export type SubagentEnginePort = {
 	start(request: SubagentRequest): Promise<{ id: string }>;
 	/** 停掉一个在跑 / 在排队的子代理（只停它） */
 	interrupt(id: string): Promise<void>;
+	/** 向运行中的单个子代理中途发送纠偏指令（Pi 原生 session.steer） */
+	steer?(id: string, text: string): Promise<void>;
 	/** 读一条运行记录（前台调用等结果前先看一眼：可能已经结束了） */
 	get(id: string): SubagentRunView | null;
 	/** 运行状态每次变化都推一遍（宿主直接投影进快照） */

@@ -8,6 +8,7 @@ import {
 	type PaletteScope,
 } from "../command-palette.ts";
 import { engineLogoSrc } from "../brand.ts";
+import { orderEngines } from "../engine-order.ts";
 import { basename, normalizeCwd } from "../path-utils.ts";
 import { sortProjects } from "../project-sort.ts";
 import { formatCombo, isMacPlatform, type ShortcutMap } from "../shortcuts.ts";
@@ -226,8 +227,13 @@ export function CommandPalette({
 			});
 		}
 
-		// 3. 引擎切换
-		for (const engine of snapshot?.engines ?? []) {
+		// 3. 引擎切换（遵循用户在「设置 → 引擎」中排好的顺序）
+		const orderedEngines = orderEngines(
+			snapshot?.engines,
+			snapshot?.settings.engineOrder,
+			snapshot?.settings.enabledEngines,
+		);
+		for (const engine of orderedEngines) {
 			const active = engine.name === snapshot?.engine;
 			items.push({
 				id: `engine:${engine.name}`,
@@ -373,8 +379,8 @@ export function CommandPalette({
 			},
 			{
 				id: "panel-agents",
-				title: t("打开子代理面板", "Open Subagents panel"),
-				keywords: "agents subagents 子代理",
+				title: t("打开角色面板", "Open Roles panel"),
+				keywords: "agents roles subagents 角色 子代理",
 				run: () => onOpenMenuPanel("agents"),
 			},
 			{

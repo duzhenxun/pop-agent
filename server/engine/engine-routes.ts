@@ -12,6 +12,9 @@
  *   2. **串行安装**：同一个前缀上并发跑 npm 会互相踩，后来的请求直接拒绝。
  */
 import type { Express } from "express";
+import { dirname } from "node:path";
+import type { EngineCapabilities, ModelOption } from "../protocol.js";
+import { appendToPath } from "../util/desktop.js";
 import { ENGINE_KEYS, ENGINE_SPECS, isEngineKey } from "./engine-specs.js";
 import { engineStatus, installEngine, type EngineStatus } from "./engine-install.js";
 import { ensurePiBundle, getLoadedPiBundle } from "./pi-loader.js";
@@ -21,15 +24,41 @@ type Logger = {
 	warn: (message: string, ctx?: Record<string, unknown>) => void;
 };
 
+export type EngineModelsLookupResult = {
+	engine: string;
+	models: ModelOption[];
+	thinkingLevels: string[];
+	capabilities: EngineCapabilities | null;
+	error?: string;
+};
+
 /** pi 也在列表里（它是默认引擎）；顺序：pi 打头，其余按注册表 */
 const ALL_ENGINES = ["pi", ...ENGINE_KEYS] as const;
 
-export function registerEngineRoutes(app: Express, options: { dataDir: string; log?: Logger }): void {
+export function registerEngineRoutes(
+	app: Express,
+	options: {
+		dataDir: string;
+		log?: Logger;
+		/** 按引擎名按需获取模型与思考档位（供 Bot 编辑器「先选引擎、再选模型」两级联动使用） */
+		listModelsForEngine?: (engineName: string, refresh: boolean) => Promise<EngineModelsLookupResult | null>;
+	},
+): void {
 	/** 正在装的引擎：同一时刻只允许一个（npm 会写同一个 prefix） */
 	let installing: string | null = null;
 
 	app.get("/api/engines", async (_request, response) => {
 		const engines = ALL_ENGINES.map((name) => engineStatus(name, { dataDir: options.dataDir }));
+		// 若用户在内嵌终端刚用 uv/install.sh 将 CLI 装到 `~/.local/bin` 等不在原进程 PATH 的目录，
+		// 顺手将其追加进当前进程 PATH，切过去时无需重启工作台即可启动子进程
+		const extraDirs = engines
+			.filter((item) => item.installed && item.path && !ENGINE_SPECS[item.name].inProcess)
+			.map((item) => dirname(item.path!))
+			.filter((dir) => dir !== "." && dir !== "");
+		if (extraDirs.length > 0) {
+			const key = process.env.PATH !== undefined ? "PATH" : process.env.Path !== undefined ? "Path" : "PATH";
+			process.env[key] = appendToPath(process.env[key], extraDirs);
+		}
 		// 用户在终端手动装好 pi 后点「我已安装，重新检测」时，顺手把本机 pi SDK 热加载进内存，免去重启
 		const piEntry = engines.find((item) => item.name === "pi");
 		if (piEntry?.installed && !getLoadedPiBundle()) {
@@ -75,6 +104,27 @@ export function registerEngineRoutes(app: Express, options: { dataDir: string; l
 			response.status(200).json({ ...outcome, status: engineStatus(name, { dataDir: options.dataDir }) });
 		} finally {
 			installing = null;
+		}
+	});
+
+	app.get("/api/engines/:name/models", async (request, response) => {
+		const name = String(request.params.name ?? "").trim().toLowerCase();
+		if (!name || !options.listModelsForEngine) {
+			response.status(404).json({ ok: false, message: `引擎模型接口未就绪：${name || "(空)"}` });
+			return;
+		}
+		const refresh = request.query.refresh === "1" || request.query.refresh === "true";
+		try {
+			const result = await options.listModelsForEngine(name, refresh);
+			if (!result) {
+				response.status(404).json({ ok: false, message: `找不到引擎：${name}` });
+				return;
+			}
+			response.json({ ok: true, ...result });
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			options.log?.warn("查询引擎模型失败", { engine: name, message });
+			response.status(502).json({ ok: false, engine: name, models: [], thinkingLevels: [], message });
 		}
 	});
 }

@@ -14,8 +14,9 @@
  * 所以按个确认、顺序跑、可随时停。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { requestAgentInstall } from "../agent-install.ts";
+import { onAgentInstallChanged, requestAgentInstall } from "../agent-install.ts";
 import {
+	deleteEngineProvider,
 	fetchEngineProviders,
 	reloadEngineAfterConfig,
 	type EngineProviderConfigSummary,
@@ -215,6 +216,16 @@ export function EngineModelsPanel(props: {
 		if (res.ok) setProviderSummary(res.summary);
 	}, [engine, reloadingEngine]);
 
+	// 终端登录（如 `freehand login` / `copilot` / `grok login`）结束后自动刷新服务商与运行模型
+	useEffect(() => {
+		if (!engine) return;
+		return onAgentInstallChanged(() => {
+			void reloadEngineAfterConfig(engine).then((res) => {
+				if (res.ok) setProviderSummary(res.summary);
+			});
+		});
+	}, [engine]);
+
 	/** 右栏看的是哪一组（`__quota__` / `__add_provider__` / `__cfg__:<id>` / 引擎运行模型分组） */
 	const [selected, setSelected] = useState<string | null>(null);
 	const quotaSelected = hasQuota && selected === QUOTA_TAB_ID;
@@ -241,6 +252,32 @@ export function EngineModelsPanel(props: {
 		quotaSelected || showingAdd || activeConfigProvider
 			? null
 			: (groups.find((group) => group.id === selected) ?? groups[0] ?? null);
+	const matchedConfigProvider =
+		providerSummary?.editable && current
+			? (providerSummary.providers.find((item) => item.id === current.id) ?? null)
+			: null;
+	const [deletingProviderId, setDeletingProviderId] = useState<string | null>(null);
+	const handleDeleteMatchedProvider = async (prov: EngineProviderRecord) => {
+		if (deletingProviderId) return;
+		if (
+			!window.confirm(
+				t(
+					`确定从 ${engineLabel} 原生配置中删除服务商「${prov.id}」吗？`,
+					`Remove provider "${prov.id}" from ${engineLabel} config?`,
+				),
+			)
+		) {
+			return;
+		}
+		setDeletingProviderId(prov.id);
+		const res = await deleteEngineProvider(engine, prov.id);
+		setDeletingProviderId(null);
+		if (res.ok) {
+			setProviderSummary(res.summary);
+			setSelected(null);
+			if (res.summary.needsReloadOnChange) await handleReloadEngine();
+		}
+	};
 	/** 左栏里展开模型的那一组（pi 的交互：点一下选中并展开，再点只收起） */
 	const [expanded, setExpanded] = useState<string | null>(null);
 	/** 整列服务商可以收起（与 pi 的左栏同一个开关） */
@@ -475,6 +512,7 @@ export function EngineModelsPanel(props: {
 
 			<div className="prov-shell engine-models" style={{ "--prov-list-width": `${listWidth}px` } as React.CSSProperties}>
 				<aside className="prov-list">
+					<div className="prov-list-scroll">
 					{hasQuota ? (
 						<div className="prov-quota-nav">
 							<button
@@ -586,7 +624,7 @@ export function EngineModelsPanel(props: {
 						</span>
 					</button>
 					<div className={`prov-list-body${listOpen ? "" : " prov-list-body-closed"}`}>
-						<div className="prov-list-scroll">
+						<div className="prov-list-items">
 							{groups.length === 0 ? (
 								<div className="side-panel-hint">
 									{t(
@@ -646,6 +684,7 @@ export function EngineModelsPanel(props: {
 								);
 							})}
 						</div>
+					</div>
 					</div>
 
 					{providerSummary?.editable ? (
@@ -727,45 +766,74 @@ export function EngineModelsPanel(props: {
 							<span className="side-panel-count">
 								{current ? current.models.length : 0} {t("个模型", "models")}
 							</span>
-							{canProbe && current && current.models.length > 0 ? (
+							{matchedConfigProvider || (canProbe && current && current.models.length > 0) ? (
 								<div className="engine-prov-head-actions">
-									<button
-										type="button"
-										className="btn btn-tiny"
-										disabled={probingModel !== null}
-										title={t(
-											"对每个模型各发一次真实请求（会消耗少量额度），测首字延迟与出字速度",
-											"Sends one real request per model (costs a little quota) and measures time-to-first-token and tokens/s",
-										)}
-										onClick={() => {
-											if (
-												!window.confirm(
-													t(
-														`会对 ${current.models.length} 个模型各发一次真实请求（消耗少量额度），继续？`,
-														`This sends one real request per model (${current.models.length} total) and spends a little quota. Continue?`,
-													),
-												)
-											)
-												return;
-											void runProbe(current.models.map((model) => model.id));
-										}}
-									>
-										{probeBatch
-											? t(
-													`测速中… ${probeBatch.done}/${probeBatch.total}`,
-													`Testing… ${probeBatch.done}/${probeBatch.total}`,
-												)
-											: t("⏱ 批量测速", "⏱ Test speed")}
-									</button>
-									{probeBatch ? (
-										<button
-											type="button"
-											className="btn btn-tiny btn-danger"
-											title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
-											onClick={() => probeAbort.current?.abort()}
-										>
-											■ {t("停止", "Stop")}
-										</button>
+									{matchedConfigProvider ? (
+										<>
+											<button
+												type="button"
+												className="btn btn-tiny"
+												onClick={() => {
+													setEditingConfigModel(null);
+													setSelected(`${CONFIG_PREFIX}${matchedConfigProvider.id}`);
+													setExpandedConfigId(matchedConfigProvider.id);
+												}}
+											>
+												{t("编辑配置", "Edit config")}
+											</button>
+											<button
+												type="button"
+												className="btn btn-tiny btn-danger"
+												disabled={deletingProviderId !== null}
+												onClick={() => void handleDeleteMatchedProvider(matchedConfigProvider)}
+											>
+												{deletingProviderId === matchedConfigProvider.id
+													? t("删除中…", "Deleting…")
+													: t("删除服务商", "Delete")}
+											</button>
+										</>
+									) : null}
+									{canProbe && current && current.models.length > 0 ? (
+										<>
+											<button
+												type="button"
+												className="btn btn-tiny"
+												disabled={probingModel !== null}
+												title={t(
+													"对每个模型各发一次真实请求（会消耗少量额度），测首字延迟与出字速度",
+													"Sends one real request per model (costs a little quota) and measures time-to-first-token and tokens/s",
+												)}
+												onClick={() => {
+													if (
+														!window.confirm(
+															t(
+																`会对 ${current.models.length} 个模型各发一次真实请求（消耗少量额度），继续？`,
+																`This sends one real request per model (${current.models.length} total) and spends a little quota. Continue?`,
+															),
+														)
+													)
+														return;
+													void runProbe(current.models.map((model) => model.id));
+												}}
+											>
+												{probeBatch
+													? t(
+															`测速中… ${probeBatch.done}/${probeBatch.total}`,
+															`Testing… ${probeBatch.done}/${probeBatch.total}`,
+														)
+													: t("⏱ 批量测速", "⏱ Test speed")}
+											</button>
+											{probeBatch ? (
+												<button
+													type="button"
+													className="btn btn-tiny btn-danger"
+													title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
+													onClick={() => probeAbort.current?.abort()}
+												>
+													■ {t("停止", "Stop")}
+												</button>
+											) : null}
+										</>
 									) : null}
 								</div>
 							) : null}

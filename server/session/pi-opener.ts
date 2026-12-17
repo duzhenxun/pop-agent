@@ -5,7 +5,7 @@
  * 上下文由会话文件本身提供，所以我们既不用注入历史（ADR-0018 的做法），也不用建自己的转录文件。
  */
 import type { EnginePort } from "../engine/port.js";
-import type { PiProject, UiMessage } from "../protocol.js";
+import type { PiProject, PiSessionSummary, UiMessage } from "../protocol.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 
 type PiSessionInfo = { title: string; workspace: string; model?: string | null };
@@ -22,6 +22,8 @@ export type PiSessionOpener = {
 	}) => void;
 	/** 每次扫描后登记「id → 文件路径 / 展示信息」 */
 	remember: (projects: PiProject[]) => void;
+	/** 登记扁平列表（常驻 Bot 独立会话目录扫描结果） */
+	rememberFlat: (sessions: PiSessionSummary[]) => void;
 	isOpen: (conversationId: string) => boolean;
 	infoOf: (conversationId: string) => PiSessionInfo | null;
 	pathOf: (conversationId: string) => string | null;
@@ -34,8 +36,8 @@ export type PiSessionOpener = {
 	 * 用户点进去还能读、还能发消息（引擎里的句柄也还活着）。
 	 */
 	forget: (conversationId: string) => void;
-	/** 切引擎时清空：旧引擎的会话 id / 文件路径对新引擎毫无意义 */
-	clear: () => void;
+	/** 切引擎时清空：旧引擎的会话 id / 文件路径对新引擎毫无意义；传入 keep 可豁免常驻 Bot 会话 */
+	clear: (keep?: (conversationId: string) => boolean) => void;
 	/** 打开并读回转录；打不开返回 null（调用方负责给用户错误） */
 	open: (conversationId: string, refresh: (force?: boolean) => Promise<void>) => Promise<UiMessage[] | null>;
 };
@@ -167,6 +169,15 @@ export function createPiSessionOpener(options: PiSessionOpenerOptions): PiSessio
 			}
 		},
 
+		rememberFlat(sessions) {
+			for (const session of sessions) {
+				const workspace = session.cwd ? canonicalCwd(session.cwd) : "";
+				if (session.sessionPath) pathById.set(session.id, session.sessionPath);
+				if (session.engineSessionId) engineIdById.set(session.id, session.engineSessionId);
+				infoById.set(session.id, { title: session.title, workspace, model: session.model ?? null });
+			}
+		},
+
 		projectModel: (workspace) => modelByWorkspace.get(canonicalCwd(workspace))?.model ?? null,
 
 		forget: (conversationId) => {
@@ -178,12 +189,21 @@ export function createPiSessionOpener(options: PiSessionOpenerOptions): PiSessio
 			// 项目级的「最近用过的模型」不按会话删：它只是新会话的起点，删一条不代表项目口味变了
 		},
 
-		clear: () => {
-			pathById.clear();
-			engineIdById.clear();
-			infoById.clear();
-			opened.clear();
-			lastUsed.clear();
+		clear: (keep) => {
+			if (!keep) {
+				pathById.clear();
+				engineIdById.clear();
+				infoById.clear();
+				opened.clear();
+				lastUsed.clear();
+				modelByWorkspace.clear();
+				return;
+			}
+			for (const id of pathById.keys()) if (!keep(id)) pathById.delete(id);
+			for (const id of engineIdById.keys()) if (!keep(id)) engineIdById.delete(id);
+			for (const id of infoById.keys()) if (!keep(id)) infoById.delete(id);
+			for (const id of opened) if (!keep(id)) opened.delete(id);
+			for (const id of lastUsed.keys()) if (!keep(id)) lastUsed.delete(id);
 			modelByWorkspace.clear();
 		},
 

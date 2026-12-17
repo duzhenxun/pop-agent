@@ -23,6 +23,8 @@ import type {
 	EngineProviderInput,
 	EngineProviderModel,
 	EngineProviderRecord,
+	PiImportCandidate,
+	PiImportPlan,
 } from "./types.js";
 
 // ---------------------------------------------------------------------------
@@ -455,6 +457,50 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 // 8. DeepSeek `dsh`（纯原生读写 `~/.dsh/profiles/acp/cordis.patch.yml` + `~/.dsh/.credentials.yaml`）
 // ---------------------------------------------------------------------------
 
+/** `@deepseek-ai/dsh-llm-pi-ai` 随 `@earendil-works/pi-ai` 内置集成的服务商 ID（省略 api/baseURL 时自动复用原生协议与内置模型目录） */
+export const DSH_BUILTIN_CATALOG_PROVIDERS = new Set([
+	"amazon-bedrock",
+	"ant-ling",
+	"anthropic",
+	"azure-openai-responses",
+	"baseten",
+	"cerebras",
+	"cloudflare-ai-gateway",
+	"cloudflare-workers-ai",
+	"deepseek",
+	"fireworks",
+	"github-copilot",
+	"google",
+	"google-vertex",
+	"groq",
+	"huggingface",
+	"kimi-coding",
+	"meta",
+	"minimax",
+	"minimax-cn",
+	"mistral",
+	"moonshotai",
+	"moonshotai-cn",
+	"nvidia",
+	"openai",
+	"opencode",
+	"opencode-go",
+	"openrouter",
+	"qwen-token-plan",
+	"qwen-token-plan-cn",
+	"qwen-token-plan-individual",
+	"radius",
+	"together",
+	"vercel-ai-gateway",
+	"xai",
+	"xiaomi",
+	"xiaomi-token-plan-ams",
+	"xiaomi-token-plan-cn",
+	"xiaomi-token-plan-sgp",
+	"zai",
+	"zai-coding-cn",
+]);
+
 type StoredDshProvider = {
 	id: string;
 	name?: string;
@@ -462,6 +508,8 @@ type StoredDshProvider = {
 	baseUrl: string;
 	apiKeyEnv: string;
 	models: EngineProviderModel[];
+	/** true = cordis.patch.yml 中省略 api/baseURL，复用 dsh 内置 pi-ai 目录提供者 */
+	useBuiltinCatalog?: boolean;
 };
 
 function unquoteYamlScalar(raw: string): string {
@@ -576,7 +624,7 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 	const out: StoredDshProvider[] = [];
 	let inProviders = false;
 	let provIndent = -1;
-	let curProv: StoredDshProvider | null = null;
+	let curProv: (StoredDshProvider & { _hasApi?: boolean }) | null = null;
 	let inModels = false;
 	let curModel: EngineProviderModel | null = null;
 
@@ -589,7 +637,11 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 	const flushProv = () => {
 		flushModel();
 		if (curProv) {
-			out.push(curProv);
+			const { _hasApi, ...rest } = curProv;
+			if (!_hasApi && DSH_BUILTIN_CATALOG_PROVIDERS.has(rest.id)) {
+				rest.useBuiltinCatalog = true;
+			}
+			out.push(rest);
 			curProv = null;
 		}
 	};
@@ -637,8 +689,10 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 			const k = kv[1]!;
 			const v = unquoteYamlScalar(kv[2]!);
 			if (k === "displayName") curProv.name = v || undefined;
-			else if (k === "api") curProv.api = normalizeApi(v);
-			else if (k === "baseURL" || k === "baseUrl") curProv.baseUrl = v;
+			else if (k === "api") {
+				curProv.api = normalizeApi(v);
+				curProv._hasApi = true;
+			} else if (k === "baseURL" || k === "baseUrl") curProv.baseUrl = v;
 			else if (k === "apiKeyEnv") curProv.apiKeyEnv = v;
 			else if (k === "models") inModels = true;
 			continue;
@@ -706,10 +760,15 @@ function renderDshLlmPiAiBlock(providers: StoredDshProvider[]): string {
 	for (const p of providers) {
 		lines.push(`      ${JSON.stringify(p.id)}:`);
 		if (p.name && p.name !== p.id) lines.push(`        displayName: ${JSON.stringify(p.name)}`);
-		lines.push(`        api: ${JSON.stringify(p.api)}`);
-		if (p.baseUrl) lines.push(`        baseURL: ${JSON.stringify(p.baseUrl)}`);
-		if (p.apiKeyEnv) lines.push(`        apiKeyEnv: ${JSON.stringify(p.apiKeyEnv)}`);
-		if (p.models.length > 0) {
+		if (p.useBuiltinCatalog) {
+			// dsh 内置 pi-ai 目录服务商：不覆写 api 与 baseURL，让 dsh 走 reuseCatalogProvider 启用原生协议与内置模型表
+			if (p.apiKeyEnv) lines.push(`        apiKeyEnv: ${JSON.stringify(p.apiKeyEnv)}`);
+		} else {
+			lines.push(`        api: ${JSON.stringify(p.api)}`);
+			if (p.baseUrl) lines.push(`        baseURL: ${JSON.stringify(p.baseUrl)}`);
+			if (p.apiKeyEnv) lines.push(`        apiKeyEnv: ${JSON.stringify(p.apiKeyEnv)}`);
+		}
+		if (!p.useBuiltinCatalog && p.models.length > 0) {
 			lines.push("        models:");
 			for (const m of p.models) {
 				lines.push(`          - id: ${JSON.stringify(m.id)}`);
@@ -791,11 +850,57 @@ export function createDshProviderAdapter(options: {
 					apiKeyEnv: p.apiKeyEnv || undefined,
 					models: p.models,
 					active: activeProv === p.id,
+					...(p.useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
 					source: "native",
 				};
 			});
 
 			return { providers, defaultModel };
+		},
+
+		resolvePiImport(source: PiImportCandidate): PiImportPlan {
+			if (source.isOAuth) {
+				return {
+					importable: false,
+					...(source.api ? { rawApi: source.api } : {}),
+					blockedReason: "OAuth 订阅凭据无法导出为静态 API Key，请在目标引擎中单独登录或填写 API Key",
+					blockedReasonEn:
+						"OAuth subscription tokens cannot be exported as a static API key; sign in or add an API key directly.",
+				};
+			}
+			if (DSH_BUILTIN_CATALOG_PROVIDERS.has(source.id)) {
+				return {
+					importable: true,
+					api: normalizeApi(source.api),
+					baseUrl: source.baseUrl,
+					useBuiltinCatalog: true,
+					modeBadge: "DeepSeek 内置原生集成",
+					modeBadgeEn: "DeepSeek built-in native",
+				};
+			}
+			const raw = (source.api ?? "").trim();
+			const std = raw === "" || raw === "openai-completions" || raw === "openai-responses" || raw === "responses" || raw === "anthropic-messages" || raw === "anthropic";
+			if (/\{[^}]+\}/.test(source.baseUrl)) {
+				return {
+					importable: false,
+					...(raw && !std ? { rawApi: raw } : {}),
+					blockedReason: "Base URL 含未展开占位符，请切换到「自己输入」填写具体端点",
+					blockedReasonEn: "Base URL contains an unresolved placeholder; enter the concrete endpoint manually.",
+				};
+			}
+			if (!std) {
+				return {
+					importable: false,
+					rawApi: raw,
+					blockedReason: `DeepSeek 未内置协议「${raw}」，无法直接导入`,
+					blockedReasonEn: `DeepSeek does not include built-in support for protocol "${raw}".`,
+				};
+			}
+			return {
+				importable: true,
+				api: normalizeApi(source.api),
+				baseUrl: source.baseUrl,
+			};
 		},
 
 		async upsert(input: EngineProviderInput) {
@@ -815,13 +920,20 @@ export function createDshProviderAdapter(options: {
 				writeDshCredentialRef(credentialsFile, apiKeyEnv, input.apiKey);
 			}
 
+			const useBuiltinCatalog =
+				input.useBuiltinCatalog === true ||
+				(input.useBuiltinCatalog === undefined &&
+					existing?.useBuiltinCatalog === true &&
+					DSH_BUILTIN_CATALOG_PROVIDERS.has(input.id));
+
 			const nextItem: StoredDshProvider = {
 				id: input.id,
 				name: input.name,
 				api: input.api ?? "openai-completions",
-				baseUrl: input.baseUrl,
+				baseUrl: useBuiltinCatalog ? "" : input.baseUrl,
 				apiKeyEnv,
-				models: input.models,
+				models: useBuiltinCatalog ? [] : input.models,
+				...(useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
 			};
 			const nextProviders = list.filter((p) => p.id !== prevKey && p.id !== input.id);
 			nextProviders.push(nextItem);
@@ -842,13 +954,17 @@ export function createDshProviderAdapter(options: {
 		},
 
 		async remove(providerId: string) {
-			const { blocks, providers: list } = readCordis();
+			const { blocks, providers: list, defaultModel } = readCordis();
 			const target = list.find((p) => p.id === providerId);
 			if (!target) return false;
 			const nextProviders = list.filter((p) => p.id !== providerId);
-			const nextBlocks = blocks.filter((b) => b.id !== "llm-pi-ai");
+			let nextBlocks = blocks.filter((b) => b.id !== "llm-pi-ai");
 			if (nextProviders.length > 0) {
 				nextBlocks.push({ id: "llm-pi-ai", raw: renderDshLlmPiAiBlock(nextProviders) });
+			}
+			// 删除当前默认服务商时一并清掉失效的 agent-default-model，避免 dsh 找不到模型报错
+			if (defaultModel && defaultModel.startsWith(`${providerId}/`)) {
+				nextBlocks = nextBlocks.filter((b) => b.id !== "agent-default-model");
 			}
 			writeCordisPatchBlocks(patchFile, nextBlocks);
 			if (target.apiKeyEnv) {

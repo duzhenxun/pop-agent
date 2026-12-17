@@ -57,6 +57,7 @@ import type {
 import { isScratchCwd } from "./scratch.js";
 import { collectContextFiles, formatContextFiles, formatPromptSections } from "./system-prompt-helpers.js";
 import { resolveGlobalInstructionFiles, type GenericAcpAgentSpec } from "./acp-catalog.js";
+import { createFreehandNativeModelStore, type GenericAcpNativeModelStore } from "./freehand-config.js";
 import {
 	createGenericAcpClient,
 	defaultModelFromEnv,
@@ -111,6 +112,7 @@ export type GenericAcpEngineOptions = {
 	subagentPolicy?: () => SubagentPolicy;
 	mcpServers?: (conversationId: string) => unknown[];
 	aliasSession?: (fromId: string, toId: string) => void;
+	nativeModels?: GenericAcpNativeModelStore;
 	log?: (text: string) => void;
 };
 
@@ -196,6 +198,8 @@ export function createGenericAcpEngine(
 ): GenericAcpEngine {
 	const bin = options.bin?.trim() || resolveGenericAcpBin(spec);
 	const client = options.client ?? createGenericAcpClient(spec, { bin, args: options.args, log: options.log });
+	const nativeModels =
+		options.nativeModels ?? (spec.key === "freehand" ? createFreehandNativeModelStore() : null);
 	const bindings = new Map<string, Binding>();
 	const byEngineSession = new Map<string, string>();
 	const active = new Map<string, ActiveTurn>();
@@ -258,10 +262,20 @@ export function createGenericAcpEngine(
 		return [...bindings.values()].find((item) => item.legacyModels?.availableModels?.length)?.legacyModels ?? lastLegacyModels;
 	};
 
-	const activeModelIdOf = (conversationId?: string): string | null =>
-		configCurrentModelId(anyConfig(conversationId)) ?? anyLegacyModels(conversationId)?.currentModelId ?? null;
+	const activeModelIdOf = (conversationId?: string): string | null => {
+		const fromAcp = configCurrentModelId(anyConfig(conversationId)) ?? anyLegacyModels(conversationId)?.currentModelId ?? null;
+		if (fromAcp) return fromAcp;
+		if (!nativeModels) return null;
+		const binding = conversationId ? bindingOf(conversationId) : undefined;
+		return nativeModels.currentModelId(binding?.engineSessionId);
+	};
 
 	const warmCatalog = async (): Promise<void> => {
+		// 使用本地原生模型存储的引擎（如 FreeHand）无需通过 session/new 探测模型，避免产生空白临时会话
+		if (nativeModels) {
+			catalogProbed = true;
+			return;
+		}
 		if (catalogProbed || lastConfig.length > 0 || (lastLegacyModels?.availableModels?.length ?? 0) > 0) return;
 		catalogProbed = true;
 		await withProbeCwd(async (cwd) => {
@@ -578,6 +592,23 @@ export function createGenericAcpEngine(
 		cachedMessages.set(conversationId, sanitizeHistoricalActions(next));
 	};
 
+	const reloadLiveSessionSilently = async (conversationId: string, binding: Binding): Promise<void> => {
+		if (!binding.live || !client.capabilities().loadSession) return;
+		const mcpServers = options.mcpServers?.(conversationId) ?? [];
+		const discard: ReplayCapture = { messages: [], currentRole: null, blocks: [], tools: new Map() };
+		replayCaptures.set(binding.engineSessionId, discard);
+		try {
+			const result = await client.request<AcpSessionInitResponse>("session/load", {
+				sessionId: binding.engineSessionId,
+				cwd: binding.cwd || process.cwd(),
+				mcpServers,
+			});
+			applySessionMeta(binding, result);
+		} finally {
+			replayCaptures.delete(binding.engineSessionId);
+		}
+	};
+
 	const switchModelInternal = async (sessionId: string, modelId: string): Promise<boolean> => {
 		const cfg = anyConfig(sessionId);
 		const cfgVal = configModelValueFor(cfg, modelId);
@@ -606,6 +637,24 @@ export function createGenericAcpEngine(
 				lastError = friendlyAcpError(spec, error);
 				return false;
 			}
+		}
+		if (nativeModels) {
+			lastError = null;
+			const binding = bindingOf(sessionId);
+			const res = nativeModels.switchModel(modelId, binding?.engineSessionId);
+			if (!res.ok) {
+				lastError = res.error ?? `切换模型失败：${modelId}`;
+				return false;
+			}
+			if (res.reloadSession && binding?.live) {
+				try {
+					await reloadLiveSessionSilently(sessionId, binding);
+				} catch (error) {
+					lastError = friendlyAcpError(spec, error);
+					return false;
+				}
+			}
+			return true;
 		}
 		lastError = `这个模型不在 ${spec.label} 的可选列表里：${modelId}`;
 		return false;
@@ -795,7 +844,13 @@ export function createGenericAcpEngine(
 		async listModels(sessionId): Promise<EngineModelInfo[]> {
 			const fromConfig = configModelOptions(anyConfig(sessionId));
 			if (fromConfig.length > 0) return fromConfig;
-			return legacyModelOptions(anyLegacyModels(sessionId));
+			const fromLegacy = legacyModelOptions(anyLegacyModels(sessionId));
+			if (fromLegacy.length > 0) return fromLegacy;
+			if (nativeModels) {
+				const binding = sessionId ? bindingOf(sessionId) : undefined;
+				return nativeModels.listModels(binding?.engineSessionId);
+			}
+			return [];
 		},
 
 		async switchModel(sessionId, modelId) {
@@ -811,15 +866,49 @@ export function createGenericAcpEngine(
 		},
 
 		async listThinkingLevels(sessionId) {
-			return thinkingLevels(anyConfig(sessionId));
+			const fromConfig = thinkingLevels(anyConfig(sessionId));
+			if (fromConfig.length > 0) return fromConfig;
+			if (nativeModels) {
+				const binding = sessionId ? bindingOf(sessionId) : undefined;
+				return nativeModels.listThinkingLevels(binding?.engineSessionId);
+			}
+			return [];
 		},
 
 		async getThinkingLevel(sessionId) {
-			return currentThinkingLevel(anyConfig(sessionId));
+			const fromConfig = currentThinkingLevel(anyConfig(sessionId));
+			if (fromConfig) return fromConfig;
+			if (nativeModels) {
+				const binding = sessionId ? bindingOf(sessionId) : undefined;
+				return nativeModels.getThinkingLevel(binding?.engineSessionId);
+			}
+			return null;
 		},
 
 		async setThinkingLevel(sessionId, level) {
-			return setConfigOption(sessionId, thinkingConfigId(anyConfig(sessionId)), level);
+			const cfg = anyConfig(sessionId);
+			if (thinkingLevels(cfg).length > 0) {
+				return setConfigOption(sessionId, thinkingConfigId(cfg), level);
+			}
+			if (nativeModels) {
+				lastError = null;
+				const binding = bindingOf(sessionId);
+				const res = nativeModels.setThinkingLevel(level, binding?.engineSessionId);
+				if (!res.ok) {
+					lastError = res.error ?? `切换思考档位失败：${level}`;
+					return false;
+				}
+				if (res.reloadSession && binding?.live) {
+					try {
+						await reloadLiveSessionSilently(sessionId, binding);
+					} catch (error) {
+						lastError = friendlyAcpError(spec, error);
+						return false;
+					}
+				}
+				return true;
+			}
+			return setConfigOption(sessionId, thinkingConfigId(cfg), level);
 		},
 
 		lastError: () => lastError,

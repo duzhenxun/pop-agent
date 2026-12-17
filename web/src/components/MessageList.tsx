@@ -20,7 +20,9 @@ import {
 	processView,
 	shouldForgetManual,
 } from "../process-fold.ts";
-import type { ActionItem, SubagentRunView, UiMessage } from "../types.ts";
+import type { ActionItem, SubagentProfileView, SubagentRunView, UiMessage } from "../types.ts";
+import { BotAvatarBadge } from "../bots/SidebarBots.tsx";
+import { engineBadgeLabel } from "../bots/engine-models.ts";
 import { buildTurnSegments, type TurnSegment } from "../turn-segments.ts";
 import type { QueuedView } from "../pending-sends.ts";
 import { firstLine, readExpanded, toggleExpanded, writeExpanded } from "../steer-collapsed.ts";
@@ -474,6 +476,7 @@ function MessageViewInner({
 	onSelectiveFork,
 	speechOn = true,
 	questionIndex,
+	senderBot,
 }: {
 	message: UiMessage;
 	modelLabel: string;
@@ -504,6 +507,8 @@ function MessageViewInner({
 	speechOn?: boolean;
 	/** 第几问（1 起，与挑选轮次分叉一致：仅非插队的用户提问计数） */
 	questionIndex?: number;
+	/** 群聊中本条助手回复的发言 Bot（用于渲染独立头像与昵称） */
+	senderBot?: SubagentProfileView | null;
 }) {
 	const t = useT();
 	/**
@@ -834,6 +839,20 @@ function MessageViewInner({
 			    用户消息**不要抬头**（气泡里只有自己说的话），时间与操作放到气泡下面那行。 */}
 			{message.role === "assistant" ? (
 				<header className="msg-head">
+					{senderBot ? (
+						<span className="msg-bot-sender" title={senderBot.description || senderBot.id}>
+							<BotAvatarBadge profile={senderBot} size={18} running={live} />
+							<span>{senderBot.label}</span>
+							{message.senderEngine || senderBot.engine ? (
+								<span className="bot-engine-badge">
+									{engineBadgeLabel(message.senderEngine ?? senderBot.engine)}
+								</span>
+							) : null}
+							{senderBot.description ? (
+								<span className="msg-bot-sender-role">{senderBot.description.slice(0, 22)}</span>
+							) : null}
+						</span>
+					) : null}
 					{message.carriedFrom ? (
 						<span
 							className="msg-carried-from"
@@ -927,9 +946,9 @@ function MessageViewInner({
 						<span
 							className="msg-usage msg-usage-sub mono"
 							title={t(
-								`子代理 ${subUsage.count} 个（独立计费，不含左边的 in/out/cache）：输入 ${withThousands(subUsage.input)}、输出 ${withThousands(subUsage.output)} tokens，花费 ${formatCost(subUsage.cost)}。` +
+								`小队 ${subUsage.count} 人（独立计费，不含左边的 in/out/cache）：输入 ${withThousands(subUsage.input)}、输出 ${withThousands(subUsage.output)} tokens，花费 ${formatCost(subUsage.cost)}。` +
 									`这一轮合计 ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
-								`${subUsage.count} subagent(s), billed separately (not in the in/out/cache at left): input ${withThousands(subUsage.input)}, output ${withThousands(subUsage.output)} tokens, ${formatCost(subUsage.cost)}. Turn total ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
+								`Squad of ${subUsage.count}, billed separately (not in the in/out/cache at left): input ${withThousands(subUsage.input)}, output ${withThousands(subUsage.output)} tokens, ${formatCost(subUsage.cost)}. Turn total ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
 							)}
 						>
 							<span className="msg-usage-tag">🤖 {subUsage.count}</span>
@@ -1159,6 +1178,8 @@ export function MessageList({
 	onAskSelectionInSideChat,
 	annotations,
 	onFocusAnnotation,
+	botProfilesById,
+	showBotSender = false,
 }: {
 	messages: UiMessage[];
 	hasMoreBefore: boolean;
@@ -1204,6 +1225,10 @@ export function MessageList({
 	annotations?: readonly Annotation[];
 	/** 点正文里的编号：让人看到「这条标注说了什么」（上层负责滚到列表那一条） */
 	onFocusAnnotation?: (id: string) => void;
+	/** Bot id → Profile 映射（群聊气泡渲染各自头像与昵称用） */
+	botProfilesById?: Record<string, SubagentProfileView>;
+	/** 是否在每条带 senderBotId 的助手气泡顶部显示发言 Bot 头像与昵称（群聊为 true） */
+	showBotSender?: boolean;
 }) {
 	const t = useT();
 	/** 消息区自己（`.messages`）：选区工具栏只认这棵子树里的选中 */
@@ -1326,6 +1351,11 @@ export function MessageList({
 							onForkTo={onForkTo}
 							onSelectiveFork={onSelectiveFork}
 							questionIndex={questionIndexById.get(message.id)}
+							senderBot={
+								showBotSender && message.role === "assistant" && message.senderBotId
+									? (botProfilesById?.[message.senderBotId] ?? null)
+									: null
+							}
 						/>
 						{showHandoffDivider && message.carriedFrom ? (
 							<div className="handoff-divider" role="separator">
@@ -1348,7 +1378,7 @@ export function MessageList({
 															`Carried from ${message.carriedFrom.label} · Continued by ${nextLabel}`,
 														)
 													: t(
-															`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下为当前 Agent 继续`,
+															`以上来自 ${message.carriedFrom.label}（分叉带入） · 以下由当前引擎继续`,
 															`Carried from ${message.carriedFrom.label} · Continued here`,
 														)}
 									</span>

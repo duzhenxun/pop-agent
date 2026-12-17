@@ -18,8 +18,10 @@ import {
 	uploadFile,
 } from "../attachments.ts";
 import { annotationsAsMessage, type Annotation } from "../annotations.ts";
+import { selectVisibleEngines } from "../engine-order.ts";
 import { PLAIN_TEXT_INPUT } from "../plain-text-input.ts";
 import { currentMobileShell } from "../mobile-shell-dom.ts";
+import { CommanderChip } from "./CommanderChip.tsx";
 import { ModelChips } from "./ModelChips.tsx";
 import { ProjectBranchChips } from "./ProjectBranchChips.tsx";
 import { ThinkButton } from "./ThinkButton.tsx";
@@ -45,7 +47,8 @@ import { useStoredBool } from "../use-stored-bool.ts";
 import { usePrefFlags } from "../use-pref-flags.ts";
 import { useShortcuts } from "../use-shortcuts.ts";
 import { formatCombo, isMacPlatform } from "../shortcuts.ts";
-import type { AttachmentRef, SendMode } from "../types.ts";
+import type { AttachmentRef, SendMode, SubagentProfileView } from "../types.ts";
+import { filterGroupMentionOptions } from "../bots/mentions.ts";
 import { interrupt, sendMessage, createSessionAndSend, verifyWithEngines } from "../ws.ts";
 import type { ChatSurface } from "../chat-surface.ts";
 import { localizePhrase } from "../templates-lib.ts";
@@ -115,6 +118,7 @@ export function Composer({
 	conversationId,
 	surface,
 	newSession = null,
+	groupMembers,
 	tempChat = false,
 	annotations = [],
 	onAnnotationsSent,
@@ -152,9 +156,17 @@ export function Composer({
 		workspace: string | null;
 		/** 「临时会话（不保存）」：建会话时带 `ephemeral`，只活在内存里 */
 		ephemeral: boolean;
+		/** 归属常驻 Bot（发首条消息时建到独立常驻 botEngine） */
+		botId?: string;
+		/** 归属多 Bot 群聊（发首条消息时建到独立共享群时间线） */
+		groupId?: string;
+		/** true = 新建后设为该 Bot / 群的常驻主会话 */
+		setAsPrimary?: boolean;
 		onWorkspaceChange: (cwd: string | null) => void;
 		onEphemeralChange: (ephemeral: boolean) => void;
 	} | null;
+	/** 当前处于多 Bot 群聊（或群迎宾态）时的成员清单：用于 `@` 弹出群成员点名候选 */
+	groupMembers?: SubagentProfileView[];
 	/**
 	 * 这条对话里的标注（`annotations.ts`）。它们**算待发内容**：有标注时发送按钮就该亮着，
 	 * 回车也能把这几处连同评论一起发出去 —— 否则标了三四条还得一条条点「放进输入框」，
@@ -572,13 +584,12 @@ export function Composer({
 	 */
 	const mentionEngines = useMemo<MentionEngine[]>(() => {
 		if (surface || newSession) return [];
-		const all = snapshot?.engines ?? [];
 		const activeName = snapshot?.engine ?? "";
-		const allowlist = snapshot?.settings.enabledEngines ?? [];
-		const visible =
-			allowlist.length > 0
-				? all.filter((engine) => allowlist.includes(engine.name) || engine.name === activeName)
-				: all;
+		const visible = selectVisibleEngines(snapshot?.engines, {
+			enabledEngines: snapshot?.settings.enabledEngines,
+			engineOrder: snapshot?.settings.engineOrder,
+			alwaysInclude: [activeName],
+		});
 		return visible.map((engine) => ({
 			name: engine.name,
 			label: engine.label,
@@ -586,7 +597,14 @@ export function Composer({
 			...(engine.description ? { description: engine.description } : {}),
 			...(engine.name === activeName ? { isCurrent: true } : {}),
 		}));
-	}, [surface, newSession, snapshot?.engines, snapshot?.engine, snapshot?.settings.enabledEngines]);
+	}, [
+		surface,
+		newSession,
+		snapshot?.engines,
+		snapshot?.engine,
+		snapshot?.settings.enabledEngines,
+		snapshot?.settings.engineOrder,
+	]);
 	const mentionRows =
 		mention === null
 			? []
@@ -1192,7 +1210,14 @@ export function Composer({
 			createSessionAndSend(text, attachments, mode, newSession.workspace ?? undefined, {
 				// 引擎不支持（不是 pi）就不带这一位：宁可建成普通会话，也不要报一个看不懂的错。
 				// 菜单项本身在 `NewSessionScope` 里就按这一位隐藏了，这里是引擎切走之后的兜底。
-				ephemeral: newSession.ephemeral && snapshot?.engineCapabilities.ephemeralChat === true,
+				ephemeral:
+					!newSession.botId &&
+					!newSession.groupId &&
+					newSession.ephemeral &&
+					snapshot?.engineCapabilities.ephemeralChat === true,
+				...(newSession.botId ? { botId: newSession.botId } : {}),
+				...(!newSession.botId && newSession.groupId ? { groupId: newSession.groupId } : {}),
+				...((newSession.botId || newSession.groupId) && newSession.setAsPrimary ? { setAsPrimary: true } : {}),
 			});
 		else sendMessage(text, attachments, mode);
 	};
@@ -1280,7 +1305,7 @@ export function Composer({
 				}).then((outcome) => {
 					if (!outcome.ok) {
 						showToast({
-							text: outcome.message ?? t("启动子代理委派失败", "Failed to start engine delegation"),
+							text: outcome.message ?? t("启动小队委派失败", "Failed to start squad delegation"),
 						});
 						return;
 					}
@@ -1298,7 +1323,8 @@ export function Composer({
 		}
 		if (running && mode === "now") return;
 		// ④ 「先画方案再动手」/ ⑤ 「后台任务」模式：包裹对应起手指引并在发送时自动展开右侧对应页签
-		const finalBody = !surface && planWithCanvas
+		const finalBody =
+			!surface && planWithCanvas
 			? applyCanvasPlanPrefix(body, language)
 			: !surface && backgroundTaskMode
 				? applyBackgroundTaskPrefix(body, backgroundTaskMode, language)
@@ -1416,10 +1442,16 @@ export function Composer({
 				{mention !== null ? (
 					<MentionPalette
 						rows={mentionRows}
+						botOptions={
+							groupMembers && groupMembers.length > 0
+								? filterGroupMentionOptions(groupMembers, mention.term, language)
+								: []
+						}
 						active={mentionIndex}
 						loading={mentionSearch.loading}
 						error={mention.term.trim() === "" ? null : mentionSearch.error}
 						onPick={(row) => applyReference(row.path, row.isDir)}
+						onPickBot={(opt) => applyEngineMention(opt.insertText)}
 						onPickEngine={(row) => applyEngineMention(row.token)}
 						onHover={setMentionActive}
 						onBrowse={(target) => void browsePath(target)}
@@ -1463,7 +1495,10 @@ export function Composer({
 								: draft.trim() === "" && notes !== ""
 									? mobileShell
 										? t(`发送 ${pendingNotes} 条注释`, `Send ${pendingNotes} note(s)`)
-										: t(`${sendKeyLabel}发送 ${pendingNotes} 条注释`, `${sendKeyLabel} to send ${pendingNotes} note(s)`)
+											: t(
+													`${sendKeyLabel}发送 ${pendingNotes} 条注释`,
+													`${sendKeyLabel} to send ${pendingNotes} note(s)`,
+												)
 									: mobileShell
 										? t("消息…", "Message…")
 										: t("输入 / 使用命令，输入 @ 查找文件", "Type / for commands, @ to find a file")
@@ -1686,6 +1721,13 @@ export function Composer({
 					) : null}
 					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
 					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
+					{!tempChat ? (
+						<CommanderChip
+							conversationId={conversationId}
+							newSessionWorkspace={newSession?.workspace ?? null}
+							isNewSession={Boolean(newSession)}
+						/>
+					) : null}
 					{showBlocks.think ? <ThinkButton conversationId={conversationId} running={running} /> : null}
 					{showBlocks.templates && !tempChat ? (
 						<button

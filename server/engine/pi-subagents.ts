@@ -45,7 +45,13 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 type RunState = {
 	view: SubagentRunView;
 	controller: AbortController;
-	session: { prompt: (text: string) => Promise<void>; abort: () => Promise<void>; dispose: () => void } | null;
+	session: {
+		prompt: (text: string) => Promise<void>;
+		abort: () => Promise<void>;
+		dispose: () => void;
+		isStreaming?: boolean;
+		steer?: (text: string) => Promise<unknown>;
+	} | null;
 	/** 已结算（完成 / 失败 / 中止），迟到的事件不再改状态 */
 	settled: boolean;
 	assistantTurns: number;
@@ -122,7 +128,13 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 		if (state.settled) return;
 		state.settled = true;
 		// 结算了就不再「正在跑某个工具」（最后一个工具可能没来得及报 tool_end）
-		state.view = { ...state.view, ...patch, activeTool: undefined, endedAt: patch.endedAt ?? now() };
+		state.view = {
+			...state.view,
+			...patch,
+			activeTool: undefined,
+			canSteer: false,
+			endedAt: patch.endedAt ?? now(),
+		};
 		publish(state, true);
 	}
 
@@ -173,10 +185,9 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 	 */
 	async function attempt(state: RunState, request: SubagentRequest, withExtensions: boolean): Promise<string | null> {
 		const { DefaultResourceLoader, SessionManager, createAgentSession } = (await requirePiBundle()).codingAgent;
-		const view = state.view;
 		const childDir = subagentSessionDir(request.parentSessionPath, options.sessionDir);
 		const sessionManager = SessionManager.create(request.workspace, childDir, {
-			id: `${view.id.replace(/^sub-/, "")}${withExtensions ? "-x" : ""}`,
+			id: `${state.view.id.replace(/^sub-/, "")}${withExtensions ? "-x" : ""}`,
 		});
 		const resourceLoader = new DefaultResourceLoader({
 			cwd: request.workspace,
@@ -206,12 +217,12 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 			...(thinking ? { thinkingLevel: thinking } : {}),
 		});
 		state.session = session as unknown as RunState["session"];
-		view.sessionPath = sessionManager.getSessionFile() ?? undefined;
+		state.view.sessionPath = sessionManager.getSessionFile() ?? undefined;
 		const resolvedModel = await applyModel(session as unknown as AnyRecord, request.profile.model);
-		if (resolvedModel) view.model = resolvedModel;
+		if (resolvedModel) state.view.model = resolvedModel;
 		else {
 			const model = (session as unknown as { model?: { provider?: string; id?: string } }).model;
-			if (model) view.model = `${String(model.provider ?? "?")}/${String(model.id ?? "?")}`;
+			if (model) state.view.model = `${String(model.provider ?? "?")}/${String(model.id ?? "?")}`;
 		}
 		publish(state, true);
 		if (state.controller.signal.aborted) return "已停止";
@@ -228,15 +239,15 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 			if (mapped) {
 				if (mapped.type === "text_delta") {
 					text += mapped.text;
-					view.result = text.length > RESULT_CHARS ? text.slice(-RESULT_CHARS) : text;
+					state.view.result = text.length > RESULT_CHARS ? text.slice(-RESULT_CHARS) : text;
 					publish(state);
 					return;
 				}
 				if (mapped.type === "tool_start") {
-					view.toolCalls = (view.toolCalls ?? 0) + 1;
+					state.view.toolCalls = (state.view.toolCalls ?? 0) + 1;
 					// 记下「现在在跑哪个工具」：卡片点开就能回答「它此刻在干什么」。
 					// 只留一行摘要（完整参数在主会话那边才有展开需求）—— 快照每 300ms 推一次，不能跟着膨胀。
-					view.activeTool = {
+					state.view.activeTool = {
 						name: mapped.name,
 						argsSummary: (mapped.argsSummary ?? "").slice(0, ACTIVE_TOOL_CHARS),
 						startedAt: now(),
@@ -246,26 +257,26 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 				}
 				if (mapped.type === "tool_end") {
 					// 跑完了：还挂着就是「上一个工具」，清掉（下一个 tool_start 会重新填）
-					view.activeTool = undefined;
+					state.view.activeTool = undefined;
 					publish(state);
 					return;
 				}
 				if (mapped.type === "usage" && mapped.final) {
-					const current = view.tokens ?? { input: 0, output: 0, total: 0 };
-					view.tokens = {
+					const current = state.view.tokens ?? { input: 0, output: 0, total: 0 };
+					state.view.tokens = {
 						input: current.input + mapped.input,
 						output: current.output + mapped.output,
 						total: current.total + mapped.input + mapped.output + mapped.cacheRead + mapped.cacheWrite,
 					};
 					// 花费：和主会话的 turn-events 同一套顺序 —— 模型配了分时价就按那个算，否则用引擎给的。
 					// 两边都不给时，收尾的 `adoptSessionCost` 会从子会话文件里补上来。
-					const cost = scheduledCost(view.model, mapped, Date.now()) ?? mapped.cost;
-					if (cost) view.cost = (view.cost ?? 0) + cost;
+					const cost = scheduledCost(state.view.model, mapped, Date.now()) ?? mapped.cost;
+					if (cost) state.view.cost = (state.view.cost ?? 0) + cost;
 					publish(state);
 					return;
 				}
 				if (mapped.type === "model") {
-					view.model = mapped.model;
+					state.view.model = mapped.model;
 					return;
 				}
 				if (mapped.type === "error") {
@@ -346,27 +357,27 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 	}
 
 	async function execute(state: RunState, request: SubagentRequest): Promise<void> {
-		const view = state.view;
-		view.status = "running";
-		view.startedAt = now();
+		state.view.status = "running";
+		state.view.canSteer = true;
+		state.view.startedAt = now();
 		publish(state, true);
 		try {
 			let error = await attempt(state, request, false);
 			// 扩展注册的 provider 在「无扩展」子会话里找不到：装上扩展再试一次
 			if (error !== null && /No API provider registered for api:/i.test(error)) {
-				view.tokens = undefined;
-				view.toolCalls = undefined;
-				view.result = undefined;
+				state.view.tokens = undefined;
+				state.view.toolCalls = undefined;
+				state.view.result = undefined;
 				state.assistantTurns = 0;
 				error = await attempt(state, request, true);
 			}
-			await adoptSessionCost(view);
+			await adoptSessionCost(state.view);
 			if (state.controller.signal.aborted) {
-				settle(state, { status: "aborted", error: "已停止", result: view.result });
+				settle(state, { status: "aborted", error: "已停止", result: state.view.result });
 			} else if (error !== null) {
-				settle(state, { status: "failed", error: explainError(error), result: view.result });
+				settle(state, { status: "failed", error: explainError(error), result: state.view.result });
 			} else {
-				settle(state, { status: "completed", result: view.result });
+				settle(state, { status: "completed", result: state.view.result });
 			}
 		} catch (caught) {
 			settle(state, {
@@ -417,6 +428,34 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 		}
 	}
 
+	/** 向运行中的单个子代理发送中途纠偏（Pi 原生 session.steer） */
+	async function steer(runId: string, text: string): Promise<void> {
+		const trimmed = text.trim();
+		if (!trimmed) throw new Error("纠偏指令不能为空");
+		const state = runs.get(runId);
+		if (!state) throw new Error("没有这个子代理");
+		if (state.settled || state.view.status !== "running") {
+			throw new Error("该子代理当前不在运行中，无法纠偏");
+		}
+		if (!state.session) {
+			throw new Error("子代理刚启动，请 1 秒后再发纠偏");
+		}
+		if (typeof state.session.steer !== "function") {
+			throw new Error("当前引擎不支持对运行中的子代理单独纠偏");
+		}
+		if (state.session.isStreaming === false) {
+			throw new Error("子代理刚启动，请 1 秒后再发纠偏");
+		}
+		try {
+			await state.session.steer(trimmed);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			throw new Error(`发送纠偏失败：${message}`);
+		}
+		state.view = { ...state.view, lastSteer: trimmed.slice(0, 120) };
+		publish(state, true);
+	}
+
 	return {
 		async start(request) {
 			const id = `sub-${randomUUID().replace(/-/g, "").slice(0, 8)}`;
@@ -429,6 +468,8 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 				status: "queued",
 				task: request.task,
 				startedAt: now(),
+				canSteer: true,
+				...(request.profile.shape ? { shape: request.profile.shape } : {}),
 			};
 			const state: RunState = {
 				view,
@@ -448,6 +489,7 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 		},
 
 		interrupt,
+		steer,
 
 		get(id) {
 			const state = runs.get(id);

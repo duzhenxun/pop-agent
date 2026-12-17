@@ -730,13 +730,15 @@ export function createClaudeEngine(options: ClaudeEngineOptions = {}): ClaudeEng
 			});
 			const plan = currentPolicy();
 			const subagentDetail =
-				options.subagentPolicy && plan.enabled && plan.profiles.length > 0
-					? plan.profiles
-							.map(
+				options.subagentPolicy && plan.enabled
+					? [
+							"- readonly (Read-only): 只读调研/分析/审校底座",
+							"- execute (Execute): 读写与执行底座",
+							...plan.profiles.map(
 								(profile) =>
 									`- ${profile.id} (${profile.label}): ${profile.description || profile.label}\n  SystemPrompt: ${profile.systemPrompt.trim()}`,
-							)
-							.join("\n")
+							),
+						].join("\n")
 					: "";
 			const model = currentModelId(binding.models);
 			const metaLines = [

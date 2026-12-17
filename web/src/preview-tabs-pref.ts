@@ -26,7 +26,8 @@ type StoredTab =
 	| { kind: "file"; path: string; root: string }
 	| { kind: "web"; url: string }
 	| { kind: "files" }
-	| { kind: "canvas" };
+	| { kind: "canvas" }
+	| { kind: "command" };
 
 type StoredPanelState = {
 	tabs: StoredTab[];
@@ -50,6 +51,7 @@ function toStoredTab(item: AnyItem): StoredTab | null {
 	if (item.kind === "web") return { kind: "web", url: item.url ?? "" };
 	if (item.kind === "files") return { kind: "files" };
 	if (item.kind === "canvas") return { kind: "canvas" };
+	if (item.kind === "command") return { kind: "command" };
 	return null;
 }
 
@@ -57,6 +59,7 @@ function toStoredTab(item: AnyItem): StoredTab | null {
 export function restorePanelItems(tabs: readonly StoredTab[]): PanelItem[] {
 	const items: PanelItem[] = [];
 	let hasCanvas = false;
+	let hasCommand = false;
 	tabs.slice(0, MAX_RESTORED_TABS).forEach((tab, index) => {
 		if (tab.kind === "file") {
 			// 跟 `openFileInPanel` 同一个 id 规则：同一条会话里不会出现两份同一个文件
@@ -68,6 +71,11 @@ export function restorePanelItems(tabs: readonly StoredTab[]): PanelItem[] {
 			if (!hasCanvas) {
 				hasCanvas = true;
 				items.push({ id: "canvas", kind: "canvas" });
+			}
+		} else if (tab.kind === "command") {
+			if (!hasCommand) {
+				hasCommand = true;
+				items.push({ id: "command", kind: "command" });
 			}
 		} else {
 			items.push({ id: `files:restored:${index}`, kind: "files" });
@@ -100,7 +108,7 @@ function isStoredTab(value: unknown): value is StoredTab {
 	const tab = value as Record<string, unknown>;
 	if (tab.kind === "file") return typeof tab.path === "string" && tab.path !== "" && typeof tab.root === "string";
 	if (tab.kind === "web") return typeof tab.url === "string";
-	return tab.kind === "files" || tab.kind === "canvas";
+	return tab.kind === "files" || tab.kind === "canvas" || tab.kind === "command";
 }
 
 /**

@@ -28,6 +28,8 @@ import type { PushStore } from "../push/push.js";
 import type { MobilePushStore } from "../push/mobile-push.js";
 import { registerPushRoutes } from "../push/push-routes.js";
 import { registerTemplatePromptRoutes } from "../session/template-prompt-routes.js";
+import { registerBotProfileGenRoutes } from "../bots/profile-generator-routes.js";
+import type { BotProfileGenInput, GenerateBotProfileResult } from "../bots/profile-generator.js";
 import { registerNewChatSuggestRoutes } from "../session/newchat-suggest-routes.js";
 import type { GenerateTemplatePromptResult, TemplatePromptInput } from "../session/template-prompt.js";
 import { registerCronPromptRoutes } from "../session/cron-prompt-routes.js";
@@ -89,6 +91,11 @@ export function registerAuxRoutes(
 			input: Partial<Record<keyof TemplatePromptInput, unknown>>,
 			conversationId: string | null,
 		) => Promise<GenerateTemplatePromptResult>;
+		/** Bot 表单的「✨ AI 生成」：按名字或一句话生成简介、SOUL、系统指令与快捷开场白 */
+		generateBotProfile?: (
+			input: Partial<Record<keyof BotProfileGenInput, unknown>>,
+			conversationId: string | null,
+		) => Promise<GenerateBotProfileResult>;
 		/** 定时任务的「AI 生成」：按任务标题写一段任务描述（交给运行时的一次性问答） */
 		generateCronPrompt?: (name: unknown, conversationId: string | null) => Promise<GenerateCronPromptResult>;
 		/** 新会话页的「AI 推荐开场」：按工作区与用户习惯现生成几条胶囊（交给运行时的一次性问答） */
@@ -138,6 +145,9 @@ export function registerAuxRoutes(
 	});
 	if (options.generateTemplatePrompt) {
 		registerTemplatePromptRoutes(app, { generate: options.generateTemplatePrompt, log: options.log });
+	}
+	if (options.generateBotProfile) {
+		registerBotProfileGenRoutes(app, { generate: options.generateBotProfile, log: options.log });
 	}
 	if (options.generateCronPrompt) {
 		registerCronPromptRoutes(app, { generate: options.generateCronPrompt, log: options.log });

@@ -19,10 +19,15 @@ const RESULT_CHARS = 4000;
 const SUBAGENT_TOOL_NAMES = new Set(["task", "agent", "subagent", "subagent_fork"]);
 
 const BUILTIN_LABELS: Record<string, string> = {
+	readonly: "Read-only",
+	execute: "Execute",
 	explore: "Explore",
+	plan: "Plan",
+	coder: "Coder",
+	ui: "UI",
+	qa: "QA",
 	"general-purpose": "General purpose",
 	general: "General",
-	plan: "Plan",
 	subagent: "Subagent",
 	fork: "Fork",
 };
@@ -76,12 +81,12 @@ export function isAcpSubagentTool(
 }
 
 function defaultProfileOf(toolName: string | undefined, title: string | undefined, input: Record<string, unknown> | null): string {
-	const explicit = pickString(input, "subagent_type", "agent", "type");
+	const explicit = pickString(input, "role", "subagent_type", "agent", "type");
 	if (explicit) return explicit;
 	const lower = ((toolName ?? title) ?? "").trim().toLowerCase();
 	if (lower === "subagent_fork") return "fork";
 	if (lower === "subagent") return "subagent";
-	return "general-purpose";
+	return "execute";
 }
 
 function modelOfInput(input: Record<string, unknown> | null): string | undefined {

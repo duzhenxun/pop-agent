@@ -26,6 +26,8 @@ export type EngineProviderRecord = {
 	models: EngineProviderModel[];
 	/** 是否为当前默认 / 激活的服务商 */
 	active?: boolean;
+	/** true = 复用目标引擎自带的内置目录协议与端点（如 dsh 的 pi-ai 内置服务商） */
+	useBuiltinCatalog?: boolean;
 	source?: "native" | "profile";
 };
 
@@ -41,7 +43,36 @@ export type EngineProviderInput = {
 	models: EngineProviderModel[];
 	setAsDefault?: boolean;
 	defaultModelId?: string;
+	/** true = 走目标引擎内置服务商目录格式（不强写自定义 api / baseURL） */
+	useBuiltinCatalog?: boolean;
 };
+
+export type PiImportCandidate = {
+	id: string;
+	api?: string;
+	baseUrl: string;
+	models: EngineProviderModel[];
+	isOAuth: boolean;
+	hasKey: boolean;
+};
+
+export type PiImportPlan =
+	| {
+			importable: true;
+			targetId?: string;
+			api: EngineProviderApi;
+			baseUrl: string;
+			useBuiltinCatalog?: boolean;
+			/** 界面展示的原生集成 / 协议适配徽标 */
+			modeBadge?: string;
+			modeBadgeEn?: string;
+	  }
+	| {
+			importable: false;
+			rawApi?: string;
+			blockedReason: string;
+			blockedReasonEn: string;
+	  };
 
 export type EngineProviderConfigSummary = {
 	engine: string;
@@ -77,16 +108,31 @@ export type EngineProviderAdapter = {
 	readSecretKey?: (providerId: string) => Promise<string | undefined>;
 	/** 可选：启动对应引擎子进程时注入的环境变量（例如通过 UI 保存的密钥对应的 env var） */
 	extraEnv?: () => Record<string, string>;
+	/** 可选：按当前目标引擎实际集成的服务商/协议判定 Pi 来源能否导入以及转换格式 */
+	resolvePiImport?: (source: PiImportCandidate) => PiImportPlan;
 };
 
 export type PiImportSource = {
 	id: string;
 	name: string;
 	api: EngineProviderApi;
+	/** Pi 里的原始协议名（当它不是标准 OpenAI / Anthropic 协议时保留，供前端如实展示） */
+	rawApi?: string;
 	baseUrl: string;
 	hasKey: boolean;
 	keyHint?: string;
 	models: EngineProviderModel[];
 	/** 若为 OAuth 订阅登录而非静态 API Key，无法直接导出为静态 key */
 	isOAuth: boolean;
+	/** 是否支持直接一键导入到目标引擎 */
+	importable: boolean;
+	/** true = 将按目标引擎内置服务商格式导入 */
+	useBuiltinCatalog?: boolean;
+	/** 原生集成 / 自动适配的说明标签 */
+	modeBadge?: string;
+	modeBadgeEn?: string;
+	/** 不可导入时的简短中文说明 */
+	blockedReason?: string;
+	/** 不可导入时的英文说明 */
+	blockedReasonEn?: string;
 };

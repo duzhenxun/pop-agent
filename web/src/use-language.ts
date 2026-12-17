@@ -2,6 +2,34 @@ import { useCallback, useEffect, useState } from "react";
 import { LANGUAGE_KEY, applyDocumentLang, readLanguage, writeLanguage, type Language } from "./language.ts";
 
 /**
+ * 用户主动切语言时的服务端同步钩子（由 `ws.ts` 反向注册，避免 `ws.ts` ↔ `use-language.ts` 循环依赖）。
+ * 返回 `true` 表示本次已向服务端发送同步请求。
+ */
+type LanguageSyncFn = (next: Language) => boolean;
+let languageSyncHandler: LanguageSyncFn | null = null;
+let pendingUiLanguageSync: Language | null = null;
+
+export function registerLanguageSync(handler: LanguageSyncFn): void {
+	languageSyncHandler = handler;
+}
+
+export function syncUiLanguageToServer(next: Language): void {
+	if (languageSyncHandler?.(next)) {
+		pendingUiLanguageSync = next;
+	}
+}
+
+export function getPendingUiLanguageSync(): Language | null {
+	return pendingUiLanguageSync;
+}
+
+export function clearPendingUiLanguageSync(settled?: Language): void {
+	if (settled === undefined || pendingUiLanguageSync === settled) {
+		pendingUiLanguageSync = null;
+	}
+}
+
+/**
  * 英文词条表**按需下载**：`i18n-en.ts` 有 400 多条词条、打包后约 13KB，
  * 而中文用户（浏览器是中文的那部分）一条都用不上 —— 静态 import 等于给所有人的入口白加 13KB。
  * 所以它只在这里被 `import()`，成一个独立 chunk（见 main.tsx 的启动顺序）。
@@ -66,13 +94,18 @@ export function useLanguage(): { language: Language; setLanguage: (next: Languag
 	useEffect(() => applyDocumentLang(language), [language]);
 
 	// 走 writeLanguage 而不是直接 setState：它负责写存储 + 改 <html lang> + 广播，
-	// 本组件靠上面那个事件监听同一张表更新（和其它订阅者走同一条路，不分叉）
+	// 本组件靠上面那个事件监听同一张表更新（和其它订阅者走同一条路，不分叉）；
+	// 同时把用户主动切换后的界面语言静默同步给服务端。
 	const setLanguage = useCallback((next: Language) => {
 		if (next !== "en") {
 			writeLanguage(next);
+			syncUiLanguageToServer(next);
 			return;
 		}
-		void loadEnTable().then(() => writeLanguage(next));
+		void loadEnTable().then(() => {
+			writeLanguage(next);
+			syncUiLanguageToServer(next);
+		});
 	}, []);
 
 	return { language, setLanguage };

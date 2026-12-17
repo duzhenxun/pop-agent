@@ -19,7 +19,7 @@ import { join } from "node:path";
 export function piAgentDir(): string {
 	return process.env[PI_AGENT_DIR_ENV] ?? join(homedir(), ".pi", "agent");
 }
-import type { PiProject } from "../protocol.js";
+import type { PiProject, PiSessionSummary } from "../protocol.js";
 
 export function createPiSessionsProvider(options: { agentDir: string; dataDir: string }): () => Promise<PiProject[]> {
 	let cache: PiSessionsCache = { v: CACHE_VERSION, entries: {} };
@@ -47,5 +47,41 @@ export function createPiSessionsProvider(options: { agentDir: string; dataDir: s
 				model: session.model,
 			})),
 		}));
+	};
+}
+
+/**
+ * 常驻 Bot 独立会话目录扫描器（`<dataDir>/bot-sessions`）：
+ * 与主引擎的 `~/.pi/agent/sessions` 物理隔离，切任何顶栏 Agent 都不受影响。
+ */
+export function createBotSessionsProvider(options: {
+	sessionsRoot: string;
+	dataDir: string;
+}): () => Promise<PiSessionSummary[]> {
+	let cache: PiSessionsCache = { v: CACHE_VERSION, entries: {} };
+	const cacheFile = join(options.dataDir, "bot-sessions-cache.json");
+	let loaded = false;
+
+	return async () => {
+		if (!loaded) {
+			cache = await readCacheFile(cacheFile);
+			loaded = true;
+		}
+		const result = await scanPiSessions({ sessionsRoot: options.sessionsRoot, cache });
+		cache = result.cache;
+		if (result.read > 0) await writeCacheFile(cacheFile, cache).catch(() => {});
+		return result.groups
+			.flatMap((group) =>
+				group.sessions.map((session) => ({
+					id: session.id,
+					title: session.title,
+					startedAt: session.startedAt,
+					sessionPath: session.path,
+					updatedAt: session.updatedAt,
+					cwd: session.cwd,
+					model: session.model,
+				})),
+			)
+			.sort((a, b) => b.updatedAt - a.updatedAt);
 	};
 }

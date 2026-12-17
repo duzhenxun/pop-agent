@@ -65,6 +65,10 @@ export type UiMessage = {
 	 * 它不在目标引擎的原生会话树里（前端据此标出来源与分界线，且不显示同引擎原生分叉按钮）。
 	 */
 	carriedFrom?: { engine: string; label: string };
+	/** 这条助手回复由哪个 Bot 发出（V1 单聊记录归属，V2 群聊渲染对应 Bot 头像与昵称） */
+	senderBotId?: string;
+	/** 跨引擎 Bot / 群聊消息记录实际执行引擎名（如 pi / agy / codex / claude） */
+	senderEngine?: string;
 };
 
 export type Notice = {
@@ -269,6 +273,11 @@ export type SessionStats = {
 
 export type {
 	AppearanceView,
+	BotAvatar,
+	BotGroupDispatchMode,
+	BotGroupSpec,
+	BotPrefs,
+	BotWorkspaceMode,
 	ClientPrefsView,
 	ProjectPrefs,
 	PromptTemplate,
@@ -276,7 +285,7 @@ export type {
 	SessionPrefs,
 	SettingsView,
 } from "./protocol-settings.js";
-import type { PromptTemplate, SettingsView } from "./protocol-settings.js";
+import type { BotAvatar, BotWorkspaceMode, PromptTemplate, SettingsView } from "./protocol-settings.js";
 import type { PriceSegment } from "./util/pricing.js";
 
 /* ── 画布（agent 生成的“接下来要做什么”图） ─────────────────── */
@@ -528,6 +537,12 @@ export type SubagentRunView = {
 	 * 只有一行摘要，完整参数不给 —— 快照每 300ms 推一次，不能跟着膨胀。
 	 */
 	activeTool?: { name: string; argsSummary: string; startedAt: number };
+	/** 几何核心轮廓 ID（继承自常驻专家模板，缺省由前端按角色推算） */
+	shape?: string;
+	/** 该运行态是否支持单节点中途纠偏（Pi 原生子会话在 running 态下为 true） */
+	canSteer?: boolean;
+	/** 最近一次发出的纠偏摘要，便于卡片展示反馈 */
+	lastSteer?: string;
 	error?: string;
 };
 
@@ -539,16 +554,42 @@ export type SubagentProfileView = {
 	/** 内置模板的英文描述（仅当描述还是内置原句时下发；界面用它 `t(description, descriptionEn)`） */
 	descriptionEn?: string;
 	systemPrompt: string;
+	/** 常驻 Bot 的独立性格 / 沟通姿态 / 原则（落盘在 `~/.pi/agent/agents/<id>/SOUL.md`） */
+	soul?: string;
+	/** 几何核心轮廓 ID（如 circle / squircle / hexagon / diamond / shield / triangle / sigil） */
+	shape?: string;
 	tools: string[];
+	/** 常驻 Bot 执行引擎（如 pi / agy / codex / claude / opencode / dsh；缺省走 pi） */
+	engine?: string;
 	model?: string;
 	thinking?: string;
 	maxTurns?: number;
 	enabled: boolean;
 	builtin: boolean;
+	/** 是否在左侧栏「Bots」区块显示为可直聊的常驻 Bot（老模板缺省 false） */
+	showInSidebar?: boolean;
+	/** 是否允许被主会话作为子代理委派（缺省沿用 enabled） */
+	allowAsSubagent?: boolean;
+	/** 外观头像（BotFace 几何形象或自定义 Emoji） */
+	avatar?: BotAvatar;
+	/** 工作目录策略：跟随当前活跃目录 / 固定目录 / 不绑定项目 */
+	workspaceMode?: BotWorkspaceMode;
+	/** `workspaceMode === "fixed"` 时的固定本地目录 */
+	workspace?: string;
+	/** 优先使用的技能名称列表（空 = 不限） */
+	skills?: string[];
+	/** 允许使用的 MCP 列表（空 = 不限） */
+	mcps?: string[];
+	/** 空白迎宾页上的快捷开场提问（最多 4 条） */
+	starterPrompts?: string[];
 };
 
-/** 子代理总开关 + 并发上限 */
-export type SubagentSettingsView = { enabled: boolean; concurrency: number };
+/** 子代理总开关 + 并发上限 + 是否允许自动注入并复用已保存的常驻专家模板（默认关闭 = 纯按需动态组队） */
+export type SubagentSettingsView = {
+	enabled: boolean;
+	concurrency: number;
+	reusePinnedProfiles?: boolean;
+};
 
 /** 待带入交接上下文的摘要（界面提示条用） */
 export type PendingHandoffView = {
@@ -610,6 +651,14 @@ export type BackgroundTaskView = {
 	logLines: number;
 };
 
+/** 群聊多 Bot 调度中的实时发言队列视图（前端身份栏展示「当前发言 + 待发言 + 接力跳数」） */
+export type GroupTurnQueueView = {
+	currentBotId: string;
+	queuedBotIds: string[];
+	hop: number;
+	maxHops: number;
+};
+
 export type Snapshot = {
 	protocolVersion: number;
 	engine: EngineName;
@@ -663,6 +712,14 @@ export type Snapshot = {
 	thinkingLevels: string[];
 	/** pi 已有项目与会话（ADR-0021 §1）。可选：带 `slim=1` 的客户端只在清单变了时才收到，省下上百 KB */
 	piProjects?: PiProject[];
+	/** 独立常驻 Bot 运行时的历史会话清单（与顶栏主引擎解耦，切引擎不清空） */
+	botSessions?: PiSessionSummary[];
+	/** 多 Bot 群聊的独立共享时间线会话清单（与顶栏主引擎解耦，切引擎不清空） */
+	botGroupSessions?: PiSessionSummary[];
+	/** 各群聊会话正在执行的发言队列状态（当前发言 Bot + 待发言列表 + 跳数） */
+	groupTurnQueue?: Record<string, GroupTurnQueueView>;
+	/** 独立常驻 Bot 运行时的可用模型列表（与顶栏主引擎解耦，切引擎不清空） */
+	botModels?: ModelOption[];
 	/**
 	 * 版本号（抬头显示）：web = pop-agent 自己，engine = 引擎 SDK（拿不到为 null）。
 	 * latest = 上游（GitHub `main`）最新版本，查不到为 null（离线/超时）；
@@ -842,11 +899,11 @@ export type DeleteSubagentProfileRequest = {
 	payload: { profileId: string };
 };
 
-/** 子代理总开关 / 并发上限（落 `agents/settings.json` 里我们自己那个键） */
+/** 子代理总开关 / 并发上限 / 常驻专家复用开关（落 `agents/settings.json` 里我们自己那个键） */
 export type SetSubagentSettingsRequest = {
 	id: string;
 	type: "set_subagent_settings";
-	payload: { enabled?: boolean; concurrency?: number };
+	payload: { enabled?: boolean; concurrency?: number; reusePinnedProfiles?: boolean };
 };
 
 /** 停掉一个正在跑的子代理（只停它，不动主会话那一轮） */
@@ -854,6 +911,13 @@ export type InterruptSubagentRequest = {
 	id: string;
 	type: "interrupt_subagent";
 	payload: { runId: string };
+};
+
+/** 向运行中的单个子代理发送中途纠偏指令（Pi 原生 session.steer） */
+export type SteerSubagentRequest = {
+	id: string;
+	type: "steer_subagent";
+	payload: { runId: string; text: string };
 };
 
 /** 切换当前会话的模型（ADR-0020 §P2）：写进会话文件，续聊时不变 */
@@ -1077,6 +1141,7 @@ export type ClientRequest =
 	| DeleteSubagentProfileRequest
 	| SetSubagentSettingsRequest
 	| InterruptSubagentRequest
+	| SteerSubagentRequest
 	| CancelQueuedRequest
 	| RemoveModelRequest
 	| SetEnabledModelsRequest
@@ -1108,6 +1173,14 @@ export type NewChatRequest = {
 		workspace?: string;
 		/** 开一条临时会话（内存里跑、不落盘）；引擎不支持时服务端退回普通会话并提示 */
 		ephemeral?: boolean;
+		/** 新建会话是否直接开启「纯粹总指挥（指挥模式）」 */
+		commander?: boolean;
+		/** 归属到指定常驻 Bot（路由到独立常驻 Bot 引擎，不受顶栏切 Agent 影响） */
+		botId?: string;
+		/** 归属到指定多 Bot 群聊（落盘独立共享时间线，不受顶栏切 Agent 影响） */
+		groupId?: string;
+		/** true = 将新建的 Bot / 群会话设为常驻主会话（缺省仅在尚无常驻时自动设为常驻） */
+		setAsPrimary?: boolean;
 	};
 };
 

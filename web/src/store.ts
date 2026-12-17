@@ -47,7 +47,13 @@ type AppState = {
 	 * 纯客户端状态（跟输入框的 `draft` 同一类）：它描述的是「界面上正在填的东西」，
 	 * 不是会话本身，所以不进快照（ADR-0012）。刷新即丢：这时候确实什么都还没发起。
 	 */
-	newSession: { workspace: string | null; ephemeral: boolean } | null;
+	newSession: {
+		workspace: string | null;
+		ephemeral: boolean;
+		botId?: string;
+		groupId?: string;
+		setAsPrimary?: boolean;
+	} | null;
 	/**
 	 * 本地缓存先铺上的会话正文（见 session-cache.ts）。
 	 * 只是「预览」：服务端快照一到就退休（清成 null），权威数据永远在 snapshot 里。
@@ -184,6 +190,68 @@ export function startNewSession(workspace?: string | null): void {
 	// 而不是先挂一句「不在项目中工作」，结果发出去还是落在当前项目。
 	const current = getAppState().snapshot?.files?.root ?? null;
 	setAppState({ newSession: { workspace: workspace === undefined ? current : workspace, ephemeral: false } });
+}
+
+/**
+ * 进入某个常驻 Bot 的空白迎宾态（不立即在磁盘建空会话，发第一条消息时才建）：
+ *   - 首次点 Bot 或常驻已归档/删除：`setAsPrimary: true`（发首句后自动成为常驻）；
+ *   - 点 Bot 行右侧「+」开独立子话题：`setAsPrimary: false`（原常驻保持不变）。
+ */
+export function startBotChat(
+	botId: string,
+	options: { setAsPrimary?: boolean; workspace?: string | null } = {},
+): void {
+	focusComposer();
+	handoffDraft(null);
+	const snap = getAppState().snapshot;
+	const profile = snap?.subagentProfiles.find((item) => item.id === botId) ?? null;
+	const defaultWs =
+		options.workspace !== undefined
+			? options.workspace
+			: profile?.workspaceMode === "fixed" && profile.workspace
+				? profile.workspace
+				: profile?.workspaceMode === "none"
+					? null
+					: (snap?.files?.root ?? null);
+	setAppState({
+		newSession: {
+			workspace: defaultWs,
+			ephemeral: false,
+			botId,
+			...(options.setAsPrimary === true ? { setAsPrimary: true } : {}),
+		},
+	});
+}
+
+/**
+ * 进入多 Bot 群聊的空白迎宾态（发首条消息时才在独立群时间线落盘）：
+ *   - 首次点群或常驻群会话被清理：`setAsPrimary: true`；
+ *   - 点群行右侧「+」开新议题：`setAsPrimary: false`（原常驻群聊不变）。
+ */
+export function startBotGroupChat(
+	groupId: string,
+	options: { setAsPrimary?: boolean; workspace?: string | null } = {},
+): void {
+	focusComposer();
+	handoffDraft(null);
+	const snap = getAppState().snapshot;
+	const group = snap?.settings.botPrefs?.groups?.find((item) => item.id === groupId) ?? null;
+	const defaultWs =
+		options.workspace !== undefined
+			? options.workspace
+			: group?.workspaceMode === "fixed" && group.workspace
+				? group.workspace
+				: group?.workspaceMode === "none"
+					? null
+					: (snap?.files?.root ?? null);
+	setAppState({
+		newSession: {
+			workspace: defaultWs,
+			ephemeral: false,
+			groupId,
+			...(options.setAsPrimary === true ? { setAsPrimary: true } : {}),
+		},
+	});
 }
 
 /** 换项目（输入框上方那个下拉框选完）：只改「这条新会话放哪」，服务端仍什么都没建 */

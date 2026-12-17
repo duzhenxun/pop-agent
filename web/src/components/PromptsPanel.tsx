@@ -54,7 +54,14 @@ export function PromptsPanel({ onClose }: { onClose: () => void }) {
 		interruptSpeechForSend("now");
 		if (newSession) {
 			createSessionAndSend(phrase, undefined, "now", newSession.workspace ?? undefined, {
-				ephemeral: newSession.ephemeral && snapshot?.engineCapabilities.ephemeralChat === true,
+				ephemeral:
+					!newSession.botId &&
+					!newSession.groupId &&
+					newSession.ephemeral &&
+					snapshot?.engineCapabilities.ephemeralChat === true,
+				...(newSession.botId ? { botId: newSession.botId } : {}),
+				...(!newSession.botId && newSession.groupId ? { groupId: newSession.groupId } : {}),
+				...((newSession.botId || newSession.groupId) && newSession.setAsPrimary ? { setAsPrimary: true } : {}),
 			});
 		} else {
 			sendMessage(phrase, undefined, "now");

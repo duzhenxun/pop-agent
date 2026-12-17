@@ -39,8 +39,8 @@ type RuntimeServicesOptions = {
 	nextId: (prefix: string) => string;
 	/** 提示真正推给界面时调用（runtime 负责塞进 state.notices 并发事件） */
 	onNotice: (notice: Notice) => void;
-	/** 审批弹窗状态变化（null = 清空） */
-	onPending: (pending: PendingApproval | null) => void;
+	/** 审批弹窗状态变化（null = 清空）；第二参为该审批归属会话 */
+	onPending: (pending: PendingApproval | null, conversationId: string | null) => void;
 	isWaitingForUser: () => boolean;
 	/** 某个会话当前的审批模式（模式的事实源在 state 上，桥只读） */
 	modeOf: (conversationId: string | null) => ApprovalMode;

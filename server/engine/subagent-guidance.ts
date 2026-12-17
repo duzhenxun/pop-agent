@@ -5,18 +5,28 @@
  * 现象是用户说「并行看这几个目录」，它自己串行跑三遍 bash，然后说「我没有 spawn 能力」。
  * 工具描述模型经常只看一遍就忘，这段是每次请求都在的固定提示（所以写得很短）。
  *
- * 只在子代理**开启且有可用模板**时才拼进系统提示（见 pi-sdk 的 startSession）。
+ * 只要子代理**全局开启**就拼进系统提示（支持 0 常驻模板下按需动态组建临时角色）。
  */
-export const SUBAGENT_GUIDANCE = [
-	"## Delegating to subagents",
-	"You have an `Agent` tool. Each subagent runs as a separate Pi session with its own context and",
-	"a restricted tool set, and the user can watch or stop it in the workspace's Agents panel.",
-	"- When a task splits into independent parts (several directories to inspect, several sources to",
-	"  fetch, several files to review), issue one `Agent` call per part **in the same reply** so they",
-	"  run in parallel, instead of doing each one yourself in sequence.",
-	"- Delegate work that would flood your context (broad searches, long reads) and keep the",
-	"  conclusion; do small, sequential or interdependent steps yourself.",
-	"- Give every call a short `description` (it is the row title in the panel) and a self-contained",
-	"  `prompt`; the subagent cannot see this conversation.",
-	"- Never claim you cannot spawn subagents: if an `Agent` call fails, report the error it returned.",
-].join("\n");
+export function subagentGuidance(lang: "zh" | "en" = "zh"): string {
+	const namingLine =
+		lang === "en"
+			? "- Role naming (English UI): Invent concise English specialist `role` names matching the user's domain (e.g. `Researcher`, `Planner`, `Data Analyst`, `UI Refiner`, `Reviewer`) and optional `instructions`, or reuse any user-pinned template."
+			: "- 角色起名规范（中文界面）：所有动态创建的子代理角色名（`role`）必须使用简洁中文岗位名，严格控制在 **2–4 字纯职能短称呼**（如「竞品调研」「代码审查」「安全复核」「前端微调」「方案策划」「数据分析」「质量审校」），严禁把具体业务名/模块名拼进 `role`（具体任务写在 `description` 中），禁止使用英文 slug 或英文职位名；可附带 `instructions`，或按 ID 复用常驻模板。";
+	return [
+		"## Delegating to subagents (On-Demand Squad)",
+		"You have an `Agent` tool that spawns isolated subagent sessions with task-appropriate permissions",
+		"(`execute` grants full workspace + command/script/file tools; `readonly` is limited to file/grep inspection without commands).",
+		"Subagents may be granted any permissions their task needs: prefer `execute` whenever a role needs shell commands, scripts, tests, or file edits — even for research, review, or audit roles (enforce no-edit discipline in `instructions`/`prompt` when files should not change) — and only pick `readonly` when certain no command execution is required.",
+		"The user can watch or stop every specialist live in the Command Room and Agents strip.",
+		namingLine,
+		"- When a task splits into independent parts (several sources to analyze, several sections to draft,",
+		"  several modules to inspect), issue one `Agent` call per part **in the same reply** so they run in parallel.",
+		"- Delegate work that would flood your context (broad searches, long reads) and keep the",
+		"  conclusion; do small, sequential or interdependent steps yourself.",
+		"- Give every call a short `description` (card title) and a self-contained `prompt`;",
+		"  the subagent cannot see this conversation.",
+		"- Never claim you cannot spawn subagents: if an `Agent` call fails, report the error it returned.",
+	].join("\n");
+}
+
+export const SUBAGENT_GUIDANCE = subagentGuidance("zh");

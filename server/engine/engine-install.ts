@@ -17,6 +17,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { appendToPath, pathSeparator } from "../util/desktop.js";
 import { findExecutable, resolveCli } from "../util/spawn-cli.js";
@@ -146,10 +147,16 @@ export function engineStatus(
 		const found = find(bin, env);
 		if (found) return { ...base, installed: true, path: found };
 	}
-	// 上次点过安装：prefix 的 bin 里应该就有（PATH 是启动/安装时追加进去的）
-	const binDir = prefixBinDir(npmPrefix(options.dataDir), platform);
+	// 上次点过安装：prefix 的 bin 里应该就有（PATH 是启动/安装时追加进去的）；
+	// POSIX 下同时兜底查 `~/.local/bin`（uv tool / pipx / 官方 install.sh 的默认落点，避免新装后需重启才认到）
+	const extraDirs = [prefixBinDir(npmPrefix(options.dataDir), platform)];
+	if (platform !== "win32") {
+		const home = env.HOME?.trim() || homedir();
+		if (home) extraDirs.push(join(home, ".local", "bin"));
+	}
+	const extraPath = extraDirs.join(pathSeparator(platform));
 	for (const bin of spec.bins) {
-		const found = findExecutable(bin, { PATH: binDir, PATHEXT: env.PATHEXT }, platform, options.exists);
+		const found = findExecutable(bin, { PATH: extraPath, PATHEXT: env.PATHEXT }, platform, options.exists);
 		if (found) return { ...base, installed: true, path: found };
 	}
 	return { ...base, installed: false, path: null };

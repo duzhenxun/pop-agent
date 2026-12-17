@@ -47,6 +47,9 @@ export function createBuiltinEngineRegistry(options: {
 	 * dsh 吃不到它 —— 它只能靠进程级 patch，启动时定型（见 dsh-prompt-patch.ts）。
 	 */
 	thinkCount?: () => number;
+	uiLanguage?: () => "zh" | "en";
+	isCommanderSession?: (sessionId: string) => boolean;
+	disabledSubagentsFor?: (workspace: string) => readonly string[];
 	/**
 	 * 定时任务工具的宿主端口（ADR-0049）：只给 pi（工具是 SDK 的扩展点）。
 	 * 不给就不注册这个工具。
@@ -136,6 +139,9 @@ export function createBuiltinEngineRegistry(options: {
 						: {}),
 					...(options.skillPaths ? { skillPaths: options.skillPaths } : {}),
 					...(options.thinkCount ? { thinkCount: options.thinkCount } : {}),
+					...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
+					...(options.isCommanderSession ? { isCommanderSession: options.isCommanderSession } : {}),
+					...(options.disabledSubagentsFor ? { disabledSubagentsFor: options.disabledSubagentsFor } : {}),
 					...(options.cron ? { cron: options.cron } : {}),
 					...(options.appearance ? { appearance: options.appearance } : {}),
 					...(options.settings ? { settings: options.settings } : {}),

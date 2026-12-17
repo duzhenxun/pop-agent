@@ -37,7 +37,7 @@ export function ProviderForm({
 	 * 模型表由引擎自己的目录提供，这里不该出现 base url / api / 模型勾选那一堆 ——
 	 * 让用户填这些等于让他替 pi 抄目录，填错还会把内置 provider 配坏。
 	 */
-	const keyOnly = (initial?.models.length ?? 0) === 0 && (initial?.modelCount ?? 0) > 0;
+	const keyOnly = (initial?.models.length ?? 0) === 0 && (initial?.modelCount ?? 0) > 0 && !initial?.needsExtraConfig;
 	const t = useT();
 	const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 	const [fetching, setFetching] = useState(false);
@@ -223,203 +223,241 @@ export function ProviderForm({
 
 	return (
 		<div className="side-panel">
-			<label className="side-field">
-				<span>
-					{t("provider（小写，作为 provider/model 前缀）", "provider (lowercase; used as the provider/model prefix)")}
-				</span>
-				<input value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="my-endpoint" />
-			</label>
-			<label className="side-field">
-				<span>base url</span>
-				<input
-					value={baseUrl}
-					onChange={(event) => setBaseUrl(event.target.value)}
-					placeholder="https://api.example.com/v1"
-				/>
-			</label>
-			<label className="side-field">
-				<span>{t("api 形态", "API shape")}</span>
-				<select value={api} onChange={(event) => setApi(event.target.value)}>
-					<option value="openai-completions">openai-completions</option>
-					<option value="openai-responses">openai-responses</option>
-					<option value="anthropic-messages">anthropic-messages</option>
-					<option value="openai-codex-responses">openai-codex-responses</option>
-					<option value="typesafe-system-one">typesafe-system-one</option>
-				</select>
-			</label>
-			<label className="side-field">
-				<span>
-					API Key{t("（", " (")}
-					{initial?.hasKey
-						? t(
-								`已有 ${initial.keyHint ?? ""}，留空即不修改`,
-								`Saved ${initial.keyHint ?? ""} — leave empty to keep it`,
-							)
-						: initial?.credential === "oauth"
-							? t(
-									`已用订阅登录${initial.oauth?.accountHint ? `（账号 ${initial.oauth.accountHint}）` : ""}，留空即继续用订阅额度`,
-									`Signed in${initial.oauth?.accountHint ? ` (${initial.oauth.accountHint})` : ""} — leave empty to keep using subscription quota`,
-								)
-							: keyOnly
-								? t("填一把就能用", "just add a key")
-								: t("新增 provider 必填", "required for a new provider")}
-					{t("）", ")")}
-				</span>
-				<input
-					type="password"
-					value={apiKey}
-					onChange={(event) => setApiKey(event.target.value)}
-					placeholder="sk-…"
-					autoComplete="off"
-				/>
-			</label>
-			<label className="side-field">
-				<span>{t("自定义 Headers（每行 Name: Value）", "Custom headers (one Name: Value per line)")}</span>
-				<textarea
-					rows={3}
-					value={headersText}
-					onChange={(event) => setHeadersText(event.target.value)}
-					placeholder={
-						initial?.headerNames?.length
-							? t(
-									`已有：${initial.headerNames.join(", ")}；留空保持不变`,
-									`Saved: ${initial.headerNames.join(", ")} — leave empty to keep`,
-								)
-							: "X-Client: pop-agent"
-					}
-				/>
-			</label>
-			<div className="side-field">
-				<span className="prov-field-head">
-					{t("模型（勾选的才保存）", "Models (only ticked ones are saved)")}
-					<span className="side-panel-count">
-						{modelIds.length}/{modelRows.length}
-					</span>
-					<span className="prov-check-actions">
-						<button
-							type="button"
-							className="msg-action"
-							onClick={() => setAll(true)}
-							disabled={modelRows.every((row) => row.on)}
-							title={t("全部勾上（保存时全部写进 provider）", "Tick everything (all get written to the provider)")}
-						>
-							{t("全选", "Select all")}
-						</button>
-						<button
-							type="button"
-							className="msg-action"
-							onClick={() => setAll(false)}
-							disabled={modelRows.every((row) => !row.on)}
-							title={t("全部不勾（保存时一个模型都不写）", "Tick nothing (no model is written)")}
-						>
-							{t("全不选", "Select none")}
-						</button>
-					</span>
-					<button
-						type="button"
-						className="btn btn-tiny"
-						style={{ marginLeft: "auto" }}
-						onClick={() => void runBatchTest()}
-						disabled={!initial || batchBusy || modelIds.length === 0}
-						title={
-							!initial
-								? t("先保存 provider，再用已保存的配置测速", "Save the provider first, then test with its saved config")
-								: batchBusy
-									? t("正在逐个测速", "Testing models")
-									: t(
-											"逐个测试勾选的模型，每个模型会发一次最小请求",
-											"Tests each ticked model with one minimal request",
-										)
-						}
-					>
-						{batchBusy ? t("测速中…", "Testing…") : t("⏱ 批量测速", "⏱ Test speed")}
-					</button>
-					{batchBusy ? (
-						<button
-							type="button"
-							className="btn btn-tiny btn-danger"
-							onClick={() => batchAbort.current?.abort()}
-							title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
-						>
-							■ {t("停止", "Stop")} {batchDone}/{batchTotal}
-						</button>
-					) : null}
-					<button
-						type="button"
-						className="btn btn-tiny"
-						onClick={() => void fetchModelIds()}
-						disabled={fetching || baseUrl.trim() === ""}
-						title={t(
-							"调一次 GET /models 把可用模型拉回来，勾选要用的那些",
-							"Call GET /models to fetch the available models, then tick the ones you need",
-						)}
-					>
-						{fetching ? t("获取中…", "Fetching…") : t("⬇️ 从 API 获取", "⬇️ Fetch from API")}
-					</button>
-				</span>
-
-				{modelRows.length === 0 ? (
+			{keyOnly ? (
+				<>
 					<div className="side-panel-hint">
 						{t(
-							"还没有模型：点「从 API 获取」，或在下面手填一个 id",
-							"No models yet — fetch from the API, or add an id by hand below",
+							`「${initial?.label ?? provider}」是官方内置服务商，模型表由引擎目录提供（共 ${initial?.modelCount ?? 0} 个模型）。直接填入 API Key 保存即可，无需填写 base url 或模型列表。`,
+							`“${initial?.label ?? provider}” is a built-in provider whose ${initial?.modelCount ?? 0} models come from the engine catalog. Paste an API key and save — no base URL or model list needed.`,
 						)}
 					</div>
-				) : (
-					<div className="prov-checklist">
-						{modelRows.map((row) => (
-							<div className={`prov-check-row${row.on ? " prov-check-on" : ""}`} key={row.id}>
-								<label className="prov-check-label">
-									<input
-										type="checkbox"
-										checked={row.on}
-										onChange={(event) => toggleRow(row.id, event.target.checked)}
-									/>
-									<span className="mono">{row.id}</span>
-								</label>
-								<LatencyCell result={latency[row.id]} />
+					<label className="side-field">
+						<span>
+							API Key{t("（", " (")}
+							{initial?.hasKey
+								? t(
+										`已有 ${initial.keyHint ?? ""}，留空即不修改`,
+										`Saved ${initial.keyHint ?? ""} — leave empty to keep it`,
+									)
+								: t("填一把就能用", "just add a key")}
+							{t("）", ")")}
+						</span>
+						<input
+							type="password"
+							value={apiKey}
+							onChange={(event) => setApiKey(event.target.value)}
+							placeholder="sk-…"
+							autoComplete="off"
+						/>
+					</label>
+					{message ? (
+						<div className={message.kind === "ok" ? "side-ok" : "side-panel-hint side-error"}>{message.text}</div>
+					) : null}
+				</>
+			) : (
+				<>
+					<label className="side-field">
+						<span>
+							{t(
+								"provider（小写，作为 provider/model 前缀）",
+								"provider (lowercase; used as the provider/model prefix)",
+							)}
+						</span>
+						<input value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="my-endpoint" />
+					</label>
+					<label className="side-field">
+						<span>base url</span>
+						<input
+							value={baseUrl}
+							onChange={(event) => setBaseUrl(event.target.value)}
+							placeholder="https://api.example.com/v1"
+						/>
+					</label>
+					<label className="side-field">
+						<span>{t("api 形态", "API shape")}</span>
+						<select value={api} onChange={(event) => setApi(event.target.value)}>
+							<option value="openai-completions">openai-completions</option>
+							<option value="openai-responses">openai-responses</option>
+							<option value="anthropic-messages">anthropic-messages</option>
+							<option value="openai-codex-responses">openai-codex-responses</option>
+							<option value="google-generative-ai">google-generative-ai</option>
+							<option value="google-vertex">google-vertex</option>
+							<option value="typesafe-system-one">typesafe-system-one</option>
+						</select>
+					</label>
+					<label className="side-field">
+						<span>
+							API Key{t("（", " (")}
+							{initial?.hasKey
+								? t(
+										`已有 ${initial.keyHint ?? ""}，留空即不修改`,
+										`Saved ${initial.keyHint ?? ""} — leave empty to keep it`,
+									)
+								: initial?.credential === "oauth"
+									? t(
+											`已用订阅登录${initial.oauth?.accountHint ? `（账号 ${initial.oauth.accountHint}）` : ""}，留空即继续用订阅额度`,
+											`Signed in${initial.oauth?.accountHint ? ` (${initial.oauth.accountHint})` : ""} — leave empty to keep using subscription quota`,
+										)
+									: t("新增 provider 必填", "required for a new provider")}
+							{t("）", ")")}
+						</span>
+						<input
+							type="password"
+							value={apiKey}
+							onChange={(event) => setApiKey(event.target.value)}
+							placeholder="sk-…"
+							autoComplete="off"
+						/>
+					</label>
+					<label className="side-field">
+						<span>{t("自定义 Headers（每行 Name: Value）", "Custom headers (one Name: Value per line)")}</span>
+						<textarea
+							rows={3}
+							value={headersText}
+							onChange={(event) => setHeadersText(event.target.value)}
+							placeholder={
+								initial?.headerNames?.length
+									? t(
+											`已有：${initial.headerNames.join(", ")}；留空保持不变`,
+											`Saved: ${initial.headerNames.join(", ")} — leave empty to keep`,
+										)
+									: "X-Client: pop-agent"
+							}
+						/>
+					</label>
+					<div className="side-field">
+						<span className="prov-field-head">
+							{t("模型（勾选的才保存）", "Models (only ticked ones are saved)")}
+							<span className="side-panel-count">
+								{modelIds.length}/{modelRows.length}
+							</span>
+							<span className="prov-check-actions">
 								<button
 									type="button"
 									className="msg-action"
-									title={t("从列表里删掉这一行", "Remove this row")}
-									onClick={() => removeRow(row.id)}
+									onClick={() => setAll(true)}
+									disabled={modelRows.every((row) => row.on)}
+									title={t("全部勾上（保存时全部写进 provider）", "Tick everything (all get written to the provider)")}
 								>
-									{t("移除", "Remove")}
+									{t("全选", "Select all")}
 								</button>
-							</div>
-						))}
-					</div>
-				)}
+								<button
+									type="button"
+									className="msg-action"
+									onClick={() => setAll(false)}
+									disabled={modelRows.every((row) => !row.on)}
+									title={t("全部不勾（保存时一个模型都不写）", "Tick nothing (no model is written)")}
+								>
+									{t("全不选", "Select none")}
+								</button>
+							</span>
+							<button
+								type="button"
+								className="btn btn-tiny"
+								style={{ marginLeft: "auto" }}
+								onClick={() => void runBatchTest()}
+								disabled={!initial || batchBusy || modelIds.length === 0}
+								title={
+									!initial
+										? t("先保存 provider，再用已保存的配置测速", "Save the provider first, then test with its saved config")
+										: batchBusy
+											? t("正在逐个测速", "Testing models")
+											: t(
+													"逐个测试勾选的模型，每个模型会发一次最小请求",
+													"Tests each ticked model with one minimal request",
+												)
+								}
+							>
+								{batchBusy ? t("测速中…", "Testing…") : t("⏱ 批量测速", "⏱ Test speed")}
+							</button>
+							{batchBusy ? (
+								<button
+									type="button"
+									className="btn btn-tiny btn-danger"
+									onClick={() => batchAbort.current?.abort()}
+									title={t("停止测速，已测出的结果会保留", "Stop testing and keep the results already measured")}
+								>
+									■ {t("停止", "Stop")} {batchDone}/{batchTotal}
+								</button>
+							) : null}
+							<button
+								type="button"
+								className="btn btn-tiny"
+								onClick={() => void fetchModelIds()}
+								disabled={fetching || baseUrl.trim() === ""}
+								title={t(
+									"调一次 GET /models 把可用模型拉回来，勾选要用的那些",
+									"Call GET /models to fetch the available models, then tick the ones you need",
+								)}
+							>
+								{fetching ? t("获取中…", "Fetching…") : t("⬇️ 从 API 获取", "⬇️ Fetch from API")}
+							</button>
+						</span>
 
-				<div className="prov-add-row">
-					<input
-						value={manualId}
-						onChange={(event) => setManualId(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === "Enter") addManual();
-						}}
-						placeholder={t("手动加一个模型 id，回车添加", "Add a model id by hand, press Enter")}
-					/>
-					<button type="button" className="btn btn-tiny" onClick={addManual} disabled={manualId.trim() === ""}>
-						{t("添加", "Add")}
-					</button>
-				</div>
-			</div>
-			{fetchError ? (
-				<div className="side-panel-hint side-error">
-					{t("获取失败：", "Fetch failed: ")}
-					{fetchError}
-				</div>
-			) : null}
-			{fetchedCount > 0 ? (
-				<div className="side-panel-hint">
-					{t("已从接口取回", "Fetched")} {fetchedCount}{" "}
-					{t("个模型：勾上要用的，再保存", "models — tick the ones you need, then save")}
-				</div>
-			) : null}
-			{message ? (
-				<div className={message.kind === "ok" ? "side-ok" : "side-panel-hint side-error"}>{message.text}</div>
-			) : null}
+						{modelRows.length === 0 ? (
+							<div className="side-panel-hint">
+								{t(
+									"还没有模型：点「从 API 获取」，或在下面手填一个 id",
+									"No models yet — fetch from the API, or add an id by hand below",
+								)}
+							</div>
+						) : (
+							<div className="prov-checklist">
+								{modelRows.map((row) => (
+									<div className={`prov-check-row${row.on ? " prov-check-on" : ""}`} key={row.id}>
+										<label className="prov-check-label">
+											<input
+												type="checkbox"
+												checked={row.on}
+												onChange={(event) => toggleRow(row.id, event.target.checked)}
+											/>
+											<span className="mono">{row.id}</span>
+										</label>
+										<LatencyCell result={latency[row.id]} />
+										<button
+											type="button"
+											className="msg-action"
+											title={t("从列表里删掉这一行", "Remove this row")}
+											onClick={() => removeRow(row.id)}
+										>
+											{t("移除", "Remove")}
+										</button>
+									</div>
+								))}
+							</div>
+						)}
+
+						<div className="prov-add-row">
+							<input
+								value={manualId}
+								onChange={(event) => setManualId(event.target.value)}
+								onKeyDown={(event) => {
+									if (event.key === "Enter") addManual();
+								}}
+								placeholder={t("手动加一个模型 id，回车添加", "Add a model id by hand, press Enter")}
+							/>
+							<button type="button" className="btn btn-tiny" onClick={addManual} disabled={manualId.trim() === ""}>
+								{t("添加", "Add")}
+							</button>
+						</div>
+					</div>
+					{fetchError ? (
+						<div className="side-panel-hint side-error">
+							{t("获取失败：", "Fetch failed: ")}
+							{fetchError}
+						</div>
+					) : null}
+					{fetchedCount > 0 ? (
+						<div className="side-panel-hint">
+							{t("已从接口取回", "Fetched")} {fetchedCount}{" "}
+							{t("个模型：勾上要用的，再保存", "models — tick the ones you need, then save")}
+						</div>
+					) : null}
+					{message ? (
+						<div className={message.kind === "ok" ? "side-ok" : "side-panel-hint side-error"}>{message.text}</div>
+					) : null}
+				</>
+			)}
 		</div>
 	);
 }

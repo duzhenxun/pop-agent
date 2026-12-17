@@ -15,6 +15,11 @@
 	padding: var(--gap);
 }
 
+/* 审批确认弹窗优先级最高：即使正开着群设置/Bot 编辑/大弹窗或浮层，也必须立刻弹到最前 */
+.modal-backdrop.approval-modal-backdrop {
+	z-index: 95;
+}
+
 /* 设置 / 模型 / 技能 / 定时任务 / MCP 等工作台面板：铺满整页，不再是带遮罩和边框的悬浮弹窗 */
 .modal-backdrop.big-modal-backdrop {
 	inset: 0;

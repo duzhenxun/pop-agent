@@ -1,4 +1,5 @@
 import { DEFAULT_BRAND_LOGO, engineBrandName, engineLogoSrc, REPO_URL, UPGRADE_COMMAND } from "./brand.ts";
+import { selectVisibleEngines } from "./engine-order.ts";
 import { basename } from "./path-utils.ts";
 import { useStickToBottom } from "./stick-to-bottom.ts";
 import { nextAnchorTarget, type AnchorSeen } from "./anchor-target.ts";
@@ -8,6 +9,7 @@ import { useUnseenFinishWatch } from "./use-unseen-finish.ts";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { ImageViewer } from "./components/ImageViewer.tsx";
 import { AgentInstallHost } from "./components/AgentInstallTerminalModal.tsx";
+import { onOpenCommandRoom } from "./commander-prefs.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	clampSidebarWidth,
@@ -24,6 +26,8 @@ import {
 	setDraft,
 	setNewSessionEphemeral,
 	setNewSessionWorkspace,
+	startBotChat,
+	startBotGroupChat,
 	startNewSession,
 	useAppSelector,
 } from "./store.ts";
@@ -54,11 +58,13 @@ import {
 	forkSessionToEngine,
 	clearHandoff,
 	isForkInFlight,
+	interrupt,
 	persistConversation,
 	refreshResources,
 	renameSession,
 	setEngine,
 	setModel,
+	setSettings,
 	suggestSessionTitle,
 	switchConversation,
 } from "./ws.ts";
@@ -102,6 +108,12 @@ import { NewChatMeta } from "./components/NewChatMeta.tsx";
 import { NewChatModeBar } from "./components/NewChatModeBar.tsx";
 import { NewChatQuickBar } from "./components/NewChatQuickBar.tsx";
 import { NewChatTemplates } from "./components/NewChatTemplates.tsx";
+import { BotGroupWelcome, BotWelcome } from "./bots/BotWelcome.tsx";
+import { BotGroupIdentityBar, BotIdentityBar } from "./bots/BotIdentityBar.tsx";
+import { BotEditorModal } from "./bots/BotEditorModal.tsx";
+import { BotGroupModal } from "./bots/BotGroupModal.tsx";
+import { appendBotMention } from "./bots/mentions.ts";
+import type { BotGroupSpec, PiSessionSummary, SubagentProfileView } from "./types.ts";
 import { type DroppedFileHint } from "./file-drop-actions.ts";
 import { mergeFileActionWithDraft, pickDefaultPkEngines, type BackgroundTaskPreset } from "./newchat-modes.ts";
 import { recordSkillUsage } from "./skill-usage.ts";
@@ -142,7 +154,8 @@ import {
 import { ContentSearch } from "./components/ContentSearch.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { BottomTerminal } from "./components/BottomTerminal.tsx";
-import { useT } from "./use-language.ts";
+import { readLanguage, type Language } from "./language.ts";
+import { clearPendingUiLanguageSync, getPendingUiLanguageSync, useLanguage, useT } from "./use-language.ts";
 import { useBrandName } from "./use-brand-name.ts";
 import { setDefaultBrandLogo, setDefaultBrandName } from "./brand-name.ts";
 import { isDesktopShell } from "./shell.ts";
@@ -161,6 +174,7 @@ const EMPTY_SUBAGENT_RUNS: [] = [];
 
 export function App() {
 	const t = useT();
+	const { language } = useLanguage();
 	// 顶栏自称（logo 后面那串）：设置 → 外观 里可以隐藏或改名（本机偏好）
 	const brand = useBrandName();
 	/** 浏览器标签页标题用同一个名字（用户改过名，标签页也跟着改） */
@@ -511,6 +525,16 @@ export function App() {
 		}
 		// 收起时必须退出铺开：否则 workspace 和面板都不渲染 = 整块空白
 		if (!next) setPreviewWide(false);
+		/* 键盘焦点兜底：按 Enter / 空格收起时，面板整块卸载，那颗按钮随之消失 ——
+		 * 焦点会掉回 <body>，接着按 Tab 得从页面最开头重新数。收起来之后把焦点交给
+		 * 顶栏那颗同名的「分栏」按钮（同一个 toggleSplit），Tab 就还从原处继续。 */
+		if (!next && typeof document !== "undefined") {
+			queueMicrotask(() => {
+				const active = document.activeElement;
+				if (!(active instanceof HTMLElement) || !active.closest(".preview-panel")) return;
+				(document.querySelector(".appbar .appbar-panel-btn") as HTMLElement | null)?.focus();
+			});
+		}
 	}, [previewVisible, panelItems.length]);
 
 	/**
@@ -647,12 +671,182 @@ export function App() {
 		syncAppearanceFromSnapshot(appearance);
 	}, [appearance?.chatPx, appearance?.projectPx, appearance?.sessionPx]);
 	const clientPrefs = snapshot?.settings.clientPrefs;
+	const languageRef = useRef(language);
+	languageRef.current = language;
+	const clientPrefsSyncingLangRef = useRef<Language | null>(null);
 	useEffect(() => {
-		syncClientPrefsFromSnapshot(clientPrefs);
+		const applied = syncClientPrefsFromSnapshot(clientPrefs);
+		const nextLang = clientPrefs?.language;
+		if (applied?.has("language") && (nextLang === "zh" || nextLang === "en") && nextLang !== languageRef.current) {
+			clientPrefsSyncingLangRef.current = nextLang;
+		}
 	}, [clientPrefs]);
+	/**
+	 * 仅在服务端从未设置 `uiLanguage`（`serverUiLanguage === undefined`）时初始化上报一次当前本机生效语言，
+	 * 让默认中文用户打开工作台即可通知服务端；一旦服务端已有 `uiLanguage`，不再在 effect 中反向覆盖
+	 * （防止多设备不同本机语言之间陷入无限 ping-pong 写盘广播），后续变更由用户主动切语言或服务端工具驱动。
+	 */
+	const hasSnapshot = snapshot !== null;
+	const serverUiLanguage = snapshot?.settings.uiLanguage;
+	const initializedUiLangRef = useRef(false);
+	useEffect(() => {
+		if (!hasSnapshot) return;
+		if (clientPrefsSyncingLangRef.current !== null) {
+			if (language !== clientPrefsSyncingLangRef.current) return;
+			clientPrefsSyncingLangRef.current = null;
+		}
+		if (serverUiLanguage === language) {
+			clearPendingUiLanguageSync(language);
+			return;
+		}
+		if (serverUiLanguage !== undefined) return;
+		if (readLanguage() !== language) return;
+		if (initializedUiLangRef.current || getPendingUiLanguageSync() !== null) return;
+		initializedUiLangRef.current = true;
+		setSettings({ uiLanguage: language });
+	}, [hasSnapshot, serverUiLanguage, language]);
 	const creating = useAppSelector((state) => state.creating);
 	const newSession = useAppSelector((state) => state.newSession);
 	const pendingActive = useAppSelector((state) => state.pendingActive);
+	const [botEditor, setBotEditor] = useState<{ profile: SubagentProfileView; isNew: boolean } | null>(null);
+	const [botGroupEditor, setBotGroupEditor] = useState<{ group: BotGroupSpec; isNew: boolean } | null>(null);
+	const openCreateBot = useCallback(() => {
+		setBotEditor({
+			isNew: true,
+			profile: {
+				id: "",
+				label: "",
+				description: "",
+				systemPrompt: "",
+				soul: "",
+				shape: "hexagon",
+				avatar: { kind: "botface", shape: "hexagon" },
+				tools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+				enabled: true,
+				builtin: false,
+				showInSidebar: true,
+				allowAsSubagent: false,
+				workspaceMode: "follow_active",
+			},
+		});
+	}, []);
+	const openEditBot = useCallback((profile: SubagentProfileView) => {
+		setBotEditor({ isNew: false, profile });
+	}, []);
+	const openCreateGroup = useCallback((firstBotId?: string) => {
+		const enabledBots = (getAppState().snapshot?.subagentProfiles ?? []).filter((p) => p.enabled);
+		const lead = firstBotId ? enabledBots.find((b) => b.id === firstBotId) : undefined;
+		const others = enabledBots.filter((b) => b.id !== lead?.id);
+		const memberBotIds = lead
+			? [lead.id, ...(others[0] ? [others[0].id] : [])]
+			: enabledBots.slice(0, 2).map((b) => b.id);
+		setBotGroupEditor({
+			isNew: true,
+			group: {
+				id: "",
+				name: lead ? `${lead.label}协作群` : "",
+				description: "",
+				memberBotIds,
+				dispatchMode: "router",
+				maxHops: 0,
+				workspaceMode: lead?.workspaceMode ?? "follow_active",
+				...(lead?.workspaceMode === "fixed" && lead.workspace ? { workspace: lead.workspace } : {}),
+			},
+		});
+	}, []);
+	const openEditGroup = useCallback((group: BotGroupSpec) => {
+		setBotGroupEditor({ isNew: false, group });
+	}, []);
+	const mentionGroupMember = useCallback((name: string) => {
+		const current = getAppState().draft;
+		setDraft(appendBotMention(current, name));
+		focusComposer();
+	}, []);
+	const openSaveSessionAsBot = useCallback((session: PiSessionSummary) => {
+		const slug =
+			session.title
+				.toLowerCase()
+				.replace(/[^a-z0-9._-]+/g, "-")
+				.replace(/^-+|-+$/g, "")
+				.slice(0, 24) || `bot-${Date.now().toString(36).slice(-4)}`;
+		setBotEditor({
+			isNew: true,
+			profile: {
+				id: slug,
+				label: session.title || slug,
+				description: "",
+				systemPrompt: "",
+				soul: "",
+				shape: "hexagon",
+				avatar: { kind: "botface", shape: "hexagon" },
+				tools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+				...(session.model ? { model: session.model } : {}),
+				enabled: true,
+				builtin: false,
+				showInSidebar: true,
+				allowAsSubagent: false,
+				workspaceMode: session.cwd ? "fixed" : "follow_active",
+				...(session.cwd ? { workspace: session.cwd } : {}),
+			},
+		});
+	}, []);
+	const botProfilesById = useMemo(
+		() => Object.fromEntries((snapshot?.subagentProfiles ?? []).map((p) => [p.id, p])),
+		[snapshot?.subagentProfiles],
+	);
+	const activeNewBotProfile = useMemo(() => {
+		const botId = newSession?.botId;
+		if (!botId || !snapshot) return null;
+		return snapshot.subagentProfiles.find((item) => item.id === botId) ?? null;
+	}, [newSession?.botId, snapshot]);
+	const activeNewGroupContext = useMemo(() => {
+		const groupId = newSession?.groupId;
+		if (!groupId || !snapshot) return null;
+		const group = snapshot.settings.botPrefs?.groups?.find((item) => item.id === groupId) ?? null;
+		if (!group) return null;
+		const members = group.memberBotIds
+			.map((id) => botProfilesById[id])
+			.filter((p): p is SubagentProfileView => p !== undefined);
+		return { group, members };
+	}, [newSession?.groupId, snapshot, botProfilesById]);
+	const activeBotContext = useMemo(() => {
+		const convId = newSession ? null : (snapshot?.active.conversationId ?? null);
+		if (!convId || !snapshot) return null;
+		const botPrefs = snapshot.settings.botPrefs;
+		const botId = botPrefs?.sessionBotMap[convId];
+		if (!botId) return null;
+		const profile = snapshot.subagentProfiles.find((item) => item.id === botId) ?? null;
+		if (!profile) return null;
+		const isPrimary = botPrefs?.primarySessionByBot[botId] === convId;
+		const metaWs =
+			snapshot.conversations.find((item) => item.id === convId)?.workspace ??
+			snapshot.botSessions?.find((item) => item.id === convId)?.cwd ??
+			snapshot.files?.root ??
+			null;
+		return { profile, isPrimary, workspace: metaWs };
+	}, [newSession, snapshot]);
+	const activeGroupContext = useMemo(() => {
+		const convId = newSession ? null : (snapshot?.active.conversationId ?? null);
+		if (!convId || !snapshot) return null;
+		const botPrefs = snapshot.settings.botPrefs;
+		const groupId = botPrefs?.sessionGroupMap?.[convId];
+		if (!groupId) return null;
+		const group = botPrefs?.groups?.find((item) => item.id === groupId) ?? null;
+		if (!group) return null;
+		const members = group.memberBotIds
+			.map((id) => botProfilesById[id])
+			.filter((p): p is SubagentProfileView => p !== undefined);
+		const isPrimary = botPrefs?.primarySessionByGroup?.[groupId] === convId;
+		const metaWs =
+			snapshot.conversations.find((item) => item.id === convId)?.workspace ??
+			snapshot.botGroupSessions?.find((item) => item.id === convId)?.cwd ??
+			snapshot.files?.root ??
+			null;
+		const queueView = snapshot.groupTurnQueue?.[convId] ?? null;
+		return { convId, group, members, isPrimary, workspace: metaWs, queueView };
+	}, [newSession, snapshot, botProfilesById]);
+	const activeGroupMembersForComposer =
+		activeNewGroupContext?.members ?? activeGroupContext?.members ?? undefined;
 	/** 刚发出 `new_chat`、服务端还没把视图切过来：这一小段不能让屏幕退回上一条会话的正文（见下面 `messages`） */
 	const pendingNewChat = useAppSelector((state) => state.pendingNewChat);
 	const lastError = useAppSelector((state) => state.lastError);
@@ -882,6 +1076,13 @@ export function App() {
 				setActiveItem("canvas");
 				return;
 			}
+			if (tool === "command") {
+				setPanelItems((current) =>
+					current.some((item) => item.id === "command") ? current : [...current, { id: "command", kind: "command" }],
+				);
+				setActiveItem("command");
+				return;
+			}
 			if (tool === "side") {
 				/**
 				 * 临时聊天**可以开多条**（用户要求）：每条一条标签、一条独立通道、一条独立临时会话，
@@ -901,6 +1102,25 @@ export function App() {
 		},
 		[toolSeq, workspaceRoot, openBottomTerminalAt],
 	);
+	const [commandFocusBotId, setCommandFocusBotId] = useState<string | null>(null);
+	const previewVisibleRef = useRef(previewVisible);
+	previewVisibleRef.current = previewVisible;
+	useEffect(() => {
+		return onOpenCommandRoom(({ focusBotId, onlyIfClosed }) => {
+			if (onlyIfClosed) {
+				// 右侧分栏已经开着时不抢当前正在看的文件/画布标签；手机窄屏下也不自动盖住输入框
+				if (previewVisibleRef.current || currentMobileShell()) return;
+			}
+			if (focusBotId) setCommandFocusBotId(focusBotId);
+			setPreviewVisible(true);
+			setPanelLanding(false);
+			setPanelItems((current) =>
+				current.some((item) => item.id === "command") ? current : [...current, { id: "command", kind: "command" }],
+			);
+			setActiveItem("command");
+		});
+	}, []);
+
 	/**
 	 * 画布标签的开关（快捷键 Mod+Alt+C 走它）。
 	 *
@@ -1197,7 +1417,8 @@ export function App() {
 				const inTerminal = event.target instanceof Element && event.target.closest(".term-xterm") !== null;
 				if (!inTerminal) {
 					const zoomIn = event.key === "+" || event.key === "=" || event.code === "Equal" || event.code === "NumpadAdd";
-					const zoomOut = event.key === "-" || event.key === "_" || event.code === "Minus" || event.code === "NumpadSubtract";
+					const zoomOut =
+						event.key === "-" || event.key === "_" || event.code === "Minus" || event.code === "NumpadSubtract";
 					const zoomReset = event.key === "0" || event.code === "Digit0" || event.code === "Numpad0";
 					if (zoomIn || zoomOut || zoomReset) {
 						event.preventDefault();
@@ -1480,7 +1701,38 @@ export function App() {
 		newSession || pendingNewChat ? EMPTY_SUBAGENT_RUNS : (snapshot?.subagents ?? EMPTY_SUBAGENT_RUNS);
 	// 新会话发出的多引擎 PK 会先落子代理卡片再回流首条主消息：只要当前新会话已有 PK/子代理卡片就立刻退出空白落地页
 	const isNewChatLanding = Boolean(snapshot && messages.length === 0 && activeSubagents.length === 0);
-	/** 空会话统一采用居中落地页（桌面端与手机端一致）：Logo+招呼语 → 居中输入框 → 模式条、提示词与项目快捷入口 */
+	/** 空态迎宾目标：同时覆盖「新建态（newSession）」与「已落盘但尚未发消息的主对话 / 子话题 / 主群聊 / 群议题」 */
+	const landingBotContext = activeNewBotProfile
+		? {
+				profile: activeNewBotProfile,
+				workspace: newSession?.workspace ?? null,
+				isNewTopic: newSession?.setAsPrimary !== true,
+			}
+		: !newSession && !pendingNewChat && activeBotContext
+			? {
+					profile: activeBotContext.profile,
+					workspace: activeBotContext.workspace,
+					isNewTopic: !activeBotContext.isPrimary,
+				}
+			: null;
+	const landingGroupContext = activeNewGroupContext
+		? {
+				group: activeNewGroupContext.group,
+				members: activeNewGroupContext.members,
+				workspace: newSession?.workspace ?? null,
+				isNewTopic: newSession?.setAsPrimary !== true,
+			}
+		: !newSession && !pendingNewChat && activeGroupContext
+			? {
+					group: activeGroupContext.group,
+					members: activeGroupContext.members,
+					workspace: activeGroupContext.workspace,
+					isNewTopic: !activeGroupContext.isPrimary,
+				}
+			: null;
+	const isBotOrGroupLanding = Boolean(landingBotContext || landingGroupContext);
+	const isPlainNewChatLanding = isNewChatLanding && !isBotOrGroupLanding;
+	/** 空会话统一采用居中落地页（普通新会话、角色单聊、群聊空态共用同一套安全居中机制） */
 	const isCenteredNewChat = isNewChatLanding;
 	const [planWithCanvas, setPlanWithCanvas] = useState(false);
 	const [bgTaskMode, setBgTaskMode] = useState(false);
@@ -1489,22 +1741,24 @@ export function App() {
 	const [pkEngines, setPkEngines] = useState<string[]>([]);
 	const [droppedFiles, setDroppedFiles] = useState<DroppedFileHint[]>([]);
 
-	const visiblePkEngines = useMemo(() => {
-		const engines = snapshot?.engines ?? [];
-		const allow = snapshot?.settings.enabledEngines ?? [];
-		if (allow.length === 0) return engines;
-		const allowSet = new Set(allow);
-		return engines.filter((engine) => allowSet.has(engine.name) || engine.name === snapshot?.engine);
-	}, [snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine]);
+	const visiblePkEngines = useMemo(
+		() =>
+			selectVisibleEngines(snapshot?.engines, {
+				enabledEngines: snapshot?.settings.enabledEngines,
+				engineOrder: snapshot?.settings.engineOrder,
+				alwaysInclude: [snapshot?.engine],
+			}),
+		[snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.settings.engineOrder, snapshot?.engine],
+	);
 
 	useEffect(() => {
-		if (!isNewChatLanding) {
+		if (!isPlainNewChatLanding) {
 			setPlanWithCanvas(false);
 			setBgTaskMode(false);
 			setPkMode(false);
 			setDroppedFiles([]);
 		}
-	}, [isNewChatLanding]);
+	}, [isPlainNewChatLanding]);
 
 	const openCanvasPanel = useCallback(() => {
 		setPreviewVisible(true);
@@ -1552,7 +1806,8 @@ export function App() {
 		});
 	}, [visiblePkEngines, snapshot?.engine]);
 
-	const togglePkEngine = useCallback((engineName: string) => {
+	const togglePkEngine = useCallback(
+		(engineName: string) => {
 		setPkEngines((current) => {
 			if (current.includes(engineName)) {
 				if (current.length <= 2) {
@@ -1567,7 +1822,9 @@ export function App() {
 			}
 			return [...current, engineName];
 		});
-	}, [t]);
+		},
+		[t],
+	);
 
 	const fillNewChatDraft = useCallback((text: string) => {
 		setDraft(text);
@@ -1838,8 +2095,14 @@ export function App() {
 	 * 跨引擎分叉不依赖原生分叉能力，临时对话也能用（服务端只读内存里的消息）。
 	 */
 	const forkTargets = useMemo(
-		() => forkTargetEngines(snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine),
-		[snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.engine],
+		() =>
+			forkTargetEngines(
+				snapshot?.engines,
+				snapshot?.settings.enabledEngines,
+				snapshot?.engine,
+				snapshot?.settings.engineOrder,
+			),
+		[snapshot?.engines, snapshot?.settings.enabledEngines, snapshot?.settings.engineOrder, snapshot?.engine],
 	);
 	const forkActiveMessageTo = useCallback(
 		(messageId: string, engine: string) => {
@@ -1851,8 +2114,7 @@ export function App() {
 		(messageId: string) => {
 			if (!activeSessionId) return;
 			const title =
-				snapshot?.conversations.find((item) => item.id === activeSessionId)?.title ||
-				t("当前会话", "Current session");
+				snapshot?.conversations.find((item) => item.id === activeSessionId)?.title || t("当前会话", "Current session");
 			openSelectiveForkDialog(activeSessionId, title, messageId);
 		},
 		[activeSessionId, snapshot?.conversations, openSelectiveForkDialog, t],
@@ -1901,7 +2163,8 @@ export function App() {
 				const currentEngine = live.snapshot?.engine;
 				if (expectedEngine && currentEngine && currentEngine !== expectedEngine) return;
 				if (data?.engine && currentEngine && data.engine !== currentEngine) return;
-				const lastId = typeof data?.sessionId === "string" && data.sessionId.trim() !== "" ? data.sessionId.trim() : null;
+				const lastId =
+					typeof data?.sessionId === "string" && data.sessionId.trim() !== "" ? data.sessionId.trim() : null;
 				if (!lastId) {
 					believedSession.current = null;
 					startNewSession(live.snapshot?.files?.root ?? null);
@@ -2527,10 +2790,7 @@ export function App() {
 					 * 顶栏不再常驻一颗会自己冒出来的徽标。 */}
 					{/* 桌面 App 后台静默更新就绪提示：仅在 Tauri 桌面壳内下载并签名校验完毕后出现 */}
 					<DesktopUpdatePill
-						hasRunningTask={
-							snapshot?.running.status !== undefined &&
-							snapshot.running.status !== "idle"
-						}
+						hasRunningTask={snapshot?.running.status !== undefined && snapshot.running.status !== "idle"}
 					/>
 					{/* 模型 / 技能 / 推送 / 语音 / 插件 / MCP / 子代理：显示哪些由设置 → 顶栏决定，设置永远在（窄屏只留图标） */}
 					<SidebarMenu
@@ -2601,6 +2861,34 @@ export function App() {
 							/>
 							<span>{bgRunning > 0 ? t(`后台 ${bgRunning}`, `BG ${bgRunning}`) : t("后台", "BG")}</span>
 						</button>
+					) : null}
+					{/*
+					 * Bot / 群聊身份条：放在顶栏入口排末尾、分栏竖线 `.appbar-split-divider` 之前，
+					 * 这样分栏展开时不会越过分栏线撞进右侧面板的标签条。
+					 */}
+					{!isNewChatLanding && snapshot ? (
+						activeBotContext ? (
+							<BotIdentityBar
+								profile={activeBotContext.profile}
+								isPrimary={activeBotContext.isPrimary}
+								workspace={activeBotContext.workspace}
+								onNewTopic={() => startBotChat(activeBotContext.profile.id, { setAsPrimary: false })}
+								onInviteGroup={() => openCreateGroup(activeBotContext.profile.id)}
+								onEdit={() => openEditBot(activeBotContext.profile)}
+							/>
+						) : activeGroupContext ? (
+							<BotGroupIdentityBar
+								group={activeGroupContext.group}
+								members={activeGroupContext.members}
+								isPrimary={activeGroupContext.isPrimary}
+								workspace={activeGroupContext.workspace}
+								queueView={activeGroupContext.queueView}
+								onMentionMember={mentionGroupMember}
+								onStopAll={() => interrupt(activeGroupContext.convId)}
+								onNewTopic={() => startBotGroupChat(activeGroupContext.group.id, { setAsPrimary: false })}
+								onEdit={() => openEditGroup(activeGroupContext.group)}
+							/>
+						) : null
 					) : null}
 					{splitLifted || wideLifted || (mobileShell && !previewVisible) ? null : (
 						<button
@@ -2730,7 +3018,7 @@ export function App() {
 								// 抽屉一收菜单就跟着没了（看起来像“点了没反应”），所以留给它们自己处理。
 								if (target.closest(".pi-menu, .proj-more, .proj-menu")) return;
 								// 其余落在整行（含 `.pi-row-wrap`）上的点击：切会话 → 收抽屉。
-								if (!target.closest(".pi-row-wrap, .session-row, .newchat-pill, .archived-view-list *")) return;
+								if (!target.closest(".pi-row-wrap, .session-row, .bot-main-btn, .newchat-pill, .archived-view-list *")) return;
 								setTimeout(() => setCollapsed(true), 0);
 							}}
 						>
@@ -2761,6 +3049,11 @@ export function App() {
 								onSelectiveFork={openSelectiveForkDialog}
 								onShare={openShareDialog}
 								onNewProject={openNewProjectDialog}
+								onCreateBot={openCreateBot}
+								onCreateGroup={() => openCreateGroup()}
+								onEditBot={openEditBot}
+								onEditGroup={openEditGroup}
+								onSaveAsBot={openSaveSessionAsBot}
 								/* 收起这颗也是 App 传下去的：`.sidebar-brand` 最右端那颗小方图标（桌面壳专用） */
 								onCollapse={() => setCollapsed(true)}
 							/>
@@ -2805,35 +3098,59 @@ export function App() {
 						className={`right-upper${previewWide ? " right-upper-wide" : ""}${chatSide === "right" ? " right-upper-flip" : ""}`}
 					>
 						{previewWide && panelOpen ? null : (
-							<div
-								className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}`}
-								ref={workspaceRef}
-							>
+							<div className={`workspace${isCenteredNewChat ? " workspace-newchat" : ""}`} ref={workspaceRef}>
 								<main className="main" ref={scroll.ref}>
 									{isNewChatLanding && snapshot ? (
-										// 桌面端与手机端统一：Logo + 招呼语在输入框正上方，模式条/提示词/快捷入口跟在输入框下方
-										<div className="newchat-hero newchat-hero-top">
-											<NewChatMeta
-												webVersion={snapshot.versions.web}
-												latestVersion={snapshot.versions.latest}
-												outdated={snapshot.versions.outdated}
-												upgradeMode={newChatUpgradeMode}
-												onUpgrade={handleNewChatUpgrade}
-											/>
-											<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
-										</div>
+										landingBotContext ? (
+											<div className="newchat-hero newchat-hero-top">
+												<BotWelcome
+													profile={landingBotContext.profile}
+													workspace={landingBotContext.workspace}
+													isNewTopic={landingBotContext.isNewTopic}
+													onFillDraft={fillNewChatDraft}
+													onEdit={() => openEditBot(landingBotContext.profile)}
+												/>
+											</div>
+										) : landingGroupContext ? (
+											<div className="newchat-hero newchat-hero-top">
+												<BotGroupWelcome
+													group={landingGroupContext.group}
+													members={landingGroupContext.members}
+													workspace={landingGroupContext.workspace}
+													isNewTopic={landingGroupContext.isNewTopic}
+													onMentionMember={mentionGroupMember}
+													onEdit={() => openEditGroup(landingGroupContext.group)}
+												/>
+											</div>
+										) : (
+											// 桌面端与手机端统一：Logo + 招呼语在输入框正上方，模式条/提示词/快捷入口跟在输入框下方
+											<div className="newchat-hero newchat-hero-top">
+												<NewChatMeta
+													webVersion={snapshot.versions.web}
+													latestVersion={snapshot.versions.latest}
+													outdated={snapshot.versions.outdated}
+													upgradeMode={newChatUpgradeMode}
+													onUpgrade={handleNewChatUpgrade}
+												/>
+												<p className="newchat-hello">{t("有什么我能帮你的吗？", "What can I help you with?")}</p>
+											</div>
+										)
 									) : snapshot ? (
-										<MessageList
-											messages={messages}
-											hasMoreBefore={snapshot.active.hasMoreBefore}
-											// 实时 token / 速度只算「当前这个会话真的在跑」的回合（预览缓存里不算）
-											running={liveRunning !== null}
-											// 「正在运行 bash…」：过程容器默认折扇，中间在干什么得单独给一行
-											activeTool={liveRunning?.activeTool ?? null}
-											// 「模型调用被打断，正在自动重试（1/2）」：挂在同一条实时动作行上
-											retrying={liveRunning?.retrying ?? null}
-											// 每条消息按自己生成时的模型显示（id → 显示名）；正在跑的那条支持以当前会话选中模型兜底
-											modelLabels={Object.fromEntries(snapshot.models.map((item) => [item.id, item.label]))}
+										<>
+											<MessageList
+												messages={messages}
+												hasMoreBefore={snapshot.active.hasMoreBefore}
+												// 实时 token / 速度只算「当前这个会话真的在跑」的回合（预览缓存里不算）
+												running={liveRunning !== null}
+												// 「正在运行 bash…」：过程容器默认折扇，中间在干什么得单独给一行
+												activeTool={liveRunning?.activeTool ?? null}
+												// 「模型调用被打断，正在自动重试（1/2）」：挂在同一条实时动作行上
+												retrying={liveRunning?.retrying ?? null}
+												// 每条消息按自己生成时的模型显示（合并主引擎与常驻 Bot 模型表）
+												modelLabels={Object.fromEntries([
+													...(snapshot.botModels ?? []).map((item) => [item.id, item.label]),
+													...snapshot.models.map((item) => [item.id, item.label]),
+												])}
 											activeModel={snapshot.model}
 											// 「改动过的文件」：把工具参数里的绝对路径折成相对工作区，点 chip 就能预览
 											workspaceRoot={snapshot.files?.root ?? null}
@@ -2866,7 +3183,10 @@ export function App() {
 											onAskSelectionInSideChat={askInSideChat}
 											annotations={shownAnnotations}
 											onFocusAnnotation={focusAnnotation}
+											botProfilesById={botProfilesById}
+											showBotSender={Boolean(activeGroupContext)}
 										/>
+										</>
 									) : (
 										<div className="empty">{t("等待服务端快照…（后端没起来的话看终端日志）")}</div>
 									)}
@@ -2876,7 +3196,7 @@ export function App() {
 									 * 回答变长它自己收缩到 0，画面顺势交回「跟着底部」。
 									 * **必须是容器内部的一个元素**：给 `<main>` 加 padding-bottom 撑不出可滚动空间。
 									 */}
-									{scroll.pad > 0 ? (
+									{!isNewChatLanding && scroll.pad > 0 ? (
 										<div className="scroll-anchor-tail" style={{ height: scroll.pad }} aria-hidden="true" />
 									) : null}
 								</main>
@@ -2989,7 +3309,7 @@ export function App() {
 								    形态（2026-11-23 用户：「只留一个回到最新的小图标」）：
 								    **一枚圆形小箭头**，不写字、不铺白底；只有一圈 1px 细边 + 极淡的底（半透明），
 								    悬停才变深。文案挪进 `title` / `aria-label`，读屏和悬停提示还在。 */}
-								{scroll.stuck ? null : (
+								{isNewChatLanding || scroll.stuck ? null : (
 									<div className="composer-wrap jump-bottom-host">
 										<button
 											type="button"
@@ -3048,69 +3368,77 @@ export function App() {
 											? {
 													workspace: newSession.workspace,
 													ephemeral: newSession.ephemeral,
+													...(newSession.botId ? { botId: newSession.botId } : {}),
+													...(newSession.groupId ? { groupId: newSession.groupId } : {}),
+													...(newSession.setAsPrimary ? { setAsPrimary: true } : {}),
 													onWorkspaceChange: setNewSessionWorkspace,
 													onEphemeralChange: setNewSessionEphemeral,
 												}
 											: null
 									}
+									groupMembers={activeGroupMembersForComposer}
 									onFilesDropped={
-										isNewChatLanding
+										isPlainNewChatLanding
 											? (files) => setDroppedFiles((prev) => [...prev, ...files].slice(-5))
 											: undefined
 									}
-									planWithCanvas={isNewChatLanding && planWithCanvas}
+									planWithCanvas={isPlainNewChatLanding && planWithCanvas}
 									onPlanConsumed={() => {
 										setPlanWithCanvas(false);
 										setDroppedFiles([]);
 										openCanvasPanel();
 									}}
-									backgroundTaskMode={isNewChatLanding && bgTaskMode ? bgTaskPreset : null}
+									backgroundTaskMode={isPlainNewChatLanding && bgTaskMode ? bgTaskPreset : null}
 									onBackgroundTaskConsumed={() => {
 										setBgTaskMode(false);
 										setDroppedFiles([]);
 										openBackgroundTasksPanel();
 									}}
-									pkEngines={isNewChatLanding && pkMode ? pkEngines : undefined}
+									pkEngines={isPlainNewChatLanding && pkMode ? pkEngines : undefined}
 									onPkDispatched={() => {
 										setPkMode(false);
 										setDroppedFiles([]);
 									}}
 								/>
 								{isCenteredNewChat && snapshot ? (
-									<div className="newchat-below">
-										<NewChatModeBar
-											engines={visiblePkEngines}
-											planWithCanvas={planWithCanvas}
-											onTogglePlanWithCanvas={togglePlanWithCanvas}
-											bgTaskMode={bgTaskMode}
-											bgTaskPreset={bgTaskPreset}
-											onToggleBgTaskMode={toggleBgTaskMode}
-											onChangeBgTaskPreset={setBgTaskPreset}
-											pkMode={pkMode}
-											pkEngines={pkEngines}
-											onTogglePkMode={togglePkMode}
-											onTogglePkEngine={togglePkEngine}
-											droppedFiles={droppedFiles}
-											onSelectFileAction={selectDroppedFileAction}
-											onDismissDroppedFiles={() => setDroppedFiles([])}
-										/>
-										<NewChatTemplates
-											hideGreeting
-											templates={snapshot.settings.templates ?? []}
-											onFillDraft={fillNewChatDraft}
-										/>
-										<NewChatQuickBar
-											workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
-											projects={snapshot.piProjects ?? []}
-											archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
-											activeConversationId={newSession ? null : snapshot.active.conversationId}
-											ephemeral={newSession?.ephemeral === true || ephemeralActive}
-											backgroundTasks={bgTasks}
-											onOpenBackgroundTasks={toggleBackgroundTasks}
-											onFillDraft={fillNewChatDraft}
-											onOpenSession={(sessionId) => switchConversation(sessionId)}
-										/>
-									</div>
+									isBotOrGroupLanding ? (
+										<div className="newchat-below newchat-below-spacer" aria-hidden="true" />
+									) : (
+										<div className="newchat-below">
+											<NewChatModeBar
+												engines={visiblePkEngines}
+												planWithCanvas={planWithCanvas}
+												onTogglePlanWithCanvas={togglePlanWithCanvas}
+												bgTaskMode={bgTaskMode}
+												bgTaskPreset={bgTaskPreset}
+												onToggleBgTaskMode={toggleBgTaskMode}
+												onChangeBgTaskPreset={setBgTaskPreset}
+												pkMode={pkMode}
+												pkEngines={pkEngines}
+												onTogglePkMode={togglePkMode}
+												onTogglePkEngine={togglePkEngine}
+												droppedFiles={droppedFiles}
+												onSelectFileAction={selectDroppedFileAction}
+												onDismissDroppedFiles={() => setDroppedFiles([])}
+											/>
+											<NewChatTemplates
+												hideGreeting
+												templates={snapshot.settings.templates ?? []}
+												onFillDraft={fillNewChatDraft}
+											/>
+											<NewChatQuickBar
+												workspace={newSession ? newSession.workspace : (snapshot.files?.root ?? null)}
+												projects={snapshot.piProjects ?? []}
+												archivedSessionIds={snapshot.settings.sessionPrefs.archived ?? []}
+												activeConversationId={newSession ? null : snapshot.active.conversationId}
+												ephemeral={newSession?.ephemeral === true || ephemeralActive}
+												backgroundTasks={bgTasks}
+												onOpenBackgroundTasks={toggleBackgroundTasks}
+												onFillDraft={fillNewChatDraft}
+												onOpenSession={(sessionId) => switchConversation(sessionId)}
+											/>
+										</div>
+									)
 								) : null}
 								<BottomTerminal
 									open={bottomTermOpen}
@@ -3141,7 +3469,9 @@ export function App() {
 								root={workspaceRoot}
 								files={filesToolProps}
 								chatOnRight={chatSide === "right"}
-								showSplitButton={!(splitLifted && chatSide === "right")}
+								/* 面板升到顶栏那一行时，这颗「收起分栏」**永远画在标签条右端**（= 窗口右上角）：
+								 * 不画它，右侧那一块就只能靠 Alt+R 收，看着像收不起来。 */
+								showSplitButton={true}
 								revealSeq={fileReveal.seq}
 								onRevealFile={(path, fileRoot) => {
 									// 「文件列表」那颗开关：除了常驻一棵树，还要把人带到当前这个文件（左右两边）
@@ -3156,6 +3486,7 @@ export function App() {
 								/* 「完整历史 / 系统提示词 / 后台任务」卡片看的是**当前**会话 */
 								conversationId={snapshot?.active.conversationId ?? null}
 								bgTaskCounts={{ running: bgRunning, total: bgTotal }}
+								commandFocusBotId={commandFocusBotId}
 							/>
 						) : null}
 					</div>
@@ -3266,6 +3597,22 @@ export function App() {
 				onOpenMenuPanel={(panel) => setMenuPanel(panel)}
 				onToggleCheatSheet={toggleShortcutSheet}
 			/>
+
+			{botEditor ? (
+				<BotEditorModal
+					profile={botEditor.profile}
+					isNew={botEditor.isNew}
+					onClose={() => setBotEditor(null)}
+				/>
+			) : null}
+
+			{botGroupEditor ? (
+				<BotGroupModal
+					group={botGroupEditor.group}
+					isNew={botGroupEditor.isNew}
+					onClose={() => setBotGroupEditor(null)}
+				/>
+			) : null}
 
 			{snapshot?.pendingApproval ? <ApprovalDialog approval={snapshot.pendingApproval} /> : null}
 			{/* 首启向导暂不展示（手机与桌面端均直接进入主界面） */}

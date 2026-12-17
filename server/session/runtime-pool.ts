@@ -84,6 +84,8 @@ export type RuntimePool = {
 	};
 	/** 某引擎改了全局设置后，同步内存副本给其它已创建引擎 */
 	syncSettingsFrom(sourceEngine: string): void;
+	/** 某引擎增删改 Bot 模板或 Bot 会话后，跨全池同步设置、模板与 Bot 会话清单 */
+	syncBotsFrom(sourceEngine: string): void;
 	/** 刷新所有已创建引擎的模型规格 */
 	refreshAllModelSpecs(): Promise<void>;
 	/** 向所有已创建且有在线客户端的引擎推一帧快照（画布/后台任务变更用） */
@@ -373,6 +375,12 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 				if (state.piProjects.some((project) => project.sessions.some((session) => session.id === conversationId))) {
 					return slot.runtime;
 				}
+				if (state.botSessions.some((session) => session.id === conversationId)) {
+					return slot.runtime;
+				}
+				if (state.botGroupSessions.some((session) => session.id === conversationId)) {
+					return slot.runtime;
+				}
 			}
 			return null;
 		},
@@ -384,6 +392,15 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 			if (!entry) {
 				return { ok: false, error: { code: "engine.unknown", message: `没有这个引擎：${targetName}` } };
 			}
+			const prevEngineName = clientId ? engineOf(clientId) : null;
+			const prevSlot = prevEngineName ? slots.get(prevEngineName) : null;
+			const prevBotConvId =
+				clientId && prevSlot
+					? (() => {
+							const active = prevSlot.runtime.clientView.activeFor(clientId, null);
+							return active && prevSlot.runtime.isBotSession(active) ? active : null;
+						})()
+					: null;
 			const resolvedName = entry.descriptor.name;
 			const slot = ensureSlot(resolvedName);
 			preferredDefault = resolvedName;
@@ -395,6 +412,12 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 				// 下一步推首帧时会自动带上新引擎完整的 piProjects。
 				slot.runtime.clientView.drop(clientId);
 				syncSlimToSlot(clientId, slot);
+			}
+
+			// 若切引擎前该标签页正在看一条常驻 Bot 会话：在目标引擎里平滑承接同一条 Bot 会话，做到画面零跳变
+			if (clientId && prevBotConvId) {
+				if (!slot.initialized) await ensureInit(slot);
+				await slot.runtime.switchConversation(prevBotConvId, clientId).catch(() => undefined);
 			}
 
 			// 立刻推一帧给该标签页（不阻塞 UI），同时后台确保初始化 / 刷新会话清单；
@@ -439,6 +462,18 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 			for (const [name, slot] of slots) {
 				if (name === sourceEngine) continue;
 				slot.runtime.syncSettings(nextSettings);
+			}
+		},
+
+		syncBotsFrom(sourceEngine) {
+			const source = slots.get(sourceEngine);
+			if (source) {
+				const nextSettings = source.runtime.state().settings;
+				for (const [name, slot] of slots) {
+					if (name !== sourceEngine) slot.runtime.syncSettings(nextSettings);
+					slot.runtime.syncSubagentProfiles();
+					void slot.runtime.refreshBotSessions();
+				}
 			}
 		},
 

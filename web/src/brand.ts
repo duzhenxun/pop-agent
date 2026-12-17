@@ -25,6 +25,7 @@ const ENGINE_BRAND_NAMES: Record<string, string> = {
 	grok: "Grok Build",
 	goose: "Goose",
 	cline: "Cline",
+	freehand: "FreeHand",
 };
 
 /** 顶栏默认产品 logo（没切到引擎模式且未自定义时使用） */
@@ -48,6 +49,7 @@ const ENGINE_BRAND_LOGOS: Record<string, string> = {
 	grok: "/icons/engines/grok.svg?v=1",
 	goose: "/icons/engines/goose.svg?v=3",
 	cline: "/icons/engines/cline.svg?v=3",
+	freehand: "/icons/engines/freehand.svg?v=1",
 };
 
 /** 引擎 → 统一图标路径（未收录的新引擎返回 null，由调用方回落首字母徽标或默认产品 logo） */

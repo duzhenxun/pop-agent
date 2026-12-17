@@ -6,8 +6,10 @@
  *   2. 在 opener 里登记（立刻可切、可发消息，不必等扫描回来）；
  *   3. 在内存里补一条会话元数据（侧栏立刻可见；扫描回来后以磁盘为准）。
  */
+import { homedir } from "node:os";
 import type { EnginePort } from "../engine/port.js";
 import type { ConversationMeta, UiMessage } from "../protocol.js";
+import type { SubagentProfileSpec } from "../subagents/profile-store.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 import type { PiSessionOpener } from "./pi-opener.js";
 
@@ -26,6 +28,10 @@ type ConversationFactory = {
 export type ConversationSeed = {
 	/** 临时会话：只在内存里跑、不落盘，之后可以「保存为正式对话」 */
 	ephemeral?: boolean;
+	/** 归属常驻 Bot（路由到独立常驻 botEngine，按 Bot 策略选目录/模型/思考深度） */
+	botId?: string;
+	/** 归属多 Bot 群聊（落盘独立共享时间线） */
+	groupId?: string;
 	/**
 	 * 派生：新会话的历史 = 源会话从根到 `messageId` 那条路径；`messageId` 缺省 = 源会话当前叶子。
 	 * 给了 `startMessageId` 就改成「从这条消息起、到末尾为止」，之前的历史丢掉（2026-11-24）。
@@ -61,6 +67,19 @@ export function createConversationFactory(options: {
 	titleChars: number;
 	/** 这个项目该用哪个模型起头（runtime 给：显式默认 → 该项目最近用过的） */
 	defaultModelFor?: (workspace: string) => string | null;
+	/** 按 botId 查询常驻 Bot 规格 */
+	botProfileOf?: (botId: string) => SubagentProfileSpec | null;
+	/** 单 Bot 会话建好后通知宿主登记外部引擎索引 */
+	onBotSessionCreated?: (info: {
+		id: string;
+		botId: string;
+		engine: string;
+		title: string;
+		workspace: string;
+		engineSessionId?: string;
+		model?: string | null;
+		now: number;
+	}) => void;
 	/** 新会话就绪后回调（runtime 用它拉模型列表） */
 	onReady?: (conversationId: string) => Promise<void> | void;
 }): ConversationFactory {
@@ -69,14 +88,23 @@ export function createConversationFactory(options: {
 			const { state } = options;
 			const planned = options.newConversationId();
 			const ephemeral = seed?.ephemeral === true;
+			const botProfile = seed?.botId ? (options.botProfileOf?.(seed.botId) ?? null) : null;
 			// 新会话沿用「当前会话/当前工作区」的目录（多项目：不把新会话丢回默认根）
 			const previousWorkspace = state.activeId
 				? state.conversations.find((item) => item.id === state.activeId)?.workspace
 				: undefined;
-			// 优先级：显式指定（项目行上的「+」）> 当前会话的目录 > 当前工作区；统一解开软链接避免侧栏分裂出两个同名项目
-			const rawWorkspace = workspaceOverride ?? previousWorkspace ?? state.files?.root ?? state.workspace;
+			// 优先级：显式指定 > Bot 固定目录 / none 策略 > 当前会话目录 > 当前工作区
+			const botWorkspace =
+				botProfile?.workspaceMode === "fixed" && botProfile.workspace
+					? botProfile.workspace
+					: botProfile?.workspaceMode === "none"
+						? homedir()
+						: undefined;
+			const rawWorkspace = workspaceOverride ?? botWorkspace ?? previousWorkspace ?? state.files?.root ?? state.workspace;
 			const workspace = canonicalCwd(rawWorkspace);
-			const title = seedText.replace(/\s+/g, " ").trim().slice(0, options.titleChars) || "新对话";
+			const title =
+				seedText.replace(/\s+/g, " ").trim().slice(0, options.titleChars) ||
+				(botProfile ? `${botProfile.label}` : "新对话");
 
 			const {
 				sessionPath,
@@ -86,6 +114,7 @@ export function createConversationFactory(options: {
 				sessionId: planned,
 				workspace,
 				...(ephemeral ? { ephemeral: true } : {}),
+				...(seed?.botId ? { botId: seed.botId } : {}),
 				...(seed?.fork
 					? {
 							fork: {
@@ -100,27 +129,45 @@ export function createConversationFactory(options: {
 			// 派生时引擎会给会话自己分配 id（pi 的 `createBranchedSession` 行为），必须改用它的：
 			// 否则内存里的会话 id 和会话文件 header 里的对不上，扫盘后侧栏会多出一条重复会话
 			const id = engineAssignedId ?? planned;
-			// SDK 建会话时用的是**引擎默认模型**，必须显式切一下，否则就是「选的 A、跑的 B」。
-			// 优先级：本项目的默认模型（用户设过）> 本项目最近一个会话用的 > 界面上选着的
-			// —— 但**派生**的会话不动它：历史里最后一条 model_change 就是它当时用的模型，
-			// 改掉等于把一条旧对话换了个模型接着跑（断下去很突兵）。
-			const wanted = seed?.fork ? null : (options.defaultModelFor?.(workspace) ?? state.model);
+			// 模型优先级：Bot 显式配置模型 > 项目默认模型 > 当前选中模型（派生会话不动原模型）
+			const wanted = seed?.fork
+				? null
+				: seed?.botId
+					? (botProfile?.model ?? null)
+					: (options.defaultModelFor?.(workspace) ?? state.model);
 			if (wanted) {
 				const switched = (await options.engine.switchModel?.(id, wanted)) ?? false;
-				if (switched)
-					state.model = wanted; // 选择器跟着真值走
-				else {
-					// 切不过去（模型被删/没鉴权）：让选择器回到真实值，别继续骗人
+				if (switched) {
+					if (!seed?.botId) state.model = wanted;
+				} else {
 					const current = (await options.engine.currentModel?.(id)) ?? null;
-					state.model = current ? (current.provider ? `${current.provider}/${current.model}` : current.model) : null;
+					if (!seed?.botId) {
+						state.model = current ? (current.provider ? `${current.provider}/${current.model}` : current.model) : null;
+					}
 				}
-			} else {
+			} else if (!seed?.botId) {
 				const current = (await options.engine.currentModel?.(id)) ?? null;
 				if (current) {
 					state.model = current.provider ? `${current.provider}/${current.model}` : current.model;
 				}
 			}
+			if (botProfile?.thinking && options.engine.setThinkingLevel) {
+				await options.engine.setThinkingLevel(id, botProfile.thinking).catch(() => undefined);
+			}
 			options.opener.register({ id, sessionPath, engineSessionId, title, workspace });
+			if (seed?.botId) {
+				const botEngineName = botProfile?.engine?.trim().toLowerCase() || "pi";
+				options.onBotSessionCreated?.({
+					id,
+					botId: seed.botId,
+					engine: botEngineName,
+					title,
+					workspace,
+					...(engineSessionId ? { engineSessionId } : {}),
+					model: wanted ?? null,
+					now: options.now(),
+				});
+			}
 			// 派生出来的会话**不是空的**：把刚复制过去的历史读回来，否则新会话界面上是一片空白
 			state.messages[id] = seed?.fork ? await options.engine.readUiMessages(id) : [];
 			state.conversations = [

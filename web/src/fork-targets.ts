@@ -8,6 +8,7 @@
  *
  * 纯函数、单独一个文件：侧栏行、顶栏标题、消息气泡三处共用，也方便单测。
  */
+import { selectVisibleEngines } from "./engine-order.ts";
 import type { EngineOption } from "./types.ts";
 
 export type ForkTarget = { name: string; label: string };
@@ -16,16 +17,13 @@ export function forkTargetEngines(
 	engines: readonly EngineOption[] | null | undefined,
 	enabledEngines: readonly string[] | null | undefined,
 	currentEngine: string | null | undefined,
+	engineOrder?: readonly string[] | null | undefined,
 ): ForkTarget[] {
-	if (!engines || engines.length === 0) return [];
-	const allow = enabledEngines && enabledEngines.length > 0 ? new Set(enabledEngines) : null;
-	const seen = new Set<string>();
+	const visible = selectVisibleEngines(engines, { enabledEngines, engineOrder });
+	if (visible.length === 0) return [];
 	const targets: ForkTarget[] = [];
-	for (const engine of engines) {
+	for (const engine of visible) {
 		if (!engine.name || engine.name === currentEngine) continue;
-		if (allow && !allow.has(engine.name)) continue;
-		if (seen.has(engine.name)) continue;
-		seen.add(engine.name);
 		targets.push({ name: engine.name, label: engine.label || engine.name });
 	}
 	return targets;

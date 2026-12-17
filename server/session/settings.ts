@@ -10,6 +10,10 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import type {
 	AppearanceView,
+	BotGroupDispatchMode,
+	BotGroupSpec,
+	BotPrefs,
+	BotWorkspaceMode,
 	ClientPrefsView,
 	ProjectPrefs,
 	PromptTemplate,
@@ -254,10 +258,14 @@ type ClientSettings = {
 	projectPrefs: ProjectPrefs;
 	/** 会话级偏好：置顶 / 重命名 / 归档 */
 	sessionPrefs: SessionPrefs;
+	/** 左侧 Bots 偏好与归属映射（跨主引擎持久化） */
+	botPrefs?: BotPrefs;
 	/** 每个项目的默认模型（workspace → `provider/model`）：新会话按它起步 */
 	defaultModels: Record<string, string>;
-	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示） */
+	/** 允许在前台与手机端显示的 Agent 引擎白名单（空数组 = 全部显示；保留用户顺序） */
 	enabledEngines: string[];
+	/** 引擎显示顺序（可选，引擎名数组；空/缺省时回退 enabledEngines / 注册表顺序） */
+	engineOrder?: string[];
 	/** 「想想」一次生成几条建议 */
 	thinkCount: number;
 	/** 「想想」隐藏回合的最大等待（秒） */
@@ -266,7 +274,16 @@ type ClientSettings = {
 	appearance: AppearanceView | null;
 	/** 由 AI / API 下发的本机偏好覆盖包（主题 / 语言 / 布局 / 快捷键等） */
 	clientPrefs?: ClientPrefsView | null;
+	/** 浏览器当前界面语言（轻量同步给服务端提示词与子代理角色命名，不改动 clientPrefs.rev） */
+	uiLanguage?: "zh" | "en";
 };
+
+/** 统一解析当前界面语言口径：优先显式同步的 uiLanguage，再回落到 clientPrefs.language，默认中文 */
+export function resolveUiLanguage(
+	settings: Pick<ClientSettings, "uiLanguage" | "clientPrefs"> | null | undefined,
+): "zh" | "en" {
+	return settings?.uiLanguage ?? settings?.clientPrefs?.language ?? "zh";
+}
 
 const MAX_DEFAULT_MODELS = 200;
 const MAX_ENABLED_ENGINES = 50;
@@ -274,8 +291,8 @@ const MAX_ENABLED_ENGINES = 50;
 /** 默认安装后的「可用 Agent」白名单：Pi / Codex / DeepSeek（其余按需在设置里勾选开启） */
 export const DEFAULT_ENABLED_ENGINES: readonly string[] = ["pi", "codex", "dsh"];
 
-/** 纯函数：归一化「可用 Agent 白名单」——只留非空去重引擎名；空数组代表全部显示 */
-function normalizeEnabledEngines(input: unknown): string[] {
+/** 纯函数：归一化引擎名列表——去空白、去重、限制上限，并严格保留用户排好的顺序 */
+function normalizeEngineNameList(input: unknown): string[] {
 	if (!Array.isArray(input)) return [];
 	const seen = new Set<string>();
 	const out: string[] = [];
@@ -288,6 +305,16 @@ function normalizeEnabledEngines(input: unknown): string[] {
 		if (out.length >= MAX_ENABLED_ENGINES) break;
 	}
 	return out;
+}
+
+/** 纯函数：归一化「可用 Agent 白名单」——只留非空去重引擎名、严格保留顺序；空数组代表全部显示 */
+export function normalizeEnabledEngines(input: unknown): string[] {
+	return normalizeEngineNameList(input);
+}
+
+/** 纯函数：归一化「引擎显示顺序」——只留非空去重引擎名、严格保留顺序 */
+export function normalizeEngineOrder(input: unknown): string[] {
+	return normalizeEngineNameList(input);
 }
 
 /** 纯函数：归一化「项目默认模型」——只收绝对路径键与非空模型 id，超出上限就截断 */
@@ -338,7 +365,21 @@ function normalizeProjectPrefs(input: unknown): ProjectPrefs {
 			if (name !== "") aliases[canonicalCwd(key)] = name;
 		}
 	}
-	return { order: paths(record.order), pinned: paths(record.pinned), aliases, hidden: paths(record.hidden) };
+	const disabledSubagents: Record<string, string[]> = {};
+	if (typeof record.disabledSubagents === "object" && record.disabledSubagents !== null) {
+		for (const [key, value] of Object.entries(record.disabledSubagents as Record<string, unknown>)) {
+			if (!isAbsolute(key) || !Array.isArray(value)) continue;
+			const ids = [...new Set(value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()))].slice(0, 50);
+			if (ids.length > 0) disabledSubagents[canonicalCwd(key)] = ids;
+		}
+	}
+	return {
+		order: paths(record.order),
+		pinned: paths(record.pinned),
+		aliases,
+		hidden: paths(record.hidden),
+		...(Object.keys(disabledSubagents).length > 0 ? { disabledSubagents } : {}),
+	};
 }
 
 /** 纯函数：会话偏好的归一化（只保留非空字符串，上限 2000 条；改名不在这里） */
@@ -353,8 +394,103 @@ function normalizeSessionPrefs(input: unknown): SessionPrefs {
 					2000,
 				)
 			: [];
+	const commander = ids(record.commander);
 	// 旧 settings.json 里可能的 titles 直接忽略（改名的事实源是 pi 的会话文件）
-	return { pinned: ids(record.pinned), archived: ids(record.archived), order: ids(record.order) };
+	return {
+		pinned: ids(record.pinned),
+		archived: ids(record.archived),
+		order: ids(record.order),
+		...(commander.length > 0 ? { commander } : {}),
+	};
+}
+
+export function emptyBotPrefs(): BotPrefs {
+	return { order: [], pinned: [], primarySessionByBot: {}, sessionBotMap: {} };
+}
+
+/** 纯函数：左侧 Bots 偏好与归属映射归一化（含 V2 群聊字段透传与边界裁剪） */
+function normalizeBotPrefs(input: unknown): BotPrefs {
+	const empty = emptyBotPrefs();
+	if (typeof input !== "object" || input === null) return empty;
+	const record = input as Record<string, unknown>;
+	const idList = (value: unknown, max = 500): string[] =>
+		Array.isArray(value)
+			? [
+					...new Set(
+						value
+							.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+							.map((item) => item.trim()),
+					),
+				].slice(0, max)
+			: [];
+	const strMap = (value: unknown, max = 4000): Record<string, string> => {
+		const out: Record<string, string> = {};
+		if (typeof value !== "object" || value === null) return out;
+		let count = 0;
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			const key = k.trim();
+			const val = typeof v === "string" ? v.trim() : "";
+			if (!key || !val) continue;
+			out[key] = val;
+			if (++count >= max) break;
+		}
+		return out;
+	};
+	const groups: BotGroupSpec[] = [];
+	if (Array.isArray(record.groups)) {
+		const seen = new Set<string>();
+		for (const item of record.groups) {
+			if (typeof item !== "object" || item === null) continue;
+			const g = item as Record<string, unknown>;
+			const id = typeof g.id === "string" ? g.id.trim() : "";
+			const name = typeof g.name === "string" ? g.name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+			if (!id || !name || seen.has(id)) continue;
+			seen.add(id);
+			const dispatchMode: BotGroupDispatchMode =
+				g.dispatchMode === "mention" ||
+				g.dispatchMode === "router" ||
+				g.dispatchMode === "all" ||
+				g.dispatchMode === "relay"
+					? g.dispatchMode
+					: "router";
+			const workspaceMode: BotWorkspaceMode | undefined =
+				g.workspaceMode === "follow_active" || g.workspaceMode === "fixed" || g.workspaceMode === "none"
+					? g.workspaceMode
+					: undefined;
+			const workspace =
+				typeof g.workspace === "string" && isAbsolute(g.workspace) ? canonicalCwd(g.workspace) : undefined;
+			const maxHops =
+				typeof g.maxHops === "number" && Number.isFinite(g.maxHops)
+					? Math.min(8, Math.max(0, Math.round(g.maxHops)))
+					: undefined;
+			groups.push({
+				id,
+				name,
+				...(typeof g.description === "string" && g.description.trim() !== ""
+					? { description: g.description.trim().slice(0, 200) }
+					: {}),
+				memberBotIds: idList(g.memberBotIds, 32),
+				dispatchMode,
+				...(maxHops !== undefined ? { maxHops } : {}),
+				...(workspaceMode ? { workspaceMode } : {}),
+				...(workspaceMode === "fixed" && workspace ? { workspace } : {}),
+			});
+			if (groups.length >= 100) break;
+		}
+	}
+	const sessionEngineMap = strMap(record.sessionEngineMap, 4000);
+	const primarySessionByGroup = strMap(record.primarySessionByGroup, 200);
+	const sessionGroupMap = strMap(record.sessionGroupMap, 4000);
+	return {
+		order: idList(record.order),
+		pinned: idList(record.pinned),
+		primarySessionByBot: strMap(record.primarySessionByBot, 500),
+		sessionBotMap: strMap(record.sessionBotMap, 4000),
+		...(Object.keys(sessionEngineMap).length > 0 ? { sessionEngineMap } : {}),
+		...(groups.length > 0 ? { groups } : {}),
+		...(Object.keys(primarySessionByGroup).length > 0 ? { primarySessionByGroup } : {}),
+		...(Object.keys(sessionGroupMap).length > 0 ? { sessionGroupMap } : {}),
+	};
 }
 
 /**
@@ -587,6 +723,7 @@ export function defaultSettings(): ClientSettings {
 		templates: DEFAULT_TEMPLATES.map((template) => ({ ...template })),
 		projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 		sessionPrefs: { pinned: [], archived: [], order: [] },
+		botPrefs: emptyBotPrefs(),
 		defaultModels: {},
 		enabledEngines: [...DEFAULT_ENABLED_ENGINES],
 		thinkCount: DEFAULT_THINK_COUNT,
@@ -717,8 +854,14 @@ function mergeSettings(current: ClientSettings, patch: unknown): ClientSettings 
 	else if ("templates" in record) next.templates = normalizeTemplates(record.templates);
 	if ("projectPrefs" in record) next.projectPrefs = normalizeProjectPrefs(record.projectPrefs);
 	if ("sessionPrefs" in record) next.sessionPrefs = normalizeSessionPrefs(record.sessionPrefs);
+	if ("botPrefs" in record) next.botPrefs = normalizeBotPrefs(record.botPrefs);
 	if ("defaultModels" in record) next.defaultModels = normalizeDefaultModels(record.defaultModels);
 	if ("enabledEngines" in record) next.enabledEngines = normalizeEnabledEngines(record.enabledEngines);
+	if ("engineOrder" in record) {
+		const order = normalizeEngineOrder(record.engineOrder);
+		if (order.length > 0) next.engineOrder = order;
+		else delete next.engineOrder;
+	}
 	if ("thinkCount" in record)
 		next.thinkCount = normalizeInt(record.thinkCount, MIN_THINK_COUNT, MAX_THINK_COUNT, DEFAULT_THINK_COUNT);
 	if ("thinkTimeoutSec" in record)
@@ -740,6 +883,9 @@ function mergeSettings(current: ClientSettings, patch: unknown): ClientSettings 
 			record.clientPrefs === null
 				? null
 				: normalizeClientPrefs(record.clientPrefs, current.clientPrefs ?? null);
+	if (record.uiLanguage === "zh" || record.uiLanguage === "en") {
+		next.uiLanguage = record.uiLanguage;
+	}
 	return next;
 }
 

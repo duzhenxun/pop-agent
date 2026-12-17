@@ -34,8 +34,10 @@ type EngineSwitchDeps = {
 	/** runtime 里「当前会话清单来源」的可变槽：切换后就地换掉，不需要重建 refresher */
 	sessionsSlot: { current: (() => Promise<PiProject[]>) | null };
 	clientView: Pick<ClientView, "reset">;
-	/** pi 的会话路径表：换引擎必须清空 */
+	/** pi 的会话路径表：换引擎必须清空（保留常驻 Bot 会话） */
 	clearSessions: () => void;
+	/** 判断给定会话是否属于独立常驻 Bot：切主引擎时豁免清理、不打断视图 */
+	isBotSession?: (conversationId: string) => boolean;
 	/** 审批处理器（要重新挂到新引擎上；旧引擎那份已经没用了） */
 	approvalHandler: ApprovalHandler;
 	/** 记下一个引擎的版本（当前引擎握手给的比探测值更准；面板每一行各显各的） */
@@ -106,24 +108,36 @@ export function createEngineSwitcher(deps: EngineSwitchDeps): (name: string) => 
 	 * 刻意**保留**的东西：approvalMode（宿主策略，不是引擎的）、settings（客户端偏好）、
 	 * workspace（目录）、terminal/files（那是磁盘与 PTY，跟引擎无关）。
 	 */
+	const keepBot = (id: string): boolean => Boolean(deps.isBotSession?.(id));
+	const filterRecord = <T>(record: Record<string, T>): Record<string, T> => {
+		if (!deps.isBotSession) return {};
+		const out: Record<string, T> = {};
+		for (const [k, v] of Object.entries(record)) {
+			if (keepBot(k)) out[k] = v;
+		}
+		return out;
+	};
+
 	const clearEngineScopedState = (): void => {
-		state.conversations = [];
-		state.messages = {};
-		state.activeId = null;
-		state.queued = [];
-		state.running = emptyRunning();
-		state.runningByConversation = {};
-		state.statsByConversation = {};
-		state.sessionStats = null;
+		state.conversations = deps.isBotSession ? state.conversations.filter((item) => keepBot(item.id)) : [];
+		state.messages = filterRecord(state.messages);
+		state.activeId = state.activeId && keepBot(state.activeId) ? state.activeId : null;
+		state.queued = deps.isBotSession ? state.queued.filter((item) => keepBot(item.conversationId)) : [];
+		if (!state.running.conversationId || !keepBot(state.running.conversationId)) {
+			state.running = emptyRunning();
+		}
+		state.runningByConversation = filterRecord(state.runningByConversation);
+		state.statsByConversation = filterRecord(state.statsByConversation);
+		state.sessionStats = state.activeId ? (state.statsByConversation[state.activeId] ?? null) : null;
 		state.models = [];
 		state.model = null;
-		state.modelByConversation = {};
+		state.modelByConversation = filterRecord(state.modelByConversation);
 		state.thinkingLevel = null;
-		state.thinkingByConversation = {};
+		state.thinkingByConversation = filterRecord(state.thinkingByConversation);
 		state.thinkingLevels = [];
 		state.pendingApproval = null;
 		deps.cancelAllPending();
-		state.actionsByConversation = {};
+		state.actionsByConversation = filterRecord(state.actionsByConversation);
 		state.notices = [];
 		state.piProjects = [];
 		state.piProjectsVersion += 1; // 清单变了 → 下一帧必须带上（不能沿用旧引擎的那份）

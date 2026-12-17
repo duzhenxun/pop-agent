@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { ConnectionState, PopAgentClient } from "../api/client";
 import { EngineLogo } from "../components/EngineLogo";
+import { selectVisibleEngines } from "../engine-order";
 import { LIGHT_THEME, type AppTheme } from "../theme";
 import type { PairedHost, Snapshot } from "../types";
 import { ModelPickerModal, ThinkingPickerModal } from "./ChatScreen";
@@ -47,12 +48,20 @@ export function SettingsScreen({
 	const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const engines = useMemo(() => {
-		const all = snapshot?.engines ?? [];
-		const enabled = snapshot?.settings?.enabledEngines ?? [];
 		const current = pendingEngine ?? snapshot?.engine ?? "";
-		// 与 SessionsModal 同一条规则：有白名单就按白名单过滤，但当前引擎永远留着
-		return enabled.length > 0 ? all.filter((item) => enabled.includes(item.name) || item.name === current) : all;
-	}, [snapshot?.engines, snapshot?.settings?.enabledEngines, snapshot?.engine, pendingEngine]);
+		// 与 SessionsModal 同一条规则：按设置里的顺序与白名单过滤，但当前引擎永远留着
+		return selectVisibleEngines(snapshot?.engines, {
+			enabledEngines: snapshot?.settings?.enabledEngines,
+			engineOrder: snapshot?.settings?.engineOrder,
+			alwaysInclude: [current],
+		});
+	}, [
+		snapshot?.engines,
+		snapshot?.settings?.enabledEngines,
+		snapshot?.settings?.engineOrder,
+		snapshot?.engine,
+		pendingEngine,
+	]);
 
 	const models = snapshot?.models ?? [];
 	const thinkingLevels = snapshot?.thinkingLevels ?? [];

@@ -11,12 +11,14 @@ import {
 	type CanvasDoc,
 	type EngineCapabilities,
 	type EngineOption,
+	type GroupTurnQueueView,
 	type ProviderView,
 	type SessionStats,
 	type ConversationMeta,
 	type EngineName,
 	type ModelOption,
 	type PiProject,
+	type PiSessionSummary,
 	type ActionItem,
 	type SettingsView,
 	type FilesMeta,
@@ -32,7 +34,7 @@ import {
 	type TerminalMeta,
 	type UiMessage,
 } from "../protocol.js";
-import { cloneClientPrefs, DEFAULT_ENABLED_ENGINES } from "../session/settings.js";
+import { cloneClientPrefs, DEFAULT_ENABLED_ENGINES, emptyBotPrefs } from "../session/settings.js";
 import { cleanHandoffTitle } from "../session/handoff-store.js";
 import { isOutdated } from "../util/upstream-version.js";
 import { isDesktopMode } from "../util/desktop.js";
@@ -58,6 +60,14 @@ export type ServerState = {
 	sessionStats: SessionStats | null;
 	models: ModelOption[];
 	piProjects: PiProject[];
+	/** 独立常驻 Bot 运行时的会话列表（切主引擎不清空） */
+	botSessions: PiSessionSummary[];
+	/** 多 Bot 群聊的共享时间线会话列表（切主引擎不清空） */
+	botGroupSessions: PiSessionSummary[];
+	/** 各群聊会话实时发言队列（当前发言 Bot + 待发言 + 跳数） */
+	groupTurnQueue: Record<string, GroupTurnQueueView>;
+	/** 独立常驻 Bot 运行时的可用模型表（切主引擎不清空） */
+	botModels: ModelOption[];
 	/** 会话清单的版本号：变一次 +1，用来决定「这一帧要不要顺带发清单」 */
 	piProjectsVersion: number;
 	settings: SettingsView;
@@ -148,6 +158,10 @@ export function createServerState(
 		sessionStats: null,
 		models: [],
 		piProjects: [],
+		botSessions: [],
+		botGroupSessions: [],
+		groupTurnQueue: {},
+		botModels: [],
 		piProjectsVersion: 0,
 		settings: {
 			quickPhrases: [],
@@ -155,6 +169,7 @@ export function createServerState(
 			templates: [],
 			projectPrefs: { order: [], pinned: [], aliases: {}, hidden: [] },
 			sessionPrefs: { pinned: [], archived: [], order: [] },
+			botPrefs: emptyBotPrefs(),
 			defaultModels: {},
 			enabledEngines: [...DEFAULT_ENABLED_ENGINES],
 			thinkCount: 5,
@@ -170,7 +185,7 @@ export function createServerState(
 		queued: [],
 		subagentsByConversation: {},
 		subagentProfiles: [],
-		subagentSettings: { enabled: true, concurrency: 4 },
+		subagentSettings: { enabled: true, concurrency: 4, reusePinnedProfiles: false },
 		enabledModels: [],
 		statsByConversation: {},
 		modelByConversation: {},
@@ -428,19 +443,52 @@ export function buildSnapshot(
 				pinned: [...state.settings.projectPrefs.pinned],
 				aliases: { ...state.settings.projectPrefs.aliases },
 				hidden: [...state.settings.projectPrefs.hidden],
+				...(state.settings.projectPrefs.disabledSubagents
+					? {
+							disabledSubagents: Object.fromEntries(
+								Object.entries(state.settings.projectPrefs.disabledSubagents).map(([k, v]) => [k, [...v]]),
+							),
+						}
+					: {}),
 			},
 			defaultModels: { ...state.settings.defaultModels },
 			enabledEngines: [...(state.settings.enabledEngines ?? [])],
+			...(state.settings.engineOrder && state.settings.engineOrder.length > 0
+				? { engineOrder: [...state.settings.engineOrder] }
+				: {}),
 			appearance: state.settings.appearance ? { ...state.settings.appearance } : null,
 			clientPrefs: state.settings.clientPrefs ? cloneClientPrefs(state.settings.clientPrefs) : null,
+			...(state.settings.uiLanguage ? { uiLanguage: state.settings.uiLanguage } : {}),
 			sessionPrefs: {
 				pinned: [...state.settings.sessionPrefs.pinned],
 				archived: [...state.settings.sessionPrefs.archived],
 				order: [...state.settings.sessionPrefs.order],
+				...(state.settings.sessionPrefs.commander
+					? { commander: [...state.settings.sessionPrefs.commander] }
+					: {}),
 			},
+			botPrefs: (() => {
+				const bp = state.settings.botPrefs ?? emptyBotPrefs();
+				return {
+					order: [...bp.order],
+					pinned: [...bp.pinned],
+					primarySessionByBot: { ...bp.primarySessionByBot },
+					sessionBotMap: { ...bp.sessionBotMap },
+					...(bp.sessionEngineMap ? { sessionEngineMap: { ...bp.sessionEngineMap } } : {}),
+					...(bp.groups ? { groups: bp.groups.map((g) => ({ ...g, memberBotIds: [...g.memberBotIds] })) } : {}),
+					...(bp.primarySessionByGroup ? { primarySessionByGroup: { ...bp.primarySessionByGroup } } : {}),
+					...(bp.sessionGroupMap ? { sessionGroupMap: { ...bp.sessionGroupMap } } : {}),
+				};
+			})(),
 			thinkCount: state.settings.thinkCount,
 			thinkTimeoutSec: state.settings.thinkTimeoutSec,
 		},
+		botSessions: state.botSessions.map((session) => ({ ...session })),
+		botGroupSessions: state.botGroupSessions.map((session) => ({ ...session })),
+		groupTurnQueue: Object.fromEntries(
+			Object.entries(state.groupTurnQueue).map(([k, v]) => [k, { ...v, queuedBotIds: [...v.queuedBotIds] }]),
+		),
+		botModels: state.botModels.map((model) => ({ ...model })),
 		...(options.includeProjects === false
 			? {}
 			: {

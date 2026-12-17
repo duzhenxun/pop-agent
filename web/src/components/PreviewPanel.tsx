@@ -11,6 +11,7 @@ import { SessionHistory } from "./SessionHistory.tsx";
 import { SystemPromptView } from "./SystemPromptView.tsx";
 import { CanvasView } from "./CanvasView.tsx";
 import { BackgroundTasksView } from "./BackgroundTasksView.tsx";
+import { CommandRoomView } from "./CommandRoomView.tsx";
 import { useStoredBool } from "../use-stored-bool.ts";
 import { hostOf } from "../url-bar.ts";
 import { disposeSideChannel } from "../side-chat.ts";
@@ -61,10 +62,12 @@ export type PanelItem =
 	 */
 	| { id: string; kind: "canvas" }
 	/** 当前会话的后台任务与常驻脚本：仅本会话有任务时按需出现 */
-	| { id: string; kind: "tasks" };
+	| { id: string; kind: "tasks" }
+	/** 指挥室：总指挥与子代理小队实时全息拓扑 + 按项目启停角色 */
+	| { id: string; kind: "command" };
 
 /** 落地页上能点的工具 */
-export type WorkTool = "files" | "terminal" | "side" | "web" | "canvas";
+export type WorkTool = "files" | "terminal" | "side" | "web" | "canvas" | "command";
 
 /**
  * 面板宽度（偏好记本机）。
@@ -159,6 +162,13 @@ function tabTextOf(
 			title: t("画布：把会话摊在一块平面上", "Canvas: sessions laid out on a plane"),
 		};
 	}
+	if (item.kind === "command") {
+		return {
+			icon: "✦",
+			label: t("指挥室", "Command"),
+			title: t("指挥室：总指挥与小队实时拓扑及角色启停", "Command Room: live orchestrator & squad topology and role toggles"),
+		};
+	}
 	if (item.kind === "tasks") {
 		const running = bgTaskCounts?.running ?? 0;
 		const suffix = running > 0 ? ` (${running})` : "";
@@ -227,6 +237,14 @@ const TOOL_CARDS: { tool: WorkTool; icon: string; zh: string; en: string; hintZh
 		hintZh: "把会话摊在一块可平移缩放的平面上，一眼看全谁在跑",
 		hintEn: "Lay your sessions out on a pannable, zoomable plane",
 	},
+	{
+		tool: "command",
+		icon: "✦",
+		zh: "指挥室",
+		en: "Command Room",
+		hintZh: "总指挥与小队实时拓扑及角色启停",
+		hintEn: "Live orchestrator & squad topology and role toggles",
+	},
 ];
 
 /**
@@ -257,6 +275,7 @@ export function PreviewPanel({
 	onWebNote,
 	conversationId = null,
 	bgTaskCounts,
+	commandFocusBotId = null,
 }: {
 	items: PanelItem[];
 	activeId: string;
@@ -319,6 +338,8 @@ export function PreviewPanel({
 	conversationId?: string | null;
 	/** 当前会话的后台任务数量（用于右栏页签角标） */
 	bgTaskCounts?: { running: number; total: number };
+	/** 打开指挥室时希望自动聚焦的角色 id */
+	commandFocusBotId?: string | null;
 }) {
 	const t = useT();
 	const [width, setWidth] = useState(() => readWidth() ?? 620);
@@ -889,6 +910,8 @@ export function PreviewPanel({
 							<CanvasView root={root} onOpenFile={onOpenFile} active={item.id === active?.id && !showLanding} />
 						) : item.kind === "tasks" ? (
 							<BackgroundTasksView conversationId={conversationId} active={item.id === active?.id && !showLanding} />
+						) : item.kind === "command" ? (
+							<CommandRoomView active={item.id === active?.id && !showLanding} focusBotId={commandFocusBotId} />
 						) : (
 							<SideChat itemId={item.id} />
 						)}

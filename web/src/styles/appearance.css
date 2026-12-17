@@ -112,17 +112,25 @@ html.is-tab-sort-dragging * {
 }
 
 .settings-agent-row {
+	position: relative;
 	display: flex;
 	align-items: flex-start;
-	gap: 10px;
-	padding: 10px 12px;
+	gap: 8px;
+	padding: 10px 12px 10px 8px;
 	border: 1px solid var(--border);
 	border-radius: 10px;
 	background: var(--bg);
-	cursor: pointer;
+	cursor: grab;
+	user-select: none;
 	transition:
 		border-color 0.14s ease,
-		background 0.14s ease;
+		background 0.14s ease,
+		opacity 0.14s ease;
+}
+
+.settings-agent-row[draggable="true"] {
+	-webkit-user-drag: element;
+	-webkit-user-select: none;
 }
 
 .settings-agent-row:hover {
@@ -132,6 +140,72 @@ html.is-tab-sort-dragging * {
 .settings-agent-row-on {
 	background: color-mix(in srgb, var(--accent) 7%, var(--bg));
 	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.settings-agent-row.is-dragging {
+	opacity: 0.45;
+	border-style: dashed;
+	border-color: var(--accent);
+	cursor: grabbing;
+}
+
+.settings-agent-row.is-drop-before::before,
+.settings-agent-row.is-drop-after::after {
+	content: "";
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	height: 2px;
+	border-radius: 2px;
+	background: var(--accent);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+	pointer-events: none;
+	z-index: 2;
+}
+
+.settings-agent-row.is-drop-before::before {
+	top: -5px;
+}
+
+.settings-agent-row.is-drop-after::after {
+	bottom: -5px;
+}
+
+.settings-agent-grip {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 20px;
+	margin-top: 1px;
+	color: var(--text-faint, var(--text-dim));
+	opacity: 0.65;
+	cursor: grab;
+	transition:
+		color 0.14s ease,
+		opacity 0.14s ease;
+}
+
+.settings-agent-row:hover .settings-agent-grip {
+	opacity: 1;
+	color: var(--text-dim);
+}
+
+.settings-agent-row:active .settings-agent-grip,
+.settings-agent-row.is-dragging .settings-agent-grip {
+	color: var(--accent);
+	opacity: 1;
+	cursor: grabbing;
+}
+
+.settings-agent-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	flex: 1;
+	min-width: 0;
+	cursor: pointer;
 }
 
 .settings-agent-check {

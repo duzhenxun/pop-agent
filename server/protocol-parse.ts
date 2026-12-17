@@ -57,6 +57,7 @@ export const REQUEST_TYPES = [
 	"delete_subagent_profile",
 	"set_subagent_settings",
 	"interrupt_subagent",
+	"steer_subagent",
 ] as const satisfies readonly ClientRequestType[];
 
 /**
@@ -150,9 +151,24 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			payload && nonEmptyString(payload.workspace) ? normalizeWorkspacePath(payload.workspace) : undefined;
 		// 只认显式 `true`：临时会话是个「不能默认开」的模式（消息不落盘）
 		const ephemeral = payload?.ephemeral === true;
-		const next: { workspace?: string; ephemeral?: boolean } = {
+		const commander = payload?.commander === true;
+		const botId = payload && nonEmptyString(payload.botId) ? payload.botId.trim() : undefined;
+		const groupId = !botId && payload && nonEmptyString(payload.groupId) ? payload.groupId.trim() : undefined;
+		const setAsPrimary = payload?.setAsPrimary === true;
+		const next: {
+			workspace?: string;
+			ephemeral?: boolean;
+			commander?: boolean;
+			botId?: string;
+			groupId?: string;
+			setAsPrimary?: boolean;
+		} = {
 			...(workspace ? { workspace } : {}),
 			...(ephemeral ? { ephemeral } : {}),
+			...(commander ? { commander } : {}),
+			...(botId ? { botId } : {}),
+			...(groupId ? { groupId } : {}),
+			...((botId || groupId) && setAsPrimary ? { setAsPrimary } : {}),
 		};
 		return Object.keys(next).length > 0 ? { id, type: "new_chat", payload: next } : { id, type: "new_chat" };
 	}
@@ -699,6 +715,13 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		return runId === "" ? null : { id, type: "interrupt_subagent", payload: { runId } };
 	}
 
+	if (type === "steer_subagent") {
+		const runId = typeof payload?.runId === "string" ? payload.runId.trim() : "";
+		const text = typeof payload?.text === "string" ? payload.text.trim() : "";
+		if (runId === "" || text === "" || text.length > 4000) return null;
+		return { id, type: "steer_subagent", payload: { runId, text } };
+	}
+
 	if (type === "set_subagent_settings") {
 		const enabled = typeof payload?.enabled === "boolean" ? payload.enabled : undefined;
 		const rawConcurrency = payload?.concurrency;
@@ -706,11 +729,17 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			typeof rawConcurrency === "number" && Number.isFinite(rawConcurrency)
 				? Math.min(12, Math.max(1, Math.round(rawConcurrency)))
 				: undefined;
-		if (enabled === undefined && concurrency === undefined) return null;
+		const reusePinnedProfiles =
+			typeof payload?.reusePinnedProfiles === "boolean" ? payload.reusePinnedProfiles : undefined;
+		if (enabled === undefined && concurrency === undefined && reusePinnedProfiles === undefined) return null;
 		return {
 			id,
 			type: "set_subagent_settings",
-			payload: { ...(enabled === undefined ? {} : { enabled }), ...(concurrency === undefined ? {} : { concurrency }) },
+			payload: {
+				...(enabled === undefined ? {} : { enabled }),
+				...(concurrency === undefined ? {} : { concurrency }),
+				...(reusePinnedProfiles === undefined ? {} : { reusePinnedProfiles }),
+			},
 		};
 	}
 
@@ -725,6 +754,45 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			: [];
 		const maxTurns =
 			typeof profile.maxTurns === "number" && profile.maxTurns > 0 ? Math.round(profile.maxTurns) : undefined;
+		const workspaceMode =
+			profile.workspaceMode === "follow_active" || profile.workspaceMode === "fixed" || profile.workspaceMode === "none"
+				? profile.workspaceMode
+				: undefined;
+		const workspace =
+			typeof profile.workspace === "string" && profile.workspace.trim() !== ""
+				? normalizeWorkspacePath(profile.workspace)
+				: undefined;
+		const stringList = (value: unknown, limit: number, maxLen: number): string[] | undefined => {
+			if (!Array.isArray(value)) return undefined;
+			const out = [
+				...new Set(
+					value
+						.filter((item): item is string => typeof item === "string")
+						.map((item) => item.trim().slice(0, maxLen))
+						.filter(Boolean),
+				),
+			].slice(0, limit);
+			return out.length > 0 ? out : [];
+		};
+		const skills = stringList(profile.skills, 20, 80);
+		const mcps = stringList(profile.mcps, 20, 80);
+		const starterPrompts = stringList(profile.starterPrompts, 4, 200);
+		let avatar: { kind: "botface"; shape: string; color?: string } | { kind: "emoji"; value: string } | undefined;
+		if (isRecord(profile.avatar)) {
+			if (profile.avatar.kind === "emoji" && typeof profile.avatar.value === "string" && profile.avatar.value.trim() !== "") {
+				avatar = { kind: "emoji", value: [...profile.avatar.value.trim()].slice(0, 2).join("") };
+			} else if (
+				profile.avatar.kind === "botface" &&
+				typeof profile.avatar.shape === "string" &&
+				profile.avatar.shape.trim() !== ""
+			) {
+				const color =
+					typeof profile.avatar.color === "string" && profile.avatar.color.trim() !== ""
+						? profile.avatar.color.trim().slice(0, 32)
+						: undefined;
+				avatar = { kind: "botface", shape: profile.avatar.shape.trim(), ...(color ? { color } : {}) };
+			}
+		}
 		return {
 			id,
 			type: "save_subagent_profile",
@@ -734,7 +802,14 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 					label: typeof profile.label === "string" ? profile.label : "",
 					description: typeof profile.description === "string" ? profile.description : "",
 					systemPrompt: typeof profile.systemPrompt === "string" ? profile.systemPrompt : "",
+					...(typeof profile.soul === "string" ? { soul: profile.soul } : {}),
+					...(typeof profile.shape === "string" && profile.shape.trim() !== ""
+						? { shape: profile.shape.trim() }
+						: {}),
 					tools,
+					...(typeof profile.engine === "string" && profile.engine.trim() !== ""
+						? { engine: profile.engine.trim().toLowerCase().slice(0, 40) }
+						: {}),
 					...(typeof profile.model === "string" && profile.model.trim() !== "" ? { model: profile.model.trim() } : {}),
 					...(typeof profile.thinking === "string" && profile.thinking.trim() !== ""
 						? { thinking: profile.thinking.trim() }
@@ -742,6 +817,14 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 					...(maxTurns === undefined ? {} : { maxTurns }),
 					enabled: profile.enabled !== false,
 					builtin: profile.builtin === true,
+					...(typeof profile.showInSidebar === "boolean" ? { showInSidebar: profile.showInSidebar } : {}),
+					...(typeof profile.allowAsSubagent === "boolean" ? { allowAsSubagent: profile.allowAsSubagent } : {}),
+					...(avatar ? { avatar } : {}),
+					...(workspaceMode ? { workspaceMode } : {}),
+					...(workspace ? { workspace } : {}),
+					...(skills !== undefined ? { skills } : {}),
+					...(mcps !== undefined ? { mcps } : {}),
+					...(starterPrompts !== undefined ? { starterPrompts } : {}),
 				},
 			},
 		};

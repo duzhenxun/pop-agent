@@ -1,0 +1,831 @@
+/* ---- 输入框工具行「指挥模式」开关 ---- */
+.tool-chip.commander-chip-toggle.is-active {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
+
+.tool-chip.commander-chip-toggle.is-active:hover {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+}
+
+/* ---- 对话流内嵌指挥室入口与子代理卡片 3D 核心头像 ---- */
+.agents-strip-room-btn {
+	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+	color: var(--accent);
+	font-size: 11.5px;
+	font-weight: 500;
+	cursor: pointer;
+	white-space: nowrap;
+	flex: none;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease;
+}
+
+.agents-strip-room-btn:hover {
+	background: color-mix(in srgb, var(--accent) 15%, var(--bg));
+	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+
+.agents-run-core-avatar {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid rgba(96, 165, 250, 0.24);
+	border-radius: 8px;
+	background: radial-gradient(circle, #111c38 0%, #060913 100%);
+	cursor: pointer;
+	flex: none;
+}
+
+.agents-run-core-avatar:hover {
+	border-color: rgba(125, 211, 252, 0.65);
+}
+
+/* ---- 右侧分栏「指挥室（Command Room）」大屏 ---- */
+.cmd-room {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	overflow-y: auto;
+	background: var(--bg);
+	color: var(--text);
+}
+
+.cmd-room-empty {
+	align-items: center;
+	justify-content: center;
+	color: var(--text-faint);
+	font-size: 13px;
+}
+
+/* 深空全息拓扑舞台 */
+.cmd-stage {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 14px 12px 12px;
+	background:
+		radial-gradient(ellipse at 50% 24%, rgba(30, 64, 175, 0.32) 0%, transparent 62%),
+		radial-gradient(ellipse at 50% 80%, rgba(15, 23, 42, 0.9) 0%, #040711 100%);
+	background-color: #050814;
+	color: #e2e8f0;
+	border-bottom: 1px solid var(--border);
+}
+
+.cmd-lead-card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 8px 18px 10px;
+	border-radius: 16px;
+	border: 1px solid rgba(148, 163, 184, 0.16);
+	background: rgba(15, 23, 42, 0.52);
+	cursor: pointer;
+	max-width: 320px;
+	transition:
+		border-color 0.18s ease,
+		box-shadow 0.18s ease;
+}
+
+.cmd-lead-card.is-commander {
+	border-color: rgba(56, 189, 248, 0.42);
+	box-shadow: 0 0 28px -6px rgba(42, 146, 254, 0.35);
+}
+
+.cmd-lead-card.is-selected {
+	border-color: rgba(125, 211, 252, 0.72);
+}
+
+.cmd-lead-badge {
+	font-size: 10px;
+	font-weight: 600;
+	letter-spacing: 0.7px;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: rgba(148, 163, 184, 0.18);
+	color: #cbd5e1;
+	margin-bottom: -4px;
+}
+
+.cmd-lead-card.is-commander .cmd-lead-badge {
+	background: rgba(42, 146, 254, 0.25);
+	color: #7dd3fc;
+}
+
+.cmd-lead-name {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	font-size: 13px;
+	font-weight: 600;
+	color: #f8fafc;
+	margin-top: -4px;
+}
+
+.cmd-lead-model {
+	font-size: 11px;
+	font-weight: 400;
+	color: #94a3b8;
+	max-width: 170px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cmd-lead-status {
+	font-size: 11.5px;
+	color: #7dd3fc;
+	margin-top: 2px;
+	max-width: 280px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 动态能量派单连线 */
+.cmd-links-wrap {
+	width: 100%;
+	height: 56px;
+	pointer-events: none;
+}
+
+.cmd-links-wrap-idle {
+	height: 32px;
+}
+
+/* 空态：按需动态组队待命池 */
+.cmd-dynamic-dock {
+	width: 100%;
+	max-width: 440px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 12px 14px;
+	border-radius: 14px;
+	border: 1px dashed rgba(125, 211, 252, 0.26);
+	background: rgba(15, 23, 42, 0.44);
+	text-align: center;
+}
+
+.cmd-dynamic-dock-title {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: #e0f2fe;
+}
+
+.cmd-dynamic-dock-sub {
+	font-size: 11px;
+	color: #94a3b8;
+	line-height: 1.45;
+}
+
+.cmd-dynamic-examples {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 5px;
+	margin-top: 2px;
+}
+
+.cmd-dynamic-example-pill {
+	font-size: 10.5px;
+	padding: 2px 8px;
+	border-radius: 999px;
+	border: 1px solid rgba(148, 163, 184, 0.18);
+	background: rgba(30, 41, 59, 0.45);
+	color: #94a3b8;
+}
+
+.cmd-links-svg {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+@keyframes cmd-energy-down {
+	from {
+		stroke-dashoffset: 68;
+	}
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+
+@keyframes cmd-energy-up {
+	from {
+		stroke-dashoffset: 0;
+	}
+	to {
+		stroke-dashoffset: 68;
+	}
+}
+
+.cmd-link-flow {
+	stroke-dasharray: 14 54;
+	animation: cmd-energy-down 0.85s linear infinite;
+}
+
+.cmd-link-flow-return {
+	stroke-dasharray: 12 56;
+	animation: cmd-energy-up 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.cmd-link-flow,
+	.cmd-link-flow-return {
+		animation: none;
+	}
+}
+
+/* 下层小队工位阵列 */
+.cmd-squad-grid {
+	display: grid;
+	gap: 6px;
+	width: 100%;
+}
+
+.cmd-node {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 6px 4px 7px;
+	border-radius: 12px;
+	border: 1px solid rgba(148, 163, 184, 0.14);
+	background: rgba(15, 23, 42, 0.55);
+	color: #e2e8f0;
+	cursor: pointer;
+	min-width: 0;
+	transition:
+		border-color 0.16s ease,
+		background 0.16s ease,
+		opacity 0.16s ease;
+}
+
+.cmd-node:hover {
+	background: rgba(30, 41, 59, 0.72);
+}
+
+.cmd-node.is-selected {
+	border-color: rgba(125, 211, 252, 0.7);
+	background: rgba(30, 41, 59, 0.82);
+}
+
+.cmd-node.is-busy {
+	border-color: rgba(56, 189, 248, 0.55);
+	box-shadow: 0 0 18px -4px rgba(56, 189, 248, 0.4);
+}
+
+.cmd-node.is-settled {
+	opacity: 0.72;
+}
+
+.cmd-node.is-settled:hover,
+.cmd-node.is-settled.is-selected {
+	opacity: 1;
+}
+
+.cmd-node.is-disabled {
+	opacity: 0.46;
+}
+
+.cmd-node-tag {
+	position: absolute;
+	top: 4px;
+	left: 5px;
+	font-size: 9px;
+	font-weight: 500;
+	padding: 0 5px;
+	border-radius: 999px;
+	background: rgba(56, 189, 248, 0.16);
+	color: #7dd3fc;
+}
+
+.cmd-node-parallel {
+	position: absolute;
+	top: 4px;
+	right: 5px;
+	font-size: 9.5px;
+	font-weight: 600;
+	padding: 0 5px;
+	border-radius: 999px;
+	background: rgba(42, 146, 254, 0.3);
+	color: #bae6fd;
+}
+
+.cmd-node-core {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 52px;
+}
+
+.cmd-node-name {
+	font-size: 11.5px;
+	font-weight: 600;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cmd-node-state {
+	font-size: 10px;
+	color: #94a3b8;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cmd-node.is-busy .cmd-node-state {
+	color: #7dd3fc;
+}
+
+.cmd-preview-bar {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 5px;
+	margin-top: 12px;
+}
+
+.cmd-preview-pill {
+	border: 1px solid rgba(148, 163, 184, 0.2);
+	background: rgba(15, 23, 42, 0.6);
+	color: #94a3b8;
+	border-radius: 999px;
+	padding: 2px 9px;
+	font-size: 10.5px;
+	cursor: pointer;
+}
+
+.cmd-preview-pill.is-active {
+	border-color: rgba(125, 211, 252, 0.65);
+	background: rgba(56, 189, 248, 0.2);
+	color: #e0f2fe;
+}
+
+/* 下半区：项目编制列表与一键休眠开关 */
+.cmd-roster {
+	padding: 12px 14px 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 9px;
+}
+
+.cmd-roster-head {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.cmd-roster-head-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.cmd-reuse-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 2px 8px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft);
+	color: var(--text-dim);
+	font-size: 11px;
+	font-weight: 500;
+	cursor: pointer;
+	user-select: none;
+	transition:
+		border-color 0.14s ease,
+		color 0.14s ease,
+		background 0.14s ease;
+}
+
+.cmd-reuse-toggle:hover {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+	color: var(--text);
+}
+
+.cmd-reuse-toggle.is-on {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg-soft));
+	color: var(--text);
+}
+
+.cmd-reuse-toggle input[type="checkbox"] {
+	margin: 0;
+	accent-color: var(--accent);
+	width: 12px;
+	height: 12px;
+	cursor: pointer;
+}
+
+.cmd-roster-hint {
+	font-size: 11.5px;
+	font-weight: 400;
+	color: var(--text-faint);
+}
+
+.cmd-roster-list {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+}
+
+.cmd-roster-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft);
+	cursor: pointer;
+	transition:
+		border-color 0.14s ease,
+		opacity 0.14s ease;
+}
+
+.cmd-roster-row.is-selected {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.cmd-roster-row.is-busy {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.cmd-roster-row.is-disabled {
+	opacity: 0.62;
+	background: var(--bg-elev);
+}
+
+.cmd-roster-hue {
+	width: 8px;
+	height: 32px;
+	border-radius: 999px;
+	flex: none;
+}
+
+.cmd-roster-main {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.cmd-roster-top {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+	font-size: 13px;
+}
+
+.cmd-roster-meta {
+	font-size: 11px;
+	color: var(--text-faint);
+}
+
+.cmd-roster-role {
+	font-size: 11.5px;
+	color: var(--text-dim);
+	line-height: 1.4;
+}
+
+.cmd-roster-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	font-size: 11.5px;
+	color: var(--text-faint);
+	min-width: 0;
+}
+
+.cmd-roster-status > span:first-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.cmd-roster-steer-badge {
+	display: inline-flex;
+	align-items: center;
+	max-width: 240px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--accent);
+	font-size: 10.5px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cmd-roster-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+
+.cmd-steer-trigger.is-active {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+	color: var(--accent);
+}
+
+.cmd-roster-steer-form {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 5px;
+}
+
+.cmd-roster-steer-input {
+	flex: 1;
+	min-width: 0;
+	padding: 4px 8px;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: var(--bg);
+	color: var(--text);
+	font-size: 12px;
+	font-family: inherit;
+	outline: none;
+}
+
+.cmd-roster-steer-input:focus {
+	border-color: var(--accent);
+}
+
+.cmd-roster-steer-send {
+	flex: none;
+	padding: 4px 10px;
+	border-radius: 7px;
+	border: 1px solid var(--accent);
+	background: var(--accent);
+	color: #fff;
+	font-size: 11.5px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.cmd-roster-steer-send:disabled {
+	opacity: 0.48;
+	cursor: not-allowed;
+}
+
+.cmd-roster-status.state-working,
+.cmd-roster-status.state-thinking {
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.cmd-roster-status.state-error {
+	color: #dc2626;
+}
+
+.cmd-roster-status.state-needs-approval {
+	color: var(--amber);
+}
+
+.cmd-badge {
+	font-size: 10px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-weight: 500;
+}
+
+.cmd-badge-delegated {
+	background: rgba(99, 102, 241, 0.14);
+	color: #6366f1;
+}
+
+.cmd-badge-dynamic {
+	background: rgba(14, 165, 233, 0.14);
+	color: #0284c7;
+}
+
+.cmd-badge-pinned {
+	background: color-mix(in srgb, var(--text-faint) 14%, transparent);
+	color: var(--text-dim);
+}
+
+.cmd-badge-tier {
+	font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+	color: var(--accent);
+}
+
+.cmd-badge-parallel {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+}
+
+/* 空态下方的领域无关权限底座卡片 */
+.cmd-tiers-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 8px;
+}
+
+.cmd-tier-card {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 10px 11px;
+	border-radius: 10px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft);
+}
+
+.cmd-tier-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12.5px;
+	color: var(--text);
+}
+
+.cmd-tier-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	flex: none;
+}
+
+.cmd-tier-dot-ro {
+	background: #06b6d4;
+}
+
+.cmd-tier-dot-rw {
+	background: #f59e0b;
+}
+
+.cmd-tier-desc {
+	font-size: 11.5px;
+	color: var(--text-dim);
+	line-height: 1.45;
+}
+
+.cmd-project-switch {
+	flex: none;
+	padding: 4px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--border-strong);
+	background: var(--bg);
+	color: var(--text-faint);
+	font-size: 11.5px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: all 0.14s ease;
+}
+
+.cmd-project-switch.is-on {
+	border-color: color-mix(in srgb, var(--green, #1a7f37) 45%, var(--border));
+	background: color-mix(in srgb, var(--green, #1a7f37) 12%, var(--bg));
+	color: var(--green, #1a7f37);
+}
+
+.cmd-project-switch:hover:not(:disabled) {
+	border-color: var(--accent);
+}
+
+.cmd-project-switch:disabled {
+	cursor: not-allowed;
+	opacity: 0.5;
+}
+
+/* ---- 对话流子代理卡片：中途纠偏（Steer） ---- */
+.agents-run-steer-hint {
+	font-size: 11px;
+	line-height: 1.4;
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 9%, transparent);
+	padding: 2px 7px;
+	border-radius: 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.agents-run-steer-btn.is-active {
+	border-color: var(--accent);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
+
+.agents-run-steer-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.agents-run-steer-input {
+	flex: 1;
+	min-width: 0;
+	padding: 4px 8px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+	background: var(--bg);
+	color: var(--text);
+	font-size: 12px;
+	font-family: inherit;
+	outline: none;
+}
+
+.agents-run-steer-input:focus {
+	border-color: var(--accent);
+}
+
+/* ---- 子代理模板表单：几何轮廓选择器 & SOUL.md 说明 ---- */
+.agents-shape-picker {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft);
+}
+
+.agents-shape-preview {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 50px;
+	height: 50px;
+	border-radius: 12px;
+	border: 1px solid rgba(96, 165, 250, 0.28);
+	background: radial-gradient(circle, #111c38 0%, #050814 100%);
+	flex: none;
+}
+
+.agents-shape-pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+}
+
+.agents-shape-pill {
+	padding: 3px 9px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text-dim);
+	font-size: 11.5px;
+	cursor: pointer;
+	transition:
+		border-color 0.14s ease,
+		background 0.14s ease,
+		color 0.14s ease;
+}
+
+.agents-shape-pill:hover {
+	border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+	color: var(--text);
+}
+
+.agents-shape-pill.is-selected {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.agents-field-sub {
+	font-size: 11px;
+	color: var(--text-faint);
+	line-height: 1.4;
+}

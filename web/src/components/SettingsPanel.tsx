@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppSelector } from "../store.ts";
 import { setSettings } from "../ws.ts";
 import { THEMES, modeOf, type ThemeDef } from "../theme.ts";
@@ -77,6 +77,7 @@ import { LANGUAGES, type Language } from "../language.ts";
 import { PanelIcon } from "./PanelIcon.tsx";
 import { EngineLogo } from "./EngineLogo.tsx";
 import { EngineInstallDialog, type EngineInstallStatus } from "./EngineInstallDialog.tsx";
+import { orderEngines, reorderEngineList } from "../engine-order.ts";
 import {
 	cancelQueuedInstall,
 	getAgentInstallState,
@@ -143,7 +144,7 @@ export function SettingsPanel() {
 	const t = useT();
 	/** 标签文案（顺序由 `order` 决定，见 `settings-tabs.ts`） */
 	const labels: Record<SettingsTab, string> = {
-		agents: t("Agent", "Agents"),
+		agents: t("引擎", "Engines"),
 		ui: t("界面", "Interface"),
 		/* 「通用」改名「对话」（用户 2026-10-29）：这一页只管对话区里那些东西，
 		 * 叫「通用」反而看不出里头有什么。id 仍叫 `general`（长存的热键）。 */
@@ -452,12 +453,27 @@ function UiSettings() {
 }
 
 /**
- * 「可用 Agent」白名单：决定前台顶栏引擎切换器与手机 App 抽屉里显示哪些 Agent。
- * 写服务端 `settings.enabledEngines`（空数组 = 全部显示），多端实时同步。
+ * 「可用 Agent」白名单与显示顺序：决定前台顶栏/底栏切换器、多引擎 PK、@ 委派、
+ * 角色表单、定时任务、跨引擎分叉与手机端抽屉里显示哪些 Agent 以及展示顺序。
+ * 写服务端 `settings.enabledEngines` + `settings.engineOrder`，多端实时同步。
  */
 function engineVersionText(version: string | null | undefined): string {
 	if (!version) return "";
 	return /^\d/.test(version) ? `v${version}` : version;
+}
+
+/** 六点拖拽把手图标（⋮⋮） */
+function DragGripIcon() {
+	return (
+		<svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
+			<circle cx="3.5" cy="3.5" r="1.25" />
+			<circle cx="8.5" cy="3.5" r="1.25" />
+			<circle cx="3.5" cy="8" r="1.25" />
+			<circle cx="8.5" cy="8" r="1.25" />
+			<circle cx="3.5" cy="12.5" r="1.25" />
+			<circle cx="8.5" cy="12.5" r="1.25" />
+		</svg>
+	);
 }
 
 function EnabledEnginesSettings() {
@@ -466,11 +482,26 @@ function EnabledEnginesSettings() {
 	const allEngines = snapshot?.engines ?? [];
 	const activeEngine = snapshot?.engine ?? "";
 	const liveVersion = snapshot?.versions?.engine ?? null;
+	const allowlist = snapshot?.settings.enabledEngines ?? [];
+	const savedOrder = snapshot?.settings.engineOrder;
 	const [statusMap, setStatusMap] = useState<Record<string, EngineInstallStatus>>({});
 	const [statusLoaded, setStatusLoaded] = useState(false);
 	const [refreshing, setRefreshing] = useState(false);
 	const [guideEngine, setGuideEngine] = useState<{ name: string; label: string } | null>(null);
 	const [installState, setInstallState] = useState<AgentInstallState>(() => getAgentInstallState());
+	const [dragName, setDragName] = useState<string | null>(null);
+	const [dropTarget, setDropTarget] = useState<{ name: string; position: "before" | "after" } | null>(null);
+	const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
+
+	const orderSyncKey = `${(savedOrder ?? []).join(",")}|${allowlist.join(",")}`;
+	useEffect(() => {
+		setOptimisticOrder(null);
+	}, [orderSyncKey]);
+
+	const orderedEngines = useMemo(
+		() => orderEngines(allEngines, optimisticOrder ?? savedOrder, allowlist),
+		[allEngines, optimisticOrder, savedOrder, allowlist],
+	);
 
 	const loadStatus = async () => {
 		setRefreshing(true);
@@ -501,44 +532,67 @@ function EnabledEnginesSettings() {
 		return (
 			<div className="settings-panel">
 				<div className="settings-head">
-					<span>{t("可用 Agent", "Enabled Agents")}</span>
-					<span className="settings-sub">{t("正在读取可用引擎…", "Loading available agents…")}</span>
+					<span>{t("可用引擎", "Enabled Engines")}</span>
+					<span className="settings-sub">{t("正在读取可用引擎…", "Loading available engines…")}</span>
 				</div>
 			</div>
 		);
 	}
 
-	const allowlist = snapshot?.settings.enabledEngines ?? [];
 	const isChecked = (name: string) => allowlist.length === 0 || allowlist.includes(name);
-	const installedNames = allEngines.filter((eng) => statusMap[eng.name]?.installed === true).map((eng) => eng.name);
+	const currentOrder = orderedEngines.map((eng) => eng.name);
+	const installedNames = orderedEngines
+		.filter((eng) => statusMap[eng.name]?.installed === true)
+		.map((eng) => eng.name);
+
+	const commitReorder = (dragged: string, target: string, position: "before" | "after") => {
+		const nextOrder = reorderEngineList(currentOrder, dragged, target, position);
+		if (nextOrder === currentOrder) return;
+		setOptimisticOrder(nextOrder);
+		const enabledSet = new Set(allowlist.length === 0 ? currentOrder : allowlist);
+		const allSelected = nextOrder.every((name) => enabledSet.has(name));
+		const nextEnabled = allSelected ? [] : nextOrder.filter((name) => enabledSet.has(name));
+		setSettings({ engineOrder: nextOrder, enabledEngines: nextEnabled });
+	};
 
 	const toggleEngine = (name: string, checked: boolean) => {
-		const currentSet = new Set(allowlist.length === 0 ? allEngines.map((e) => e.name) : allowlist);
+		const currentSet = new Set(allowlist.length === 0 ? currentOrder : allowlist);
 		if (checked) {
 			currentSet.add(name);
 		} else {
 			if (currentSet.size <= 1) {
-				showToast({ text: t("至少保留一个可用的 Agent", "Keep at least one Agent enabled") });
+				showToast({ text: t("至少保留一个可用引擎", "Keep at least one engine enabled") });
 				return;
 			}
 			currentSet.delete(name);
 		}
-		const allSelected = allEngines.every((e) => currentSet.has(e.name));
-		setSettings({ enabledEngines: allSelected ? [] : [...currentSet] });
+		const nextEnabled = currentOrder.filter((item) => currentSet.has(item));
+		const allSelected = nextEnabled.length === currentOrder.length;
+		const hasCustomOrder =
+			(savedOrder?.length ?? 0) > 0 || currentOrder.some((item, idx) => item !== allEngines[idx]?.name);
+		setSettings({
+			enabledEngines: allSelected ? [] : nextEnabled,
+			...(hasCustomOrder ? { engineOrder: currentOrder } : {}),
+		});
 	};
 
 	const selectInstalled = () => {
 		if (installedNames.length === 0) return;
-		const allSelected = allEngines.every((e) => installedNames.includes(e.name));
-		setSettings({ enabledEngines: allSelected ? [] : installedNames });
+		const allSelected = orderedEngines.every((e) => installedNames.includes(e.name));
+		const hasCustomOrder =
+			(savedOrder?.length ?? 0) > 0 || currentOrder.some((item, idx) => item !== allEngines[idx]?.name);
+		setSettings({
+			enabledEngines: allSelected ? [] : installedNames,
+			...(hasCustomOrder ? { engineOrder: currentOrder } : {}),
+		});
 	};
 
 	return (
 		<div className="settings-panel">
 			<div className="settings-head">
-				<span>{t("可用 Agent", "Enabled Agents")}</span>
+				<span>{t("可用引擎", "Enabled Engines")}</span>
 				<span className="settings-sub">
-					{t("勾选的才会显示在前台和手机端", "Only checked Agents appear in Web and Mobile")}
+					{t("勾选的才会显示在前台和手机端，拖动可调整显示顺序", "Only checked engines appear in Web and Mobile · Drag to reorder")}
 					{installedNames.length > 0 ? (
 						<>
 							{" · "}
@@ -558,9 +612,21 @@ function EnabledEnginesSettings() {
 					</button>
 				</span>
 			</div>
-			<div className="settings-agent-list">
-				{allEngines.map((eng) => {
+			<div
+				className="settings-agent-list"
+				onDragOver={(event) => {
+					if (!dragName) return;
+					event.preventDefault();
+					event.dataTransfer.dropEffect = "move";
+				}}
+			>
+				{orderedEngines.map((eng) => {
 					const checked = isChecked(eng.name);
+					const isDragging = dragName === eng.name;
+					const isDropBefore =
+						dropTarget?.name === eng.name && dropTarget.position === "before" && dragName !== eng.name;
+					const isDropAfter =
+						dropTarget?.name === eng.name && dropTarget.position === "after" && dragName !== eng.name;
 					const st = statusMap[eng.name];
 					const installed = st?.installed;
 					const primaryCmd = st?.commands?.[0]?.command ?? null;
@@ -573,112 +639,170 @@ function EnabledEnginesSettings() {
 					const queuedIndex = queuedList.findIndex((item) => item.engine.name === eng.name);
 					const queuedItem = queuedIndex >= 0 ? queuedList[queuedIndex] : null;
 					return (
-						<label
-							className={`settings-agent-row${checked ? " settings-agent-row-on" : ""}`}
+						<div
+							className={`settings-agent-row${checked ? " settings-agent-row-on" : ""}${isDragging ? " is-dragging" : ""}${isDropBefore ? " is-drop-before" : ""}${isDropAfter ? " is-drop-after" : ""}`}
 							key={eng.name}
+							draggable
+							onDragStart={(event) => {
+								const target = event.target as HTMLElement | null;
+								if (target?.closest("button, input, a")) {
+									event.preventDefault();
+									return;
+								}
+								setDragName(eng.name);
+								setDropTarget(null);
+								event.dataTransfer.effectAllowed = "move";
+								event.dataTransfer.setData("text/plain", eng.name);
+							}}
+							onDragOver={(event) => {
+								event.preventDefault();
+								event.dataTransfer.dropEffect = "move";
+								if (!dragName || dragName === eng.name) {
+									if (dropTarget !== null) setDropTarget(null);
+									return;
+								}
+								const rect = event.currentTarget.getBoundingClientRect();
+								const position: "before" | "after" =
+									event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+								setDropTarget((prev) =>
+									prev && prev.name === eng.name && prev.position === position
+										? prev
+										: { name: eng.name, position },
+								);
+							}}
+							onDragLeave={(event) => {
+								if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+									setDropTarget((prev) => (prev?.name === eng.name ? null : prev));
+								}
+							}}
+							onDrop={(event) => {
+								event.preventDefault();
+								const dragged = dragName || event.dataTransfer.getData("text/plain");
+								const rect = event.currentTarget.getBoundingClientRect();
+								const position: "before" | "after" =
+									event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+								setDragName(null);
+								setDropTarget(null);
+								if (dragged && dragged !== eng.name) {
+									commitReorder(dragged, eng.name, position);
+								}
+							}}
+							onDragEnd={() => {
+								setDragName(null);
+								setDropTarget(null);
+							}}
 						>
-							<input
-								className="settings-agent-check"
-								type="checkbox"
-								checked={checked}
-								onChange={(event) => toggleEngine(eng.name, event.target.checked)}
-							/>
-							<div className="settings-agent-body">
-								<div className="settings-agent-top">
-									<EngineLogo engine={eng.name} size={20} />
-									<span className="settings-agent-label">{t(eng.label)}</span>
-									{ver ? <span className="settings-agent-version">{ver}</span> : null}
-									{statusLoaded && installed === true ? (
-										<span className="settings-agent-pill settings-agent-pill-ok">
-											{t("已安装", "Installed")}
-										</span>
-									) : null}
-									{statusLoaded && installed === false ? (
-										<span className="settings-agent-pill">{t("未安装", "Not installed")}</span>
-									) : null}
-									{runningItem ? (
-										<button
-											type="button"
-											className="settings-agent-running-btn"
-											title={t("点击查看终端进度", "Click to view terminal progress")}
-											onClick={(event) => {
-												event.preventDefault();
-												event.stopPropagation();
-												setAgentInstallMinimized(false);
-											}}
-										>
-											<span className="agent-install-pill-dot" aria-hidden="true" />
-											{runningItem.mode === "uninstall"
-												? t("卸载中…", "Uninstalling…")
-												: t("安装中…", "Installing…")}
-										</button>
-									) : queuedItem ? (
-										<span className="settings-agent-queued-wrap">
-											<span className="settings-agent-queued-tag">
-												{t(`排队 #${queuedIndex + 1}`, `Queued #${queuedIndex + 1}`)}
+							<span
+								className="settings-agent-grip"
+								title={t("拖动调整显示顺序", "Drag to reorder")}
+								aria-hidden="true"
+							>
+								<DragGripIcon />
+							</span>
+							<label className="settings-agent-main">
+								<input
+									className="settings-agent-check"
+									type="checkbox"
+									checked={checked}
+									onChange={(event) => toggleEngine(eng.name, event.target.checked)}
+								/>
+								<div className="settings-agent-body">
+									<div className="settings-agent-top">
+										<EngineLogo engine={eng.name} size={20} />
+										<span className="settings-agent-label">{t(eng.label)}</span>
+										{ver ? <span className="settings-agent-version">{ver}</span> : null}
+										{statusLoaded && installed === true ? (
+											<span className="settings-agent-pill settings-agent-pill-ok">
+												{t("已安装", "Installed")}
 											</span>
+										) : null}
+										{statusLoaded && installed === false ? (
+											<span className="settings-agent-pill">{t("未安装", "Not installed")}</span>
+										) : null}
+										{runningItem ? (
 											<button
 												type="button"
-												className="settings-agent-cancel-btn"
+												className="settings-agent-running-btn"
+												title={t("点击查看终端进度", "Click to view terminal progress")}
 												onClick={(event) => {
 													event.preventDefault();
 													event.stopPropagation();
-													cancelQueuedInstall(queuedItem.id);
+													setAgentInstallMinimized(false);
 												}}
 											>
-												{t("取消", "Cancel")}
+												<span className="agent-install-pill-dot" aria-hidden="true" />
+												{runningItem.mode === "uninstall"
+													? t("卸载中…", "Uninstalling…")
+													: t("安装中…", "Installing…")}
 											</button>
-										</span>
-									) : statusLoaded && installed === true && uninstallCmd ? (
-										<button
-											type="button"
-											className="settings-agent-uninstall-btn"
-											title={t(`打开终端执行：${uninstallCmd}`, `Run in terminal: ${uninstallCmd}`)}
-											onClick={(event) => {
-												event.preventDefault();
-												event.stopPropagation();
-												requestAgentInstall({
-													engine: { name: eng.name, label: eng.label },
-													mode: "uninstall",
-													command: uninstallCmd,
-												});
-											}}
-										>
-											{t("卸载", "Uninstall")}
-										</button>
-									) : statusLoaded && installed === false ? (
-										<button
-											type="button"
-											className="settings-agent-install-btn"
-											title={
-												primaryCmd
-													? t(`打开终端执行：${primaryCmd}`, `Run in terminal: ${primaryCmd}`)
-													: t(`查看 ${eng.label} 安装指引`, `View install guide for ${eng.label}`)
-											}
-											onClick={(event) => {
-												event.preventDefault();
-												event.stopPropagation();
-												if (primaryCmd) {
+										) : queuedItem ? (
+											<span className="settings-agent-queued-wrap">
+												<span className="settings-agent-queued-tag">
+													{t(`排队 #${queuedIndex + 1}`, `Queued #${queuedIndex + 1}`)}
+												</span>
+												<button
+													type="button"
+													className="settings-agent-cancel-btn"
+													onClick={(event) => {
+														event.preventDefault();
+														event.stopPropagation();
+														cancelQueuedInstall(queuedItem.id);
+													}}
+												>
+													{t("取消", "Cancel")}
+												</button>
+											</span>
+										) : statusLoaded && installed === true && uninstallCmd ? (
+											<button
+												type="button"
+												className="settings-agent-uninstall-btn"
+												title={t(`打开终端执行：${uninstallCmd}`, `Run in terminal: ${uninstallCmd}`)}
+												onClick={(event) => {
+													event.preventDefault();
+													event.stopPropagation();
 													requestAgentInstall({
 														engine: { name: eng.name, label: eng.label },
-														mode: "install",
-														command: primaryCmd,
-														afterInstall: st?.afterInstall
-															? t(st.afterInstall, st.afterInstallEn ?? st.afterInstall)
-															: undefined,
+														mode: "uninstall",
+														command: uninstallCmd,
 													});
-												} else {
-													setGuideEngine({ name: eng.name, label: eng.label });
+												}}
+											>
+												{t("卸载", "Uninstall")}
+											</button>
+										) : statusLoaded && installed === false ? (
+											<button
+												type="button"
+												className="settings-agent-install-btn"
+												title={
+													primaryCmd
+														? t(`打开终端执行：${primaryCmd}`, `Run in terminal: ${primaryCmd}`)
+														: t(`查看 ${eng.label} 安装指引`, `View install guide for ${eng.label}`)
 												}
-											}}
-										>
-											{primaryCmd ? t("安装", "Install") : t("安装方式", "Guide")}
-										</button>
-									) : null}
+												onClick={(event) => {
+													event.preventDefault();
+													event.stopPropagation();
+													if (primaryCmd) {
+														requestAgentInstall({
+															engine: { name: eng.name, label: eng.label },
+															mode: "install",
+															command: primaryCmd,
+															afterInstall: st?.afterInstall
+																? t(st.afterInstall, st.afterInstallEn ?? st.afterInstall)
+																: undefined,
+														});
+													} else {
+														setGuideEngine({ name: eng.name, label: eng.label });
+													}
+												}}
+											>
+												{primaryCmd ? t("安装", "Install") : t("安装方式", "Guide")}
+											</button>
+										) : null}
+									</div>
+									{eng.description ? <div className="settings-agent-desc">{t(eng.description)}</div> : null}
 								</div>
-								{eng.description ? <div className="settings-agent-desc">{t(eng.description)}</div> : null}
-							</div>
-						</label>
+							</label>
+						</div>
 					);
 				})}
 			</div>
@@ -1245,7 +1369,7 @@ function BrandSettings() {
 					</>
 				) : (
 					<span className="settings-sub">
-						{t("引擎模式下自动使用当前 Agent 图标（切回「产品名」可自定义）", "Follows the current agent icon in Engine mode")}
+						{t("引擎模式下自动使用当前引擎图标（切回「产品名」可自定义）", "Follows the current engine icon in Engine mode")}
 					</span>
 				)}
 				<input

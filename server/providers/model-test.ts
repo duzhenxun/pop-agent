@@ -26,12 +26,20 @@ export async function testModel(options: {
 	 *   - anthropic-messages → `{baseUrl}/v1/messages`，x-api-key；
 	 *   - openai-responses → `{baseUrl}/responses`，Bearer；
 	 *   - google-generative-ai → `{baseUrl}/models/<id>:generateContent`，x-goog-api-key；
+	 *   - google-vertex → `{baseUrl}/v1/publishers/google/models/<id>:generateContent`（含 `{location}` 占位时走全局端点），x-goog-api-key；
 	 *   - 其余 OpenAI 兼容族 → `{baseUrl}/chat/completions`，Bearer。
 	 */
 	const anthropic = api === "anthropic-messages";
 	const responses = api === "openai-responses" || api === "openai-codex-responses";
 	const google = api === "google-generative-ai";
-	const base = options.baseUrl.replace(/\/+$/, "");
+	const vertex = api === "google-vertex";
+	const rawBase = options.baseUrl.trim().replace(/\/+$/, "");
+	const base =
+		vertex && (rawBase === "" || rawBase.includes("{location}"))
+			? "https://aiplatform.googleapis.com/v1"
+			: vertex && !/(?:^|\/)v\d+(?:beta\d*)?(?:\/|$)/.test(rawBase)
+				? `${rawBase}/v1`
+				: rawBase;
 	let url: URL;
 	try {
 		const path = anthropic
@@ -40,7 +48,9 @@ export async function testModel(options: {
 				? "/responses"
 				: google
 					? `/models/${encodeURIComponent(options.modelId)}:generateContent`
-					: "/chat/completions";
+					: vertex
+						? `/publishers/google/models/${encodeURIComponent(options.modelId)}:generateContent`
+						: "/chat/completions";
 		url = new URL(`${base}${path}`);
 	} catch {
 		return { ok: false, message: "baseUrl 不是合法 URL" };
@@ -49,16 +59,19 @@ export async function testModel(options: {
 
 	const payload = google
 		? { contents: [{ parts: [{ text: "ping" }] }] }
-		: responses
-			? { model: options.modelId, input: "ping", max_output_tokens: 16 }
-			: {
-					model: options.modelId,
-					max_tokens: anthropic ? 16 : 1,
-					messages: [{ role: "user", content: "ping" }],
-				};
-	const authHeaders = google
-		? { "x-goog-api-key": options.apiKey }
-		: providerHeaders(api, options.apiKey, options.headers);
+		: vertex
+			? { contents: [{ role: "user", parts: [{ text: "ping" }] }] }
+			: responses
+				? { model: options.modelId, input: "ping", max_output_tokens: 16 }
+				: {
+						model: options.modelId,
+						max_tokens: anthropic ? 16 : 1,
+						messages: [{ role: "user", content: "ping" }],
+					};
+	const authHeaders =
+		google || vertex
+			? { ...options.headers, "x-goog-api-key": options.apiKey }
+			: providerHeaders(api, options.apiKey, options.headers);
 	/**
 	 * OpenCode 网关要求带 `x-opencode-session`（pi 里由 withOpenCodeSessionHeader 自动加），
 	 * 缺了会直接 400 MissingSessionID —— 试连得自己补一个，否则永远测不通。

@@ -15,6 +15,7 @@ const ENGINE_ICONS = {
 	grok: require("../../assets/engines/grok.png"),
 	goose: require("../../assets/engines/goose.png"),
 	cline: require("../../assets/engines/cline.png"),
+	freehand: require("../../assets/engines/freehand.png"),
 } as const;
 
 export function EngineLogo({ engine, size = 18 }: { engine?: string | null; size?: number }) {

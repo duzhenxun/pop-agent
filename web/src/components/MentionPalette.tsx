@@ -9,6 +9,8 @@ import { useEffect, useRef } from "react";
 import { fileTypeOf } from "../file-type.ts";
 import { useT } from "../use-language.ts";
 import type { MentionRow } from "../at-mentions.ts";
+import { BotAvatarBadge } from "../bots/SidebarBots.tsx";
+import type { GroupMentionOption } from "../bots/mentions.ts";
 import { EngineLogo } from "./EngineLogo.tsx";
 
 /** 分组标题：面板里靠它把「委派引擎 / 挑选入口 / 最近 / 搜索结果」分开，不然几拨东西混成一列 */
@@ -21,16 +23,20 @@ const GROUP_LABEL: Record<MentionRow["group"], { zh: string; en: string } | null
 
 export function MentionPalette({
 	rows,
+	botOptions = [],
 	active,
 	loading = false,
 	error = null,
 	onPick,
+	onPickBot,
 	onPickEngine,
 	onHover,
 	onBrowse,
 	onOpenFile,
 }: {
 	rows: MentionRow[];
+	/** 群聊上下文中的 @群成员 候选（置顶于文件/引擎候选之上） */
+	botOptions?: GroupMentionOption[];
 	/** 当前高亮的第几条（键盘选择） */
 	active: number;
 	loading?: boolean;
@@ -38,6 +44,8 @@ export function MentionPalette({
 	error?: string | null;
 	/** 选中一个文件/最近项（面板不负责改草稿，composer 那边统一处理光标与替换） */
 	onPick: (row: Extract<MentionRow, { kind: "file" }>) => void;
+	/** 选中群成员 / @所有人 */
+	onPickBot?: (option: GroupMentionOption) => void;
 	/** 选中一个其它引擎：插入 `@引擎` 提及，发送时并行只读交叉验证 */
 	onPickEngine?: (row: Extract<MentionRow, { kind: "engine" }>) => void;
 	onHover: (index: number) => void;
@@ -66,6 +74,39 @@ export function MentionPalette({
 				</span>
 			</div>
 			<div className="slash-list" ref={listRef}>
+				{botOptions.length > 0 ? (
+					<div className="mention-bot-section">
+						<div className="mention-bot-heading">{t("群成员 · @ 点名", "Group Members · @Mention")}</div>
+						{botOptions.map((opt) => (
+							<button
+								key={opt.key}
+								type="button"
+								role="option"
+								className="mention-bot-item"
+								onMouseDown={(event) => {
+									event.preventDefault();
+									onPickBot?.(opt);
+								}}
+							>
+								{opt.kind === "all" ? (
+									<>
+										<span aria-hidden="true">👥</span>
+										<span className="mention-name">@{opt.label}</span>
+										<span className="mention-bot-item-desc">{opt.description}</span>
+									</>
+								) : (
+									<>
+										<BotAvatarBadge profile={opt.profile} size={18} />
+										<span className="mention-name">@{opt.profile.label}</span>
+										<span className="mention-bot-item-desc">
+											{opt.profile.description || opt.profile.id}
+										</span>
+									</>
+								)}
+							</button>
+						))}
+					</div>
+				) : null}
 				{rows.map((row, index) => {
 					const heading = row.group === lastGroup ? null : GROUP_LABEL[row.group];
 					lastGroup = row.group;
@@ -88,7 +129,7 @@ export function MentionPalette({
 								className={`slash-row mention-row${index === active ? " slash-row-on" : ""}`}
 								title={
 									row.kind === "engine"
-										? `@${row.token} — ${t("后台子代理委派该引擎执行任务（留空默认交叉验证上一轮，支持多选分工），完成后自动回流", "Delegate a task to this engine in a background subagent (leave blank to verify last reply; supports multi-engine tasks)")}`
+										? `@${row.token} — ${t("委派该引擎执行任务（留空默认交叉验证上一轮，支持多选分工），完成后自动回流", "Delegate a task to this engine (leave blank to verify last reply; supports multi-engine tasks)")}`
 										: row.kind === "browse"
 											? undefined
 											: `@${row.path}`

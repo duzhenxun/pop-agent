@@ -216,9 +216,16 @@ export function codexSubagentGuidance(input: {
 	profiles: { id: string; label: string; description: string; systemPrompt?: string; tools?: string[] }[];
 	/** 默认 v1：v1 的子代理没有「类型」，模板只作为委派说明（见文件头） */
 	version?: "v1" | "v2";
+	/** 当前界面语言：按用户设置规范动态角色与 task_name 命名语言 */
+	language?: "zh" | "en";
 }): string | null {
 	const typed = (input.version ?? "v1") === "v2";
-	if (!input.enabled || input.profiles.length === 0) return null;
+	if (!input.enabled) return null;
+	const lang = input.language ?? "zh";
+	const namingLine =
+		lang === "en"
+			? "- Role naming (English UI): Give every spawn a concise English specialist role `task_name` (e.g. `Researcher`, `Planner`, `Data Analyst`, `UI Refiner`, `Reviewer` — it becomes the node/card title) and a self-contained first message: the sub-agent cannot see this conversation unless you pass a full-history fork."
+			: "- 角色起名规范（中文界面）：每次委派时，角色名与 `task_name` 必须使用简洁中文岗位名（如「竞品调研」「方案策划」「数据分析」「前端微调」「质量审校」，禁止使用英文 slug 或英文职位名；它会直接作为节点与卡片标题），并给出自包含首条 `message`（子代理看不到主会话历史）。";
 	const types = input.profiles
 		.map((profile) => {
 			const writable = !profile.tools || profile.tools.some((t) => t === "bash" || t === "edit" || t === "write");
@@ -231,20 +238,24 @@ export function codexSubagentGuidance(input: {
 		})
 		.join("\n");
 	return [
-		"## Delegating to subagents",
+		"## Delegating to subagents (On-Demand Squad)",
 		"You can delegate with the collaboration tools: `spawn_agent` (create a sub-agent thread),",
 		"`send_message` / `followup_task` (talk to it again), `wait_agent`, `interrupt_agent`, `list_agents`.",
-		"The user watches these runs in the workspace's Agents panel and can stop them, so:",
-		"- Delegate only when the user (or AGENTS.md / skill instructions) explicitly asks for",
+		"The user watches these runs in the workspace's Command Room and Agents panel and can stop them, so:",
+		"- Delegate only when the user (or Commander Mode / AGENTS.md / skill instructions) asks for",
 		"  delegation or parallel work; do not spawn sub-agents on your own initiative.",
-		"- Give every spawn a short `task_name` (it becomes the card title) and a self-contained",
-		"  first message: the sub-agent cannot see this conversation unless you pass a full-history fork.",
+		"- Tailor each spawned role to the user's actual domain (research, planning, writing, analysis, design, or coding).",
+		namingLine,
 		"- When several parts are independent, spawn them one after another and then `wait_agent` once",
 		"  with all ids — do not poll in a loop.",
-		typed
-			? "- Available sub-agent types (pass the id as `agent_type`, and restate its rules in the message):"
-			: "- Available delegation briefs — pick one and restate its rules in the `message` you send:",
-		types,
+		...(types
+			? [
+					typed
+						? "- Optional user-pinned sub-agent types (pass the id as `agent_type`, and restate its rules in the message):"
+						: "- Optional user-pinned specialist briefs — reuse when helpful and restate rules in `message`:",
+					types,
+				]
+			: []),
 		"- Always pass the task as the spawn `message`; a spawn without a message starts an agent with nothing to do.",
 		"- Never claim you cannot delegate: if a collaboration call fails, report the error text.",
 	].join("\n");
