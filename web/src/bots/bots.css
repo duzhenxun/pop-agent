@@ -491,33 +491,257 @@
 	border-color: var(--accent);
 }
 
-/* ── Bot 弹窗容器 & 统一角色表单新增控件 ── */
-.bot-editor-modal {
-	width: min(680px, 94vw);
-	max-height: 88vh;
+/* ── Bot 弹窗容器（可拖拽移动 / 八向缩放 / 一键放大还原）& 统一角色表单控件 ── */
+.modal-backdrop.bot-editor-backdrop {
+	z-index: 65;
+	padding: 14px;
+	align-items: center;
+	justify-content: center;
+}
+
+/* 显式双类压过 overlay.css 的 .modal（560px / padding: 16px / overflow: auto） */
+.modal.bot-editor-modal {
+	position: relative;
+	width: min(700px, calc(100vw - 28px));
+	min-width: min(360px, calc(100vw - 16px));
+	min-height: 280px;
+	max-width: 100%;
+	max-height: min(88vh, 860px);
+	padding: 0;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
+	box-shadow:
+		0 18px 48px -12px rgb(15 23 42 / 26%),
+		0 4px 12px rgb(15 23 42 / 10%);
+	will-change: transform;
+}
+
+.modal.bot-editor-modal.is-maximized {
+	width: 100% !important;
+	height: 100% !important;
+	min-width: 0;
+	min-height: 0;
+	max-width: 100% !important;
+	max-height: 100% !important;
+	transform: none !important;
+	border-radius: 10px;
 }
 
 .bot-editor-head {
+	flex: none;
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	padding: 12px 16px;
+	gap: 8px;
+	padding: 11px 14px;
 	border-bottom: 1px solid var(--border);
+	background: var(--bg-elev);
+	cursor: grab;
+	user-select: none;
+	touch-action: none;
+}
+
+.bot-editor-head:active {
+	cursor: grabbing;
+}
+
+.modal.bot-editor-modal.is-maximized .bot-editor-head {
+	cursor: default;
+}
+
+.bot-editor-drag-grip {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	color: var(--text-faint);
+	opacity: 0.6;
+}
+
+.modal.bot-editor-modal.is-maximized .bot-editor-drag-grip {
+	display: none;
 }
 
 .bot-editor-title {
+	flex: 1 1 auto;
+	min-width: 0;
 	margin: 0;
 	font-size: 15px;
 	font-weight: 600;
+	line-height: 1.35;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.bot-editor-head-ops {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.bot-modal-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--text-dim);
+	cursor: pointer;
+	transition:
+		background 0.12s ease,
+		color 0.12s ease,
+		border-color 0.12s ease;
+}
+
+.bot-modal-icon-btn:hover:not(:disabled) {
+	background: var(--bg-elev-2);
+	border-color: var(--border);
 	color: var(--text);
 }
 
+.bot-modal-icon-btn:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.bot-modal-icon-btn:focus-visible {
+	outline: none;
+	border-color: var(--accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
 .bot-editor-body {
-	padding: 14px 16px 16px;
+	flex: 1 1 auto;
+	min-height: 0;
+	padding: 14px 16px 0;
 	overflow-y: auto;
+	overflow-x: hidden;
+	overscroll-behavior: contain;
+	container-type: inline-size;
+	container-name: bot-modal-body;
+}
+
+.bot-editor-body .agents-form-actions {
+	position: sticky;
+	bottom: 0;
+	z-index: 2;
+	margin: 4px -16px 0;
+	padding: 10px 16px 14px;
+	background: var(--bg-elev);
+	border-top: 1px solid var(--border);
+}
+
+@media (max-height: 460px) {
+	.bot-editor-body .agents-form-actions {
+		position: static;
+	}
+}
+
+/* 群聊调度模式与自动接力上限：留足宽度避免中文选项截断 */
+.bot-group-dispatch-field {
+	flex: 2 1 250px;
+}
+
+.bot-group-hops-field {
+	flex: 1 1 200px;
+	min-width: 185px;
+}
+
+/* 四边与四角缩放手柄（电脑与手机均可用，右下角带斜纹拖拽提示） */
+.bot-resize-edge {
+	position: absolute;
+	z-index: 6;
+	touch-action: none;
+}
+
+.bot-resize-n {
+	top: 0;
+	left: 14px;
+	right: 14px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.bot-resize-s {
+	bottom: 0;
+	left: 14px;
+	right: 14px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.bot-resize-e {
+	right: 0;
+	top: 14px;
+	bottom: 14px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.bot-resize-w {
+	left: 0;
+	top: 14px;
+	bottom: 14px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.bot-resize-corner {
+	position: absolute;
+	z-index: 7;
+	width: 14px;
+	height: 14px;
+	touch-action: none;
+}
+
+.bot-resize-nw {
+	top: 0;
+	left: 0;
+	cursor: nwse-resize;
+}
+
+.bot-resize-ne {
+	top: 0;
+	right: 0;
+	cursor: nesw-resize;
+}
+
+.bot-resize-sw {
+	bottom: 0;
+	left: 0;
+	cursor: nesw-resize;
+}
+
+.bot-resize-se {
+	right: 2px;
+	bottom: 2px;
+	width: 16px;
+	height: 16px;
+	cursor: nwse-resize;
+	border-bottom-right-radius: 10px;
+	background: linear-gradient(
+		135deg,
+		transparent 42%,
+		color-mix(in srgb, var(--text-dim) 45%, transparent) 42%,
+		color-mix(in srgb, var(--text-dim) 45%, transparent) 52%,
+		transparent 52%,
+		transparent 66%,
+		color-mix(in srgb, var(--text-dim) 45%, transparent) 66%,
+		color-mix(in srgb, var(--text-dim) 45%, transparent) 76%,
+		transparent 76%
+	);
+	opacity: 0.72;
+	transition: opacity 0.12s ease;
+}
+
+.bot-resize-se:hover {
+	opacity: 1;
 }
 
 .agents-role-switches {
@@ -535,7 +759,35 @@
 	border: 1px solid var(--border);
 	background: color-mix(in srgb, var(--text) 3%, transparent);
 	font-size: 12.5px;
+	line-height: 1.3;
 	color: var(--text);
+	cursor: pointer;
+	user-select: none;
+	transition:
+		border-color 0.14s ease,
+		background 0.14s ease;
+}
+
+.agents-switch-pill:hover {
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.agents-switch-pill.is-checked {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+
+.agents-switch-pill input[type="checkbox"] {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	min-width: 14px;
+	min-height: 14px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	accent-color: var(--accent);
 	cursor: pointer;
 }
 
@@ -543,6 +795,7 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	flex-wrap: wrap;
 	gap: 8px;
 }
 
@@ -572,9 +825,10 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 32px;
+	width: 34px;
+	min-height: 34px;
 	padding: 0;
-	border-radius: 6px;
+	border-radius: 7px;
 	font-size: 14px;
 	line-height: 1;
 }
@@ -661,7 +915,7 @@
 
 .bot-member-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
 	gap: 6px;
 }
 
@@ -709,6 +963,7 @@
 	display: flex;
 	align-items: center;
 	gap: 7px;
+	min-width: 0;
 	padding: 5px 8px;
 	border-radius: 7px;
 	border: 1px solid var(--border);
@@ -730,8 +985,12 @@
 }
 
 .bot-order-name {
+	flex: 0 1 auto;
+	max-width: 45%;
 	font-weight: 500;
 	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
@@ -1013,4 +1272,47 @@
 
 .bot-ai-gen-btn:hover:not(:disabled) {
 	background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+}
+
+/* 弹窗被拖窄或处于手机窄屏时自动切换单列排布（基于容器宽度，电脑拖小窗口也即时生效） */
+@container bot-modal-body (max-width: 500px) {
+	.agents-form-row {
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.agents-field,
+	.agents-field-narrow,
+	.bot-group-dispatch-field,
+	.bot-group-hops-field {
+		flex: 1 1 auto;
+		width: 100%;
+		min-width: 0;
+		max-width: none;
+	}
+
+	.bot-ai-gen-bar {
+		flex-wrap: wrap;
+	}
+
+	.bot-ai-gen-input {
+		flex: 1 1 200px;
+	}
+
+	.bot-ai-gen-btn {
+		margin-left: auto;
+	}
+
+	.agents-shape-picker {
+		flex-wrap: wrap;
+	}
+
+	.bot-order-desc {
+		display: none;
+	}
+
+	.bot-order-name {
+		flex: 1 1 auto;
+		max-width: none;
+	}
 }

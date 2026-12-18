@@ -1026,3 +1026,74 @@ html.is-mobile-shell body {
 	/* 手机上不让人拖高度：拖动把手跟页面滚动打架，而且这里本来就会被视口夹住 */
 	resize: none;
 }
+
+/* 新建/编辑角色 & 群聊弹窗：手机端同样支持拖动位置、拖边/拖角放大缩小与一键全屏 */
+.is-mobile-shell .modal-backdrop.bot-editor-backdrop {
+	z-index: 65;
+	padding-left: 8px;
+	padding-right: 8px;
+	align-items: center;
+	justify-content: center;
+}
+
+.is-mobile-shell .modal.bot-editor-modal {
+	width: min(680px, 100%);
+	max-width: 100%;
+	max-height: 100%;
+	min-width: min(292px, 100%);
+	min-height: min(250px, 100%);
+}
+
+.is-mobile-shell .bot-editor-head {
+	padding: 10px 12px;
+}
+
+.is-mobile-shell .bot-modal-icon-btn {
+	width: 32px;
+	height: 32px;
+}
+
+.is-mobile-shell .bot-editor-body {
+	padding: 12px 12px 0;
+}
+
+.is-mobile-shell .bot-editor-body .agents-form-actions {
+	margin: 4px -12px 0;
+	padding: 10px 12px 12px;
+}
+
+.is-mobile-shell .agents-field input:not([type="checkbox"]):not([type="radio"]),
+.is-mobile-shell .agents-field select {
+	min-height: 40px;
+}
+
+.is-mobile-shell .agents-model-refresh-btn {
+	width: 40px;
+	min-height: 40px;
+}
+
+/* 手机端保留并放大缩放手柄触控热区，单指可直接拖拽边/角缩放弹窗 */
+.is-mobile-shell .bot-resize-n,
+.is-mobile-shell .bot-resize-s {
+	height: 10px;
+	left: 22px;
+	right: 22px;
+}
+
+.is-mobile-shell .bot-resize-e,
+.is-mobile-shell .bot-resize-w {
+	width: 10px;
+	top: 22px;
+	bottom: 22px;
+}
+
+.is-mobile-shell .bot-resize-corner {
+	width: 22px;
+	height: 22px;
+}
+
+.is-mobile-shell .bot-resize-se {
+	width: 24px;
+	height: 24px;
+	opacity: 0.92;
+}

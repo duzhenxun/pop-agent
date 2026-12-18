@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
 	cronDraft,
 	cronTime,
@@ -20,6 +19,7 @@ import { selectVisibleEngines } from "../engine-order.ts";
 import { useAppSelector } from "../store.ts";
 import { showToast } from "../toast.ts";
 import { useT } from "../use-language.ts";
+import { BotFloatingModal } from "../bots/BotFloatingModal.tsx";
 import { CronEditor, type CronAgentOption } from "./CronEditor.tsx";
 import { EngineLogo } from "./EngineLogo.tsx";
 
@@ -30,8 +30,8 @@ const RUN_HISTORY_LIMIT = 50;
 type HistoryTarget = null | "all" | string;
 
 /**
- * 定时任务子弹窗：挂在 `document.body` 上，带 `.modal-backdrop`（不带 `.big-modal-backdrop`），
- * 这样 `SidebarMenu` 的全局 Esc 监听会自动避让，不会把底层工作台一起关掉。
+ * 定时任务子弹窗：复用 `BotFloatingModal`，挂在 `document.body` 上（带 `.modal-backdrop`，不带 `.big-modal-backdrop`，
+ * `SidebarMenu` 的全局 Esc 监听会自动避让），电脑与手机端均支持拖动位置、拖边/拖角放大缩小与一键全屏切换。
  */
 function CronModal({
 	title,
@@ -48,52 +48,19 @@ function CronModal({
 	onClose: () => void;
 	children: ReactNode;
 }) {
-	const t = useT();
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Escape") return;
-			event.preventDefault();
-			event.stopPropagation();
-			if (!disableClose) onCloseRef.current();
-		};
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => window.removeEventListener("keydown", onKeyDown, true);
-	}, [disableClose]);
-
-	return createPortal(
-		<div
-			className="modal-backdrop cron-modal-backdrop"
-			role="dialog"
-			aria-modal="true"
-			aria-label={title}
-			onClick={(event) => {
-				if (!disableClose && event.target === event.currentTarget) onClose();
-			}}
+	return (
+		<BotFloatingModal
+			storageKey={`cron-${variant}`}
+			title={title}
+			disableClose={disableClose}
+			headerExtra={headerExtra}
+			backdropClassName="cron-modal-backdrop"
+			dialogClassName={`cron-modal cron-modal-${variant}`}
+			bareBody
+			onClose={onClose}
 		>
-			<div className={`modal cron-modal cron-modal-${variant}`}>
-				<div className="cron-modal-head">
-					<h3 className="cron-modal-title">{title}</h3>
-					<div className="cron-modal-head-actions">
-						{headerExtra}
-						<button
-							type="button"
-							className="btn btn-tiny"
-							disabled={disableClose}
-							onClick={onClose}
-							title={t("关闭", "Close")}
-							aria-label={t("关闭", "Close")}
-						>
-							✕
-						</button>
-					</div>
-				</div>
-				{children}
-			</div>
-		</div>,
-		document.body,
+			{children}
+		</BotFloatingModal>
 	);
 }
 

@@ -202,59 +202,35 @@
 	white-space: pre-wrap;
 }
 
-/* 新建 / 编辑 / 运行历史子弹窗 */
-.cron-modal-backdrop {
-	z-index: 60;
+/* 新建 / 编辑 / 运行历史子弹窗（复用 BotFloatingModal 支持可移动与四边/四角缩放） */
+.modal-backdrop.cron-modal-backdrop {
+	z-index: 65;
 }
 
-.modal.cron-modal {
-	display: flex;
-	flex-direction: column;
-	max-height: min(86vh, 820px);
-	padding: 0;
-	overflow: hidden;
+.modal.bot-editor-modal.cron-modal {
 	font-size: 13px;
 }
 
-.modal.cron-modal-editor {
-	width: min(680px, 94vw);
+.modal.bot-editor-modal.cron-modal-editor {
+	width: min(700px, calc(100vw - 28px));
 }
 
-.modal.cron-modal-history {
-	width: min(820px, 94vw);
-}
-
-.cron-modal-head {
-	flex: none;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 14px 16px;
-	border-bottom: 1px solid var(--border);
-}
-
-.cron-modal-title {
-	font-size: 15px;
-	min-width: 0;
-}
-
-.cron-modal-head-actions {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: 8px;
+.modal.bot-editor-modal.cron-modal-history {
+	width: min(820px, calc(100vw - 28px));
 }
 
 .cron-modal-body {
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow-y: auto;
+	overflow-x: hidden;
 	overscroll-behavior: contain;
 	padding: 16px;
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
+	container-type: inline-size;
+	container-name: cron-modal-body;
 }
 
 .cron-modal-foot {
@@ -300,7 +276,7 @@
 /* 所属 Agent 卡片选择器：直接展示设置中勾选的所有 Agent（图标 + 全称） */
 .cron-agent-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(176px, 100%), 1fr));
 	gap: 8px;
 }
 
@@ -396,12 +372,13 @@
 	color: var(--accent);
 }
 
-.cron-field input,
+.cron-field input:not([type="checkbox"]):not([type="radio"]),
 .cron-field select,
 .cron-field textarea {
 	box-sizing: border-box;
 	min-width: 0;
 	width: 100%;
+	max-width: 100%;
 	padding: 7px 10px;
 	border: 1px solid var(--border);
 	border-radius: 8px;
@@ -410,7 +387,7 @@
 	font: inherit;
 }
 
-.cron-field input:focus,
+.cron-field input:not([type="checkbox"]):not([type="radio"]):focus,
 .cron-field select:focus,
 .cron-field textarea:focus {
 	outline: none;
@@ -420,6 +397,10 @@
 
 .cron-field textarea {
 	resize: vertical;
+	overflow-x: hidden;
+	overflow-wrap: break-word;
+	word-break: break-word;
+	white-space: pre-wrap;
 }
 
 /* 「提示词」标题行：左侧标题，右侧 AI 生成按钮 */
@@ -450,6 +431,27 @@
 	display: flex;
 	align-items: center;
 	gap: 6px;
+	cursor: pointer;
+}
+
+.cron-toggle input[type="checkbox"] {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	margin: 0;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
+/* 弹窗被拖窄或处于手机窄屏时自动收窄卡片列与 Cron 五段网格 */
+@container cron-modal-body (max-width: 480px) {
+	.cron-agent-grid {
+		grid-template-columns: repeat(auto-fill, minmax(min(136px, 100%), 1fr));
+	}
+
+	.cron-fields {
+		grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+	}
 }
 
 .cron-preview {
@@ -547,7 +549,7 @@
 }
 
 @media (max-width: 640px) {
-	.cron-field input,
+	.cron-field input:not([type="checkbox"]):not([type="radio"]),
 	.cron-field select,
 	.cron-field textarea {
 		font-size: 16px;
@@ -559,8 +561,12 @@
 		min-height: 36px;
 	}
 
-	.modal.cron-modal {
-		max-height: 92vh;
+	.cron-modal-body {
+		padding: 12px;
+	}
+
+	.cron-modal-foot {
+		padding: 10px 12px;
 	}
 }
 

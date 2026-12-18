@@ -292,7 +292,7 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 
 			<div className="agents-role-switches">
 				<label
-					className="agents-switch-pill"
+					className={`agents-switch-pill${draft.showInSidebar === true ? " is-checked" : ""}`}
 					title={t(
 						"勾选后出现在左侧直聊区块，可直接常驻对话，且不受顶栏切换引擎影响",
 						"Show in the left sidebar for direct chat (unaffected by switching top-bar engine)",
@@ -306,7 +306,7 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 					<span>{t("显示在左侧直聊", "Show in sidebar")}</span>
 				</label>
 				<label
-					className="agents-switch-pill"
+					className={`agents-switch-pill${draft.allowAsSubagent !== false ? " is-checked" : ""}`}
 					title={t(
 						"勾选后主对话的总指挥可将其委派为小队队员执行任务",
 						"Allow the main conversation orchestrator to delegate tasks to this role in a squad",
@@ -451,12 +451,15 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 			<div className="agents-field">
 				<span>{t("工具", "Tools")}</span>
 				<div className="agents-tools">
-					{TOOL_CHOICES.map((tool) => (
-						<label key={tool} className="agents-tool">
-							<input type="checkbox" checked={draft.tools.includes(tool)} onChange={() => toggleTool(tool)} />
-							{tool}
-						</label>
-					))}
+					{TOOL_CHOICES.map((tool) => {
+						const checked = draft.tools.includes(tool);
+						return (
+							<label key={tool} className={`agents-tool${checked ? " is-checked" : ""}`}>
+								<input type="checkbox" checked={checked} onChange={() => toggleTool(tool)} />
+								<span>{tool}</span>
+							</label>
+						);
+					})}
 				</div>
 				{selectedEngine !== "pi" ? (
 					<span className="agents-hint">
@@ -630,59 +633,61 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 								"Saved to ~/.pi/agent/agents/<id>.md; applies automatically to new & next turns",
 							)}
 				</span>
-				<button type="button" className="btn btn-tiny" disabled={saving} onClick={onClose}>
-					{t("取消", "Cancel")}
-				</button>
-				<button
-					type="button"
-					className="btn btn-tiny btn-primary"
-					disabled={saving || effectiveId === "" || idInvalid || draft.systemPrompt.trim() === ""}
-					onClick={async () => {
-						const finalId = draft.id.trim() || makeAutoRoleId(draft.label, fallbackSuffix);
-						if (!ROLE_ID_RE.test(finalId)) {
-							setSaveError(
-								t(
-									"英文标识 ID 格式不合法：只能用英文字母、数字与 . _ -（≤64 字符）",
-									"Invalid ID: use letters, digits, and . _ - only (<=64 chars)",
-								),
-							);
-							return;
-						}
-						setSaving(true);
-						setSaveError(null);
-						const parsedSkills = skillsText
-							.split(/[,，]/)
-							.map((s) => s.trim())
-							.filter(Boolean);
-						const parsedStarters = startersText
-							.split(/\r?\n/)
-							.map((s) => s.trim())
-							.filter(Boolean)
-							.slice(0, 4);
-						const reply = await saveSubagentProfile({
-							...draft,
-							id: finalId,
-							label: draft.label.trim() || finalId,
-							engine: selectedEngine,
-							soul: draft.soul ?? "",
-							shape: draft.shape || undefined,
-							workspaceMode,
-							...(workspaceMode === "fixed" && draft.workspace?.trim()
-								? { workspace: draft.workspace.trim() }
-								: { workspace: undefined }),
-							skills: parsedSkills,
-							starterPrompts: parsedStarters,
-						});
-						setSaving(false);
-						if (!reply.ok) {
-							setSaveError(reply.message || t("保存失败，请检查输入", "Failed to save"));
-							return;
-						}
-						onClose();
-					}}
-				>
-					{saving ? t("保存中…", "Saving…") : t("保存", "Save")}
-				</button>
+				<div className="agents-form-action-btns">
+					<button type="button" className="btn btn-tiny" disabled={saving} onClick={onClose}>
+						{t("取消", "Cancel")}
+					</button>
+					<button
+						type="button"
+						className="btn btn-tiny btn-primary"
+						disabled={saving || effectiveId === "" || idInvalid || draft.systemPrompt.trim() === ""}
+						onClick={async () => {
+							const finalId = draft.id.trim() || makeAutoRoleId(draft.label, fallbackSuffix);
+							if (!ROLE_ID_RE.test(finalId)) {
+								setSaveError(
+									t(
+										"英文标识 ID 格式不合法：只能用英文字母、数字与 . _ -（≤64 字符）",
+										"Invalid ID: use letters, digits, and . _ - only (<=64 chars)",
+									),
+								);
+								return;
+							}
+							setSaving(true);
+							setSaveError(null);
+							const parsedSkills = skillsText
+								.split(/[,，]/)
+								.map((s) => s.trim())
+								.filter(Boolean);
+							const parsedStarters = startersText
+								.split(/\r?\n/)
+								.map((s) => s.trim())
+								.filter(Boolean)
+								.slice(0, 4);
+							const reply = await saveSubagentProfile({
+								...draft,
+								id: finalId,
+								label: draft.label.trim() || finalId,
+								engine: selectedEngine,
+								soul: draft.soul ?? "",
+								shape: draft.shape || undefined,
+								workspaceMode,
+								...(workspaceMode === "fixed" && draft.workspace?.trim()
+									? { workspace: draft.workspace.trim() }
+									: { workspace: undefined }),
+								skills: parsedSkills,
+								starterPrompts: parsedStarters,
+							});
+							setSaving(false);
+							if (!reply.ok) {
+								setSaveError(reply.message || t("保存失败，请检查输入", "Failed to save"));
+								return;
+							}
+							onClose();
+						}}
+					>
+						{saving ? t("保存中…", "Saving…") : t("保存", "Save")}
+					</button>
+				</div>
 			</div>
 		</div>
 	);

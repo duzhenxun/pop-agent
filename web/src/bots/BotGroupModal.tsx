@@ -6,12 +6,12 @@
  *   - 配置 Bot 间互相 @ 自动接力跳数上限（`maxHops`，0 = 关闭自动接力，防刷屏与互怼）；
  *   - 工作目录策略（跟随当前项目 / 绑定固定目录 / 不绑定）。
  */
-import { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useMemo, useState } from "react";
 import { useAppSelector } from "../store.ts";
 import type { BotGroupDispatchMode, BotGroupSpec, BotWorkspaceMode, SubagentProfileView } from "../types.ts";
 import { useT } from "../use-language.ts";
 import { saveBotGroup } from "../ws.ts";
+import { BotFloatingModal } from "./BotFloatingModal.tsx";
 import { BotAvatarBadge } from "./SidebarBots.tsx";
 
 export function BotGroupModal({
@@ -51,17 +51,6 @@ export function BotGroupModal({
 	const [maxHops, setMaxHops] = useState<number>(group.maxHops ?? 0);
 	const [workspaceMode, setWorkspaceMode] = useState<BotWorkspaceMode>(group.workspaceMode ?? "follow_active");
 	const [workspace, setWorkspace] = useState<string>(group.workspace ?? "");
-
-	useEffect(() => {
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.stopPropagation();
-				onClose();
-			}
-		};
-		window.addEventListener("keydown", onKey, true);
-		return () => window.removeEventListener("keydown", onKey, true);
-	}, [onClose]);
 
 	const profileMap = useMemo(() => new Map(allBots.map((b) => [b.id, b])), [allBots]);
 	const selectedMembers: SubagentProfileView[] = memberIds
@@ -103,25 +92,13 @@ export function BotGroupModal({
 		onClose();
 	};
 
-	return createPortal(
-		<div
-			className="modal-backdrop bot-editor-backdrop"
-			onMouseDown={(event) => {
-				if (event.target === event.currentTarget) onClose();
-			}}
-		>
-			<div className="modal bot-editor-modal" role="dialog" aria-modal="true">
-				<header className="bot-editor-head">
-					<h3 className="bot-editor-title">
-						{isNew ? t("新建群聊", "New Group") : t(`编辑群聊 · ${group.name}`, `Edit Group · ${group.name}`)}
-					</h3>
-					<button type="button" className="modal-close" aria-label={t("关闭", "Close")} onClick={onClose}>
-						×
-					</button>
-				</header>
+	const modalTitle = isNew
+		? t("新建群聊", "New Group")
+		: t(`编辑群聊 · ${group.name}`, `Edit Group · ${group.name}`);
 
-				<div className="bot-editor-body">
-					<div className="agents-form">
+	return (
+		<BotFloatingModal storageKey="group" title={modalTitle} onClose={onClose}>
+			<div className="agents-form">
 						<div className="agents-form-row">
 							<label className="agents-field">
 								<span>{t("群名称", "Group name")}</span>
@@ -219,8 +196,8 @@ export function BotGroupModal({
 							</div>
 						) : null}
 
-						<div className="agents-form-row">
-							<label className="agents-field">
+						<div className="agents-form-row bot-group-dispatch-row">
+							<label className="agents-field bot-group-dispatch-field">
 								<span>{t("未 @ 成员时的默认调度模式", "Default dispatch mode (when no @mention)")}</span>
 								<select
 									value={dispatchMode}
@@ -233,7 +210,7 @@ export function BotGroupModal({
 								</select>
 							</label>
 							<label
-								className="agents-field agents-field-narrow"
+								className="agents-field bot-group-hops-field"
 								title={t(
 									"允许角色在回复中 @ 同群其他成员触发下一跳的最大次数；0 = 禁止自动接力（含防互怼熔断）",
 									"Max auto-relay hops when a role @mentions another member; 0 = disabled (with anti-loop breaker)",
@@ -292,17 +269,16 @@ export function BotGroupModal({
 									"Explicit @mentions always take priority; built-in anti-loop & instant stop guardrails",
 								)}
 							</span>
-							<button type="button" className="btn btn-tiny" onClick={onClose}>
-								{t("取消", "Cancel")}
-							</button>
-							<button type="button" className="btn btn-tiny btn-primary" disabled={!canSave} onClick={handleSave}>
-								{t("保存群聊", "Save group")}
-							</button>
+							<div className="agents-form-action-btns">
+								<button type="button" className="btn btn-tiny" onClick={onClose}>
+									{t("取消", "Cancel")}
+								</button>
+								<button type="button" className="btn btn-tiny btn-primary" disabled={!canSave} onClick={handleSave}>
+									{t("保存群聊", "Save group")}
+								</button>
+							</div>
 						</div>
 					</div>
-				</div>
-			</div>
-		</div>,
-		document.body,
+		</BotFloatingModal>
 	);
 }
