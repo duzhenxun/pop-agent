@@ -767,7 +767,36 @@
 	border-color: var(--accent);
 }
 
-/* ---- 子代理模板表单：几何轮廓选择器 & SOUL.md 说明 ---- */
+/* ---- 子代理模板表单：外观头像选择器 & SOUL.md 说明 ---- */
+.agents-avatar-card {
+	display: grid;
+	grid-template-columns: 50px minmax(0, 1fr);
+	column-gap: 12px;
+	row-gap: 8px;
+	align-items: center;
+	padding: 10px 12px;
+	border-radius: 9px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft);
+}
+
+.agents-avatar-preview {
+	grid-column: 1;
+	grid-row: 1 / span 2;
+	align-self: center;
+}
+
+.agents-avatar-card > .agents-avatar-mode {
+	grid-column: 2;
+	grid-row: 1;
+	justify-self: start;
+}
+
+.agents-avatar-options {
+	grid-column: 2;
+	grid-row: 2;
+}
+
 .agents-shape-picker {
 	display: flex;
 	align-items: center;
@@ -805,11 +834,43 @@
 	background: var(--bg);
 	color: var(--text-dim);
 	font-size: 11.5px;
+	line-height: 1.4;
 	cursor: pointer;
 	transition:
 		border-color 0.14s ease,
 		background 0.14s ease,
 		color 0.14s ease;
+}
+
+.agents-emoji-pill {
+	min-width: 32px;
+	padding: 3px 7px;
+	font-size: 14px;
+	line-height: 1.25;
+}
+
+@media (max-width: 480px) {
+	.agents-avatar-card {
+		column-gap: 10px;
+		row-gap: 9px;
+		padding: 10px;
+	}
+
+	.agents-avatar-preview {
+		grid-column: 1;
+		grid-row: 1;
+	}
+
+	.agents-avatar-card > .agents-avatar-mode {
+		grid-column: 2;
+		grid-row: 1;
+		align-self: center;
+	}
+
+	.agents-avatar-options {
+		grid-column: 1 / -1;
+		grid-row: 2;
+	}
 }
 
 .agents-shape-pill:hover {

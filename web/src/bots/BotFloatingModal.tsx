@@ -313,6 +313,11 @@ export function BotFloatingModal({
 				minY,
 				maxY,
 			};
+			try {
+				event.currentTarget.setPointerCapture(event.pointerId);
+			} catch {
+				// 忽略不支持指针捕获的环境
+			}
 			document.documentElement.classList.add("is-modal-moving");
 			event.preventDefault();
 		},
@@ -343,6 +348,11 @@ export function BotFloatingModal({
 				maxH: area.height,
 				area,
 			};
+			try {
+				event.currentTarget.setPointerCapture(event.pointerId);
+			} catch {
+				// 忽略不支持指针捕获的环境
+			}
 			document.body.style.userSelect = "none";
 			document.documentElement.style.cursor = RESIZE_AXES[dir].cursor;
 			event.preventDefault();

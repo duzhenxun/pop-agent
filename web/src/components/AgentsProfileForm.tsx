@@ -322,33 +322,10 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 			</div>
 
 			<div className="agents-field">
-				<div className="agents-field-head">
-					<span>{t("外观头像", "Avatar")}</span>
-					<div className="agents-avatar-mode">
-						<button
-							type="button"
-							className={`agents-shape-pill${avatarKind === "botface" ? " is-selected" : ""}`}
-							onClick={() => setAvatar({ kind: "botface", shape: previewShape })}
-						>
-							{t("星核几何", "BotFace")}
-						</button>
-						<button
-							type="button"
-							className={`agents-shape-pill${avatarKind === "emoji" ? " is-selected" : ""}`}
-							onClick={() =>
-								setAvatar({
-									kind: "emoji",
-									value: draft.avatar?.kind === "emoji" ? draft.avatar.value : "🤖",
-								})
-							}
-						>
-							Emoji
-						</button>
-					</div>
-				</div>
-				{avatarKind === "botface" ? (
-					<div className="agents-shape-picker">
-						<div className="agents-shape-preview" aria-hidden="true">
+				<span>{t("外观头像", "Avatar")}</span>
+				<div className="agents-avatar-card">
+					{avatarKind === "botface" ? (
+						<div className="agents-shape-preview agents-avatar-preview" aria-hidden="true">
 							<BotFace
 								state="idle"
 								hue={previewHue}
@@ -359,7 +336,43 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 								clickable
 							/>
 						</div>
-						<div className="agents-shape-pills" role="radiogroup" aria-label={t("核心几何轮廓", "Core geometric shape")}>
+					) : (
+						<input
+							className="agents-emoji-input agents-avatar-preview"
+							value={draft.avatar?.kind === "emoji" ? draft.avatar.value : "🤖"}
+							maxLength={4}
+							aria-label={t("自定义 Emoji 头像", "Custom emoji avatar")}
+							onChange={(event) => setAvatar({ kind: "emoji", value: event.target.value })}
+							placeholder="🤖"
+						/>
+					)}
+					<div className="agents-avatar-mode" role="tablist" aria-label={t("头像类型", "Avatar type")}>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={avatarKind === "botface"}
+							className={`agents-avatar-mode-btn${avatarKind === "botface" ? " is-selected" : ""}`}
+							onClick={() => setAvatar({ kind: "botface", shape: previewShape })}
+						>
+							{t("星核几何", "BotFace")}
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={avatarKind === "emoji"}
+							className={`agents-avatar-mode-btn${avatarKind === "emoji" ? " is-selected" : ""}`}
+							onClick={() =>
+								setAvatar({
+									kind: "emoji",
+									value: draft.avatar?.kind === "emoji" ? draft.avatar.value : "🤖",
+								})
+							}
+						>
+							Emoji
+						</button>
+					</div>
+					{avatarKind === "botface" ? (
+						<div className="agents-shape-pills agents-avatar-options" role="radiogroup" aria-label={t("核心几何轮廓", "Core geometric shape")}>
 							{BOT_SHAPE_OPTIONS.map((opt) => {
 								const selected = previewShape === opt.id;
 								return (
@@ -376,30 +389,23 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 								);
 							})}
 						</div>
-					</div>
-				) : (
-					<div className="agents-emoji-picker">
-						<input
-							className="agents-emoji-input"
-							value={draft.avatar?.kind === "emoji" ? draft.avatar.value : "🤖"}
-							maxLength={4}
-							onChange={(event) => setAvatar({ kind: "emoji", value: event.target.value })}
-							placeholder="🤖"
-						/>
-						<div className="agents-shape-pills">
+					) : (
+						<div className="agents-shape-pills agents-avatar-options" role="radiogroup" aria-label={t("预设 Emoji", "Preset emojis")}>
 							{EMOJI_PRESETS.map((em) => (
 								<button
 									key={em}
 									type="button"
-									className={`agents-shape-pill${draft.avatar?.kind === "emoji" && draft.avatar.value === em ? " is-selected" : ""}`}
+									role="radio"
+									aria-checked={draft.avatar?.kind === "emoji" && draft.avatar.value === em}
+									className={`agents-shape-pill agents-emoji-pill${draft.avatar?.kind === "emoji" && draft.avatar.value === em ? " is-selected" : ""}`}
 									onClick={() => setAvatar({ kind: "emoji", value: em })}
 								>
 									{em}
 								</button>
 							))}
 						</div>
-					</div>
-				)}
+					)}
+				</div>
 			</div>
 
 			<label className="agents-field">

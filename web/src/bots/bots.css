@@ -632,7 +632,7 @@
 	bottom: 0;
 	z-index: 2;
 	margin: 4px -16px 0;
-	padding: 10px 16px 14px;
+	padding: 10px 26px 14px 16px;
 	background: var(--bg-elev);
 	border-top: 1px solid var(--border);
 }
@@ -644,11 +644,11 @@
 }
 
 /* 群聊调度模式与自动接力上限：留足宽度避免中文选项截断 */
-.bot-group-dispatch-field {
+.agents-form-row > .bot-group-dispatch-field {
 	flex: 2 1 250px;
 }
 
-.bot-group-hops-field {
+.agents-form-row > .bot-group-hops-field {
 	flex: 1 1 200px;
 	min-width: 185px;
 }
@@ -835,20 +835,50 @@
 
 .agents-avatar-mode {
 	display: inline-flex;
-	gap: 4px;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--bg);
 }
 
-.agents-emoji-picker {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	flex-wrap: wrap;
+.agents-avatar-mode-btn {
+	padding: 3px 10px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 11.5px;
+	line-height: 1.35;
+	cursor: pointer;
+	transition:
+		background 0.14s ease,
+		border-color 0.14s ease,
+		color 0.14s ease;
+}
+
+.agents-avatar-mode-btn:hover {
+	color: var(--text);
+}
+
+.agents-avatar-mode-btn.is-selected {
+	border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+	color: var(--accent);
+	font-weight: 500;
 }
 
 .agents-emoji-input {
-	width: 56px !important;
+	width: 50px !important;
+	height: 50px !important;
+	min-height: 50px !important;
+	padding: 0 !important;
+	border-radius: 12px !important;
 	text-align: center;
-	font-size: 18px !important;
+	font-size: 24px !important;
+	line-height: 48px !important;
 }
 
 .agents-badge-bot {
@@ -1281,14 +1311,28 @@
 		gap: 10px;
 	}
 
-	.agents-field,
-	.agents-field-narrow,
-	.bot-group-dispatch-field,
-	.bot-group-hops-field {
-		flex: 1 1 auto;
+	.agents-form-row > .agents-field,
+	.agents-form-row > .agents-field-narrow,
+	.agents-form-row > .bot-group-dispatch-field,
+	.agents-form-row > .bot-group-hops-field {
+		flex: none;
 		width: 100%;
 		min-width: 0;
 		max-width: none;
+	}
+
+	.bot-editor-body .agents-form-actions {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+
+	.bot-editor-body .agents-form-actions .agents-hint {
+		flex: none;
+	}
+
+	.bot-editor-body .agents-form-action-btns {
+		justify-content: flex-end;
 	}
 
 	.bot-ai-gen-bar {
@@ -1305,6 +1349,28 @@
 
 	.agents-shape-picker {
 		flex-wrap: wrap;
+	}
+
+	.agents-avatar-card {
+		column-gap: 10px;
+		row-gap: 9px;
+		padding: 10px;
+	}
+
+	.agents-avatar-preview {
+		grid-column: 1;
+		grid-row: 1;
+	}
+
+	.agents-avatar-card > .agents-avatar-mode {
+		grid-column: 2;
+		grid-row: 1;
+		align-self: center;
+	}
+
+	.agents-avatar-options {
+		grid-column: 1 / -1;
+		grid-row: 2;
 	}
 
 	.bot-order-desc {

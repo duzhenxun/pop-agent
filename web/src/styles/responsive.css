@@ -1059,7 +1059,7 @@ html.is-mobile-shell body {
 
 .is-mobile-shell .bot-editor-body .agents-form-actions {
 	margin: 4px -12px 0;
-	padding: 10px 12px 12px;
+	padding: 10px 26px 14px 12px;
 }
 
 .is-mobile-shell .agents-field input:not([type="checkbox"]):not([type="radio"]),
@@ -1088,12 +1088,12 @@ html.is-mobile-shell body {
 }
 
 .is-mobile-shell .bot-resize-corner {
-	width: 22px;
-	height: 22px;
+	width: 20px;
+	height: 20px;
 }
 
 .is-mobile-shell .bot-resize-se {
-	width: 24px;
-	height: 24px;
-	opacity: 0.92;
+	width: 20px;
+	height: 20px;
+	opacity: 0.85;
 }

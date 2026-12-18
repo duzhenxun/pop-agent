@@ -500,13 +500,18 @@
 	display: flex;
 	flex-direction: column;
 	gap: 5px;
-	flex: 1 1 200px;
+	flex: none;
 	min-width: 0;
 	color: var(--text-dim);
 	font-size: 12px;
 }
 
-.agents-field-narrow {
+/* 横向双列行内的字段才按宽度分配弹性空间，避免纵向 .agents-form 里 flex-basis 变成最小高度 */
+.agents-form-row > .agents-field {
+	flex: 1 1 200px;
+}
+
+.agents-form-row > .agents-field-narrow {
 	flex: 0 1 120px;
 	min-width: 96px;
 }
