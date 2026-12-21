@@ -2,14 +2,14 @@ mod updater;
 
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 #[cfg(not(target_os = "macos"))]
@@ -337,6 +337,38 @@ fn data_dir() -> PathBuf {
     home_dir().join(DEFAULT_DATA_DIR_NAME)
 }
 
+fn desktop_log_path() -> PathBuf {
+    data_dir().join("logs").join("desktop.log")
+}
+
+fn server_log_path() -> PathBuf {
+    data_dir().join("logs").join("pop-agent.log")
+}
+
+/// 桌面壳启动/运行期持久化日志（`~/.pop-agent/logs/desktop.log`，单文件超过 2MB 自动轮转一次）。
+/// 任何错误静默忽略，绝不阻塞主流程。
+fn boot_log(level: &str, message: &str) {
+    let path = desktop_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let backup = path.with_file_name("desktop.log.1");
+            let _ = fs::rename(&path, &backup);
+        }
+    }
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let sanitized = message.replace('\r', "\\r").replace('\n', "\\n");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "[{ts_ms} pid={pid}] [{level}] {sanitized}");
+    }
+}
+
 fn current_password() -> Option<String> {
     let text = fs::read_to_string(data_dir().join("password")).ok()?;
     let trimmed = text.trim();
@@ -523,11 +555,30 @@ fn probe_node(candidate: &NodeCandidate, resources_root: &Path) -> Result<String
 }
 
 fn select_node(resources_root: &Path) -> Result<PathBuf, String> {
+    let started = Instant::now();
     let mut rejected = Vec::new();
     for candidate in node_candidates(resources_root) {
         match probe_node(&candidate, resources_root) {
-            Ok(_) => return Ok(candidate.file),
-            Err(reason) => rejected.push(format!("{} → {}", candidate.label, reason)),
+            Ok(version) => {
+                boot_log(
+                    "INFO",
+                    &format!(
+                        "select_node ok: {} ({}, {}) in {}ms",
+                        candidate.label,
+                        candidate.file.display(),
+                        version,
+                        started.elapsed().as_millis()
+                    ),
+                );
+                return Ok(candidate.file);
+            }
+            Err(reason) => {
+                boot_log(
+                    "WARN",
+                    &format!("select_node rejected {}: {}", candidate.label, reason),
+                );
+                rejected.push(format!("{} → {}", candidate.label, reason));
+            }
         }
     }
     Err(format!(
@@ -546,25 +597,70 @@ fn parse_ready_line(line: &str) -> Option<ReadyInfo> {
 /// Read `~/.pop-agent/server.lock` and probe `127.0.0.1:<port>/api/health` over a short-timeout local TCP socket.
 /// When an existing PopAgent server is already healthy, we can open the workbench directly in < 5ms.
 fn try_reuse_running_server() -> Option<ReadyInfo> {
-    let raw = fs::read_to_string(data_dir().join("server.lock")).ok()?;
-    let lock: LockFileInfo = serde_json::from_str(&raw).ok()?;
+    let started = Instant::now();
+    let lock_path = data_dir().join("server.lock");
+    let raw = match fs::read_to_string(&lock_path) {
+        Ok(text) => text,
+        Err(_) => {
+            boot_log("INFO", "try_reuse_running_server: no server.lock, cold start");
+            return None;
+        }
+    };
+    let lock: LockFileInfo = match serde_json::from_str(&raw) {
+        Ok(info) => info,
+        Err(e) => {
+            boot_log(
+                "WARN",
+                &format!("try_reuse_running_server: invalid server.lock ({e})"),
+            );
+            return None;
+        }
+    };
     if lock.port == 0 {
         return None;
     }
     let addr = SocketAddr::from(([127, 0, 0, 1], lock.port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).ok()?;
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(180)) {
+        Ok(s) => s,
+        Err(e) => {
+            boot_log(
+                "INFO",
+                &format!(
+                    "try_reuse_running_server: lock pid={} port={} connect failed ({}) in {}ms",
+                    lock.pid,
+                    lock.port,
+                    e,
+                    started.elapsed().as_millis()
+                ),
+            );
+            return None;
+        }
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(180)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let req = format!(
         "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
         lock.port
     );
-    stream.write_all(req.as_bytes()).ok()?;
+    if stream.write_all(req.as_bytes()).is_err() {
+        return None;
+    }
     let mut resp = String::new();
-    stream.take(4096).read_to_string(&mut resp).ok()?;
+    if stream.take(4096).read_to_string(&mut resp).is_err() {
+        return None;
+    }
     let status_ok = resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200");
     let body_ok = resp.contains("\"ok\":true") || resp.contains("\"ok\": true");
     if status_ok && body_ok {
+        boot_log(
+            "INFO",
+            &format!(
+                "try_reuse_running_server: reused pid={} port={} in {}ms",
+                lock.pid,
+                lock.port,
+                started.elapsed().as_millis()
+            ),
+        );
         Some(ReadyInfo {
             port: lock.port,
             pid: lock.pid,
@@ -572,6 +668,15 @@ fn try_reuse_running_server() -> Option<ReadyInfo> {
             reused: true,
         })
     } else {
+        boot_log(
+            "WARN",
+            &format!(
+                "try_reuse_running_server: lock pid={} port={} unhealthy response in {}ms",
+                lock.pid,
+                lock.port,
+                started.elapsed().as_millis()
+            ),
+        );
         None
     }
 }
@@ -631,8 +736,17 @@ fn offline_page_data_url(reason: &str, target_url: &str) -> String {
 }
 
 fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
+    let boot_started = Instant::now();
     let resources_root = resolve_resources_root(app);
     let entry = resources_root.join("dist").join("server").join("cli.js");
+    boot_log(
+        "INFO",
+        &format!(
+            "start_server begin: resources_root={} entry={}",
+            resources_root.display(),
+            entry.display()
+        ),
+    );
     if !entry.exists() {
         return Err(format!(
             "没找到服务入口：{}\n请先运行 `npm run build`。",
@@ -661,6 +775,14 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 Node 服务失败（{}）：{}", node_bin.display(), e))?;
+    boot_log(
+        "INFO",
+        &format!(
+            "spawned node server pid={} in {}ms",
+            child.id(),
+            boot_started.elapsed().as_millis()
+        ),
+    );
 
     let stdout = child.stdout.take().ok_or("无法接管服务端 stdout")?;
     let stderr = child.stderr.take().ok_or("无法接管服务端 stderr")?;
@@ -674,6 +796,13 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if let Some(ready) = parse_ready_line(&line) {
+                    boot_log(
+                        "INFO",
+                        &format!(
+                            "received READY_MARKER: url={} pid={} reused={}",
+                            ready.url, ready.pid, ready.reused
+                        ),
+                    );
                     let _ = tx.send(ready);
                 }
                 let trimmed = line.trim_end();
@@ -693,9 +822,14 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
         let tail = Arc::clone(&tail);
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
+            let mut logged_stderr = 0usize;
             for line in reader.lines().map_while(Result::ok) {
                 let trimmed = line.trim_end();
                 if !trimmed.is_empty() {
+                    if logged_stderr < 30 {
+                        boot_log("WARN", &format!("server stderr: {trimmed}"));
+                        logged_stderr += 1;
+                    }
                     if let Ok(mut buf) = tail.lock() {
                         buf.push_back(trimmed.to_string());
                         while buf.len() > 40 {
@@ -710,6 +844,16 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
     let deadline = Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
     loop {
         if let Ok(ready) = rx.recv_timeout(Duration::from_millis(120)) {
+            boot_log(
+                "INFO",
+                &format!(
+                    "start_server ready in {}ms (url={} pid={} reused={})",
+                    boot_started.elapsed().as_millis(),
+                    ready.url,
+                    ready.pid,
+                    ready.reused
+                ),
+            );
             let state = app.state::<DesktopState>();
             if ready.reused {
                 // Reused an existing instance; the spawned launcher exits on its own.
@@ -724,12 +868,31 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
         if let Ok(Some(status)) = child.try_wait() {
             // Drain channel once more in case ready line arrived right before exit (reused case).
             if let Ok(ready) = rx.try_recv() {
+                boot_log(
+                    "INFO",
+                    &format!(
+                        "start_server ready (drained on exit) in {}ms (url={} pid={} reused={})",
+                        boot_started.elapsed().as_millis(),
+                        ready.url,
+                        ready.pid,
+                        ready.reused
+                    ),
+                );
                 return Ok(ready);
             }
             let recent = tail
                 .lock()
                 .map(|b| b.iter().cloned().collect::<Vec<_>>().join("\n"))
                 .unwrap_or_default();
+            boot_log(
+                "ERROR",
+                &format!(
+                    "server exited prematurely (code={:?}) after {}ms; tail={}",
+                    status.code(),
+                    boot_started.elapsed().as_millis(),
+                    recent
+                ),
+            );
             return Err(format!(
                 "服务进程退出了（code={:?}），没给出可用地址。最后的输出：\n{}",
                 status.code(),
@@ -743,6 +906,13 @@ fn start_server(app: &AppHandle) -> Result<ReadyInfo, String> {
                 .lock()
                 .map(|b| b.iter().cloned().collect::<Vec<_>>().join("\n"))
                 .unwrap_or_default();
+            boot_log(
+                "ERROR",
+                &format!(
+                    "start_server timed out after {}s; tail={}",
+                    READY_TIMEOUT_SECS, recent
+                ),
+            );
             return Err(format!(
                 "{READY_TIMEOUT_SECS} 秒内服务没起来。最后的输出：\n{recent}"
             ));
@@ -772,6 +942,10 @@ fn spawn_exit_watcher(app: AppHandle) {
             }
         };
         if let Some(code) = exited_code {
+            boot_log(
+                "WARN",
+                &format!("server child exited unexpectedly (code={code:?})"),
+            );
             let target = state.server_url.lock().unwrap().clone().unwrap_or_default();
             let reason = format!(
                 "后端服务已退出（退出码 {}）",
@@ -779,9 +953,12 @@ fn spawn_exit_watcher(app: AppHandle) {
             );
             let data_url = offline_page_data_url(&reason, &target);
             if let Ok(url) = Url::parse(&data_url) {
-                for (_, win) in app.webview_windows() {
-                    let _ = win.navigate(url.clone());
-                }
+                let nav_app = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    for (_, win) in nav_app.webview_windows() {
+                        let _ = win.navigate(url.clone());
+                    }
+                });
             }
             return;
         }
@@ -790,6 +967,7 @@ fn spawn_exit_watcher(app: AppHandle) {
 
 fn kill_child(child: &mut Child) {
     let pid = child.id();
+    let started = Instant::now();
     #[cfg(target_os = "windows")]
     {
         let mut tk = Command::new("taskkill");
@@ -801,6 +979,14 @@ fn kill_child(child: &mut Child) {
         let _ = tk.status();
         let _ = child.kill();
         let _ = child.wait();
+        boot_log(
+            "INFO",
+            &format!(
+                "kill_child pid={} finished in {}ms",
+                pid,
+                started.elapsed().as_millis()
+            ),
+        );
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -815,12 +1001,28 @@ fn kill_child(child: &mut Child) {
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
+                boot_log(
+                    "INFO",
+                    &format!(
+                        "kill_child pid={} exited cleanly on SIGTERM in {}ms",
+                        pid,
+                        started.elapsed().as_millis()
+                    ),
+                );
                 return;
             }
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(50));
         }
         let _ = child.kill();
         let _ = child.wait();
+        boot_log(
+            "WARN",
+            &format!(
+                "kill_child pid={} force-killed with SIGKILL after {}ms",
+                pid,
+                started.elapsed().as_millis()
+            ),
+        );
     }
 }
 
@@ -895,12 +1097,20 @@ fn create_window(app: &AppHandle, label: &str, url_str: Option<&str>) {
         .initialization_script(&version_init_script)
         .initialization_script(NO_NATIVE_CONTEXT_MENU_SCRIPT)
         .on_page_load(move |window, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
-                && matches!(payload.url().scheme(), "http" | "https")
-            {
-                let saved = *app_for_load.state::<DesktopState>().zoom_level.lock().unwrap();
-                if (saved - 1.0).abs() > 0.005 {
-                    let _ = window.set_zoom(saved);
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                boot_log(
+                    "INFO",
+                    &format!(
+                        "window {} page load finished: {}",
+                        window.label(),
+                        payload.url()
+                    ),
+                );
+                if matches!(payload.url().scheme(), "http" | "https") {
+                    let saved = *app_for_load.state::<DesktopState>().zoom_level.lock().unwrap();
+                    if (saved - 1.0).abs() > 0.005 {
+                        let _ = window.set_zoom(saved);
+                    }
                 }
             }
         })
@@ -1810,6 +2020,15 @@ pub fn run() {
             macos_dock::setup_dock_menu(&handle);
             updater::spawn_background_loop(handle.clone());
 
+            boot_log(
+                "INFO",
+                &format!(
+                    "desktop startup v{} data_dir={}",
+                    handle.package_info().version,
+                    data_dir().display()
+                ),
+            );
+
             // Fast-path: if a local PopAgent server is already healthy (e.g. `pop -d` or existing daemon),
             // open the workbench directly with zero boot screen wait (< 5ms).
             if let Some(ready) = try_reuse_running_server() {
@@ -1825,22 +2044,84 @@ pub fn run() {
                     Ok(ready) => {
                         let state = boot_handle.state::<DesktopState>();
                         *state.server_url.lock().unwrap() = Some(ready.url.clone());
-                        if let Ok(url) = Url::parse(&ready.url) {
-                            if let Some(win) = boot_handle.get_webview_window("main") {
-                                let _ = win.navigate(url);
-                            } else {
-                                create_window(&boot_handle, "main", Some(&ready.url));
+                        let url_str = ready.url.clone();
+                        match Url::parse(&url_str) {
+                            Ok(url) => {
+                                let nav_handle = boot_handle.clone();
+                                if let Err(err) = boot_handle.run_on_main_thread(move || {
+                                    let windows: Vec<_> = nav_handle
+                                        .webview_windows()
+                                        .into_iter()
+                                        .filter(|(label, _)| label != "about")
+                                        .collect();
+                                    if windows.is_empty() {
+                                        boot_log(
+                                            "INFO",
+                                            &format!(
+                                                "no open window on ready; creating main window at {url_str}"
+                                            ),
+                                        );
+                                        create_window(&nav_handle, "main", Some(&url_str));
+                                        return;
+                                    }
+                                    let url_json = serde_json::to_string(&url_str)
+                                        .unwrap_or_else(|_| "\"\"".to_string());
+                                    for (label, win) in windows {
+                                        match win.navigate(url.clone()) {
+                                            Ok(()) => {
+                                                boot_log(
+                                                    "INFO",
+                                                    &format!(
+                                                        "navigated window {label} to {url_str}"
+                                                    ),
+                                                );
+                                            }
+                                            Err(nav_err) => {
+                                                boot_log(
+                                                    "WARN",
+                                                    &format!(
+                                                        "win.navigate failed for {label}: {nav_err}; falling back to location.replace"
+                                                    ),
+                                                );
+                                                let fallback_js =
+                                                    format!("location.replace({url_json});");
+                                                if let Err(eval_err) = win.eval(&fallback_js) {
+                                                    boot_log(
+                                                        "ERROR",
+                                                        &format!(
+                                                            "location.replace fallback also failed for {label}: {eval_err}"
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }) {
+                                    boot_log(
+                                        "ERROR",
+                                        &format!("run_on_main_thread dispatch failed: {err}"),
+                                    );
+                                }
+                            }
+                            Err(parse_err) => {
+                                boot_log(
+                                    "ERROR",
+                                    &format!("invalid ready url {url_str}: {parse_err}"),
+                                );
                             }
                         }
                     }
                     Err(message) => {
-                        let log_path = data_dir().join("daemon.log");
+                        boot_log("ERROR", &format!("startup failed dialog: {message}"));
+                        let desktop_log = desktop_log_path();
+                        let server_log = server_log_path();
                         let err_handle = boot_handle.clone();
                         boot_handle
                             .dialog()
                             .message(format!(
-                                "{message}\n\n日志：{}\n如果已经有一个窗口在跑，关掉它再试一次。",
-                                log_path.display()
+                                "{message}\n\n桌面日志：{}\n服务日志：{}\n如果已经有一个窗口在跑，关掉它再试一次。",
+                                desktop_log.display(),
+                                server_log.display()
                             ))
                             .title(format!("{BRAND_NAME} 启动失败"))
                             .kind(MessageDialogKind::Error)

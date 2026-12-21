@@ -963,6 +963,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
 	const api: Runtime = {
 		async init() {
+			const initStart = Date.now();
 			const ruleCount = await approval.loadRules(); // 「总是允许」规则只记日志，不占对话流
 			if (ruleCount > 0) options.onStartupInfo?.(`已装载 ${ruleCount} 条审批规则（这些操作不会再询问）`);
 			state.settings = settings ? await settings.load() : defaultSettings();
@@ -970,10 +971,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				botSessionIds.add(sessionId);
 			}
 			subagentBridge.init();
+			const tSessions = Date.now();
 			await piRefresher.refresh(true);
+			const sessionsMs = Date.now() - tSessions;
+			const tBots = Date.now();
 			await refreshBotSessions();
+			const botSessionsMs = Date.now() - tBots;
+			const tProviders = Date.now();
 			await apiRef?.refreshProviders();
+			const providersMs = Date.now() - tProviders;
+			const tBotModels = Date.now();
 			await refreshBotModels();
+			const botModelsMs = Date.now() - tBotModels;
+			options.onStartupInfo?.(
+				`引擎 ${state.engine} 初始化完成（total=${Date.now() - initStart}ms，sessions=${sessionsMs}ms，botSessions=${botSessionsMs}ms，providers=${providersMs}ms，botModels=${botModelsMs}ms，models=${state.models.length}）`,
+			);
 			pushSnapshot();
 			// 引擎版本表：后台探，探到就推一帧（探不到就不动 —— 面板只是少一行字）
 			if (!options.skipVersionProbe) {

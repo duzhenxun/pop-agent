@@ -152,18 +152,25 @@ export function createModelController(options: {
 }
 
 /**
- * 「重读模型表」的独立入口（切引擎与 provider 热重载共用）：
- * prewarm（有的引擎要先把模型表挂到会话上）→ reloadModels → listModels。
+ * 「重读模型表」的独立入口（冷启动、重连 `get_state` 与显式热重载共用）：
+ *   - 默认（`forceReload = false`）：只做幂等的 `prewarm()` → `listModels()`。
+ *     对 agy / claude / dsh / opencode / acp-generic 等 ACP 引擎，`prewarm()` 已包含一次性的
+ *     `warmCatalog()`；若紧接着再无条件调用 `reloadModels()`，会清空刚建好的缓存并再跑一遍
+ *     `session/new` → `session/close` → 删除探测会话，白白拖慢冷启动与每次重连。
+ *   - 显式重载（`forceReload = true`）：直接走 `reloadModels()`（没实现则回退 `prewarm()`）。
  * 取不到就**保留旧表**：模型下拉宁可短暂显示旧的，也不能整块消失。
  */
 export function createModelRefresher(options: {
 	engine: EnginePort;
 	state: { models: ModelOption[]; model?: string | null; versions?: { engine: string | null } };
-}): () => Promise<void> {
-	return async () => {
+}): (refreshOptions?: { forceReload?: boolean }) => Promise<void> {
+	return async (refreshOptions) => {
 		try {
-			await options.engine.prewarm?.();
-			await options.engine.reloadModels?.();
+			if (refreshOptions?.forceReload && options.engine.reloadModels) {
+				await options.engine.reloadModels();
+			} else {
+				await options.engine.prewarm?.();
+			}
 		} catch {
 			return; // 引擎没起起来（比如 codex 没装）：保留旧表，别把切换流程打断
 		}

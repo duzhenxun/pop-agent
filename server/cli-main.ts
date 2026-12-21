@@ -29,7 +29,7 @@
  * 这样 `restart` 少带参数也不会把远程访问关掉。
  */
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -38,6 +38,7 @@ import { applyStoredOptions } from "./cli-config.js";
 import { writePasswordFile } from "./http/password-store.js";
 import { migrateLegacyDataDir } from "./util/data-dir.js";
 import { DEFAULT_DATA_DIR_NAME } from "./util/env.js";
+import { logFileName } from "./util/log-file.js";
 import { prunePtyPrebuilds } from "./util/prune-pty.js";
 import { fetchHealth, showEngines, showStatus, showVersion, upgrade } from "./cli-info.js";
 import { checkForUpdate, describeUpdate } from "./update-check.js";
@@ -448,15 +449,98 @@ async function startDetached(rawArgv: string[], open: boolean, entryFile: string
  *
  * @returns true = 已经有一个在跑，本次不再启动
  */
-async function detectRunning(open: boolean): Promise<boolean> {
-	const lock = await readLock(dataDir());
-	// 无锁 / 锁里的 pid 已经不在（陈旧锁）：照常启动，接管交给 index.ts 的 acquireLock
-	if (!lock || !defaultIsAlive(lock.pid)) return false;
+/** 早期 CLI 阶段（还未进入 index.ts 挂载 fileSink）把关键启动事件落进 pop-agent.log，避免排查黑盒 */
+function appendCliLog(
+	level: "info" | "warn" | "error",
+	msg: string,
+	ctx?: Record<string, unknown>,
+	dir: string = dataDir(),
+): void {
+	try {
+		const file = logFileName(dir);
+		mkdirSync(dirname(file), { recursive: true });
+		const record = ctx ? { ts: Date.now(), level, scope: "cli", msg, ctx } : { ts: Date.now(), level, scope: "cli", msg };
+		appendFileSync(file, `${JSON.stringify(record)}\n`, "utf8");
+	} catch {
+		// 写日志失败绝不拦住 CLI 正常执行
+	}
+}
 
+export type RunningLockResolution =
+	| { status: "none" }
+	| { status: "cleared"; previous: { pid: number; port: number; startedAt: number }; waitedMs: number }
+	| { status: "healthy"; lock: { pid: number; port: number; startedAt: number }; waitedMs: number }
+	| { status: "unresponsive"; lock: { pid: number; port: number; startedAt: number }; waitedMs: number };
+
+/**
+ * 探测现有 `server.lock` 实例状态：
+ *   - 若锁不存在或 PID 已死 → `none`（调用方照常启动并接管陈旧锁）；
+ *   - 若 `/api/health` 立即就绪 → `healthy`（直接复用）；
+ *   - 若锁在、PID 活着但端口暂不通 → 多半是旧实例正在优雅退出，或另一实例刚在冷启动；
+ *     轮询等待一小段时间（默认 8 秒）：期间旧实例退出则返回 `cleared` 顺势接管，
+ *     期间端口通了则返回 `healthy` 复用，超时仍无响应才返回 `unresponsive`。
+ */
+export async function resolveRunningLock(options: {
+	dataDir: string;
+	probeHost: string;
+	waitTimeoutMs?: number;
+	pollIntervalMs?: number;
+	readLockFn?: typeof readLock;
+	isAliveFn?: (pid: number) => boolean;
+	fetchHealthFn?: typeof fetchHealth;
+	sleepFn?: (ms: number) => Promise<void>;
+	nowFn?: () => number;
+}): Promise<RunningLockResolution> {
+	const read = options.readLockFn ?? readLock;
+	const alive = options.isAliveFn ?? defaultIsAlive;
+	const probe = options.fetchHealthFn ?? fetchHealth;
+	const wait = options.sleepFn ?? sleep;
+	const now = options.nowFn ?? Date.now;
+	const waitTimeoutMs = options.waitTimeoutMs ?? 8_000;
+	const pollIntervalMs = options.pollIntervalMs ?? 250;
+
+	const initial = await read(options.dataDir);
+	if (!initial || !alive(initial.pid)) return { status: "none" };
+	if (await probe(options.probeHost, initial.port, 1500)) {
+		return { status: "healthy", lock: initial, waitedMs: 0 };
+	}
+
+	const startedAt = now();
+	let latest = initial;
+	while (now() - startedAt < waitTimeoutMs) {
+		await wait(pollIntervalMs);
+		const current = await read(options.dataDir);
+		if (!current || !alive(current.pid)) {
+			return { status: "cleared", previous: latest, waitedMs: now() - startedAt };
+		}
+		latest = current;
+		if (await probe(options.probeHost, current.port, 800)) {
+			return { status: "healthy", lock: current, waitedMs: now() - startedAt };
+		}
+	}
+	return { status: "unresponsive", lock: latest, waitedMs: now() - startedAt };
+}
+
+async function detectRunning(open: boolean): Promise<boolean> {
+	const dir = dataDir();
 	const probeHost = probeHostOf();
-	const url = `http://${probeHost}:${lock.port}`;
 	const stop = stopHint(process.argv.slice(2));
-	if (await fetchHealth(probeHost, lock.port, 1500)) {
+	const resolution = await resolveRunningLock({ dataDir: dir, probeHost });
+
+	if (resolution.status === "none") return false;
+	if (resolution.status === "cleared") {
+		appendCliLog(
+			"info",
+			"旧实例在启动等待期间已退出，接管并继续启动",
+			{ previousPid: resolution.previous.pid, port: resolution.previous.port, waitedMs: resolution.waitedMs },
+			dir,
+		);
+		return false;
+	}
+
+	const lock = resolution.lock;
+	const url = `http://${probeHost}:${lock.port}`;
+	if (resolution.status === "healthy") {
 		/**
 		 * 桌面模式（ADR-0051）：壳 spawn 的是这个文件（`cli.js`），它只认 `__POP_AGENT_READY__`
 		 * 那一行 —— 这里如果只打印人话就返回，壳会看到「进程退出 code=0 但没给地址」而弹
@@ -464,6 +548,11 @@ async function detectRunning(open: boolean): Promise<boolean> {
 		 * 所以复用别人时也必须把地址说出来；窗口由壳自己开，这里不再开浏览器。
 		 */
 		if (isDesktopMode()) {
+			appendCliLog("info", "桌面模式复用已运行实例", {
+				pid: lock.pid,
+				port: lock.port,
+				waitedMs: resolution.waitedMs,
+			}, dir);
 			console.log(readyLine({ port: lock.port, pid: lock.pid, url, reused: true }));
 			return true;
 		}
@@ -472,10 +561,15 @@ async function detectRunning(open: boolean): Promise<boolean> {
 		return true;
 	}
 
-	// 锁在、pid 也在，但端口不响应：可能还在启动（装会话索引），也可能卡死了。
-	// 两种情况都不该再起一个 —— 那样只会在拿锁/绑端口时撞得莫名其妙。
-	console.error(`已经有一个在跑，但 ${url} 暂时没响应：\n  ${describeHolder(lock)}`);
-	console.error(`  → 还在启动就等一下；卡住了就收掉它：${stop}`);
+	// 等满超时后锁仍在、pid 仍在、端口仍不通：明确记录到日志并提示用户收掉卡死进程
+	appendCliLog(
+		"error",
+		"检测到运行中锁文件但健康检查持续无响应，放弃启动",
+		{ pid: lock.pid, port: lock.port, url, waitedMs: resolution.waitedMs, desktop: isDesktopMode() },
+		dir,
+	);
+	console.error(`已经有一个在跑，但 ${url} 持续无响应（已等待 ${Math.round(resolution.waitedMs / 1000)} 秒）：\n  ${describeHolder(lock)}`);
+	console.error(`  → 可能卡死了，请先收掉它再试：${stop}`);
 	process.exitCode = 1;
 	return true;
 }

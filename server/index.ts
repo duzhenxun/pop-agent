@@ -17,7 +17,8 @@ import type { EngineProviderCatalogEntry } from "./engine/port.js";
 import { createFileRuleStore } from "./approval/rules.js";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { PROTOCOL_VERSION, type ProtocolError } from "./protocol.js";
-import { acquireLock, describeHolder, releaseLock } from "./session/lock.js";
+import { acquireLock, defaultIsAlive, describeHolder, releaseLock } from "./session/lock.js";
+import { fetchHealth } from "./cli-info.js";
 import { createRuntime, type Runtime } from "./session/runtime.js";
 import { createRuntimePool, type RuntimePool } from "./session/runtime-pool.js";
 import { clearLastSession, readLastView, resolveBootEngine, saveLastEngine, saveLastSession } from "./session/last-view.js";
@@ -173,13 +174,25 @@ const {
 	cwd: process.cwd(),
 });
 let fileSink: RotatingFileSink | null = null;
+/** `fileSink` 在 `main()` 校验数据目录可写后才挂上；把此前的早期启动日志暂存起来，挂上后立刻补写进 pop-agent.log */
+const pendingFileLines: string[] = [];
+const MAX_PENDING_FILE_LINES = 200;
+function attachFileSink(): void {
+	if (fileSink) return;
+	fileSink = createRotatingFileSink({ file: logFileName(config.dataDir), onError: (message) => logger.warn(message) });
+	if (pendingFileLines.length > 0) {
+		for (const line of pendingFileLines.splice(0, pendingFileLines.length)) {
+			fileSink.write(line);
+		}
+	}
+}
 /**
  * 前台运行（CLI 默认）：终端只留 error。
  *
  * 以前是 info，后来收到 warn/error；再收到只剩 error（用户 2026-11-26：「pop 启动时下面这堆文案
  * 也不要显示」）—— 启动时打几行 JSON（装载会话索引、云端语音、上传…）对“我只是想打开页面”的人
  * 就是噪声，把终端里他自己的历史冲没了。
- * 它们仍然**全部**进轮转日志文件（`~/.pop-agent/daemon.log`）；想看回终端：
+ * 它们仍然**全部**进轮转日志文件（`~/.pop-agent/logs/pop-agent.log`）；想看回终端：
  *   `POP_AGENT_LOG=warn pop`（只看警告）、`POP_AGENT_LOG=info|debug`（全打）。
  */
 const foreground = process.env.POP_AGENT_FOREGROUND === "1";
@@ -189,7 +202,11 @@ const logger = createLogger({
 	scope: "app",
 	sink: (line, level) => {
 		if (!quietConsole || level === "error") process.stdout.write(`${line}\n`);
-		fileSink?.write(line);
+		if (fileSink) {
+			fileSink.write(line);
+		} else if (pendingFileLines.length < MAX_PENDING_FILE_LINES) {
+			pendingFileLines.push(line);
+		}
 	},
 });
 // 密码来源只记来源、记来源里的**文件名**，绝不记密码本身：
@@ -1668,13 +1685,34 @@ function printStartBanner(options: { cli: string; version: string; url: string }
 	console.log("");
 }
 
+async function withShutdownTimeout(label: string, task: Promise<unknown>, timeoutMs = 2500): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	try {
+		await Promise.race([
+			task,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(() => {
+					logger.warn(`关闭阶段等待超时，跳过继续退出：${label}`, { timeoutMs });
+					resolve();
+				}, timeoutMs);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 async function main(): Promise<void> {
+	const bootStart = Date.now();
 	// 旧数据目录（~/.pop-agent）自动搬到新目录：dev 直接跑本文件时也要搬
 	migrateLegacyDataDir({ dataDir: config.dataDir, log: (line) => logger.info(line) });
 	// 一次性单向拷贝迁移旧 ~/.pi/agent/agents → ~/.pop-agent/agents（保留原目录，绝不覆盖新配置）
 	migrateLegacyAgentsDir({ fromDir: piAgentDir(), toDir: config.dataDir, log: (line) => logger.info(line) });
 	const problems = [...envProblems, ...validateConfig(config, { home: homedir() })];
 	if (problems.length > 0) {
+		const writableOnFail = await checkDataDirWritable(config.dataDir).catch(() => ({ ok: false as const }));
+		if (writableOnFail.ok) attachFileSink();
 		for (const problem of problems) logger.error(`启动自检失败：${problem}`);
 		process.exit(1);
 	}
@@ -1684,6 +1722,8 @@ async function main(): Promise<void> {
 		try {
 			mkdirSync(config.workspace, { recursive: true });
 		} catch (error) {
+			const writableOnFail = await checkDataDirWritable(config.dataDir).catch(() => ({ ok: false as const }));
+			if (writableOnFail.ok) attachFileSink();
 			const message = error instanceof Error ? error.message : String(error);
 			logger.error(`启动自检失败：建不出回落工作区 ${config.workspace}：${message}`);
 			process.exit(1);
@@ -1697,29 +1737,62 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 
-	// 日志自己也住在数据目录里 → 确认可写之后再挂文件 sink
-	fileSink = createRotatingFileSink({ file: logFileName(config.dataDir), onError: (message) => logger.warn(message) });
+	// 日志自己也住在数据目录里 → 确认可写之后立刻挂文件 sink 并补写挂盘前的早期启动日志
+	attachFileSink();
+	logger.info("服务端启动开始", {
+		pid: process.pid,
+		port: config.port,
+		host: config.host,
+		app: config.app,
+		engine: resolved.descriptor.name,
+	});
 
 	// 单实例锁（ADR-0007）：必须在读/写任何会话数据之前拿到
-	const acquired = await acquireLock(config.dataDir, { pid: process.pid, port: config.port, startedAt: Date.now() });
-	if (!acquired.ok) {
+	let acquired = await acquireLock(config.dataDir, { pid: process.pid, port: config.port, startedAt: Date.now() });
+	if (!acquired.ok && config.app) {
 		/**
-		 * 桌面模式（ADR-0051）：锁在别人手里 = 服务**已经在了**（比如用户先敲过 `pop`，
-		 * 或者上次关窗没退出）。壳要做的不是报错，是把窗口指向那个已在跑的实例 ——
-		 * 所以这里不当作失败：把地址告诉它、正常退出。
+		 * 桌面模式（ADR-0051）：锁在别人手里有两种可能——
+		 *   1. 已有健康实例在跑：直接返回 `reused: true` 让壳复用；
+		 *   2. 旧实例正在优雅退出、或另一实例刚写锁还没 listen：不能盲目返回死端口，
+		 *      短轮询等待对方要么就绪（复用）、要么退出（重新拿锁接管）。
 		 */
-		if (config.app) {
-			const host = shownHostOf(config.host);
-			console.log(
-				readyLine({
-					port: acquired.holder.port,
-					pid: acquired.holder.pid,
-					url: `http://${host}:${acquired.holder.port}`,
-					reused: true,
-				}),
-			);
-			process.exit(0);
+		const host = shownHostOf(config.host);
+		const waitStart = Date.now();
+		let holder = acquired.holder;
+		while (Date.now() - waitStart < 6000) {
+			if (await fetchHealth(host, holder.port, 800)) {
+				logger.info("桌面模式检测到已就绪实例，直接复用", {
+					holderPid: holder.pid,
+					port: holder.port,
+					waitedMs: Date.now() - waitStart,
+				});
+				console.log(
+					readyLine({
+						port: holder.port,
+						pid: holder.pid,
+						url: `http://${host}:${holder.port}`,
+						reused: true,
+					}),
+				);
+				process.exit(0);
+			}
+			if (!defaultIsAlive(holder.pid)) {
+				acquired = await acquireLock(config.dataDir, { pid: process.pid, port: config.port, startedAt: Date.now() });
+				if (acquired.ok) break;
+				holder = acquired.holder;
+			}
+			await new Promise<void>((resolve) => setTimeout(resolve, 250));
 		}
+		if (!acquired.ok) {
+			logger.error("桌面模式拿锁失败且已有实例持续无响应", {
+				holder: describeHolder(acquired.holder),
+				waitedMs: Date.now() - waitStart,
+			});
+			console.error(`已有 PopAgent 实例占着锁但端口无响应：${describeHolder(acquired.holder)}`);
+			process.exit(1);
+		}
+	}
+	if (!acquired.ok) {
 		logger.error("已经有一个 pop-agent 在跑，本进程退出", { holder: describeHolder(acquired.holder) });
 		console.error(`\n已经有一个 pop-agent 在这个数据目录上跑着：\n  ${describeHolder(acquired.holder)}\n`);
 		console.error(`  → 打开它：http://127.0.0.1:${acquired.holder.port}`);
@@ -1730,42 +1803,25 @@ async function main(): Promise<void> {
 		logger.warn("接管陈旧锁（上一个进程已不在）", { previous: describeHolder(acquired.previous) });
 	}
 
-	// 若本机已装 pi，提前预热本机 Pi SDK；未装则静默跳过（后续用户在界面装好后通过监听自动刷新模型规格）
+	// 轻量本地索引（纯本地 JSON 读取，<20ms）：在监听前备齐，确保首帧就能带上模型窗口上限与单价
 	onPiBundleLoaded(() => {
 		setBuiltinModelSpecs(loadBuiltinModelSpecs());
 	});
-	const loadedPi = await warmupPiBundle({ dataDir: config.dataDir });
-	if (loadedPi) {
-		logger.info("已加载本机 Pi SDK", {
-			source: loadedPi.info.source,
-			version: loadedPi.info.version,
-			root: loadedPi.info.root,
-		});
-	}
-	// 模型规格与价格索引（内置目录 + 用户覆写 + pi 配置）：在 runtime.init() 之前就绪，
-	// 确保首个快照里的非 pi 模型（agy / codex / claude / opencode / dsh）就能带上窗口上限与单价
 	setBuiltinModelSpecs(loadBuiltinModelSpecs());
 	await loadModelSpecOverrides(config.dataDir);
 	await catalogMigration.catch(() => undefined);
 	await refreshPriceIndex(piAgentDir());
 
-	const defaultRuntime = await runtimePool.initDefault();
-	const conversations = defaultRuntime.state().conversations;
-	await cron.start();
-	void runProviderRequest({ type: "list_providers" }, () => {}); // 启动先填一次 provider 列表
-	// 启动时若已注册 agy 引擎，后台静默预热额度缓存（不阻塞启动，失败静默忽略）
-	if (engineWiring.catalog.get("agy")) agyUsageFetcher.warm({ minIntervalMs: 0 });
-	logger.info("会话索引已装载", { conversations: conversations.length });
-
 	/**
-	 * 监听。开发态（`POP_AGENT_DEV=1`，dev.mjs 传）对 EADDRINUSE 短暂重试：
-	 * `tsx --watch` 改文件就重启，新进程经常赶在**旧进程还没放开端口**时就 listen ——
-	 * 以前直接报「已被占用」退出，而 tsx 那边只说 `Failed running … Waiting for file changes`，
-	 * 于是后端就真的没了：界面上每个请求都是 502（Vite 反代连不上 9091），
-	 * 红条一直挂着，直到你再改一个文件把它撞活。这里把这个窗口吃掉。
-	 * 生产态不变：该报错就报错、退出。
+	 * 监听：提前到 `warmupPiBundle` / `runtimePool.initDefault` 之前（避免外部引擎冷启动 /
+	 * 会话扫盘阻塞端口监听，导致桌面端长时间卡在「正在启动本地服务…」甚至 60s 超时）。
+	 *
+	 * 开发态（`POP_AGENT_DEV=1`）和桌面态（`config.app`）都对短暂 `EADDRINUSE` 做小幅重试：
+	 * 旧进程刚释放锁但内核 socket 尚未完全释放的几百毫秒窗口直接吃掉。
 	 */
 	const devRetry = process.env.POP_AGENT_DEV === "1";
+	const maxListenAttempts = devRetry ? 20 : config.app ? 15 : 0;
+	const retryDelayMs = devRetry ? 300 : 200;
 	for (let attempt = 0; ; attempt += 1) {
 		try {
 			await new Promise<void>((resolve, reject) => {
@@ -1784,9 +1840,14 @@ async function main(): Promise<void> {
 			break;
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code;
-			if (devRetry && code === "EADDRINUSE" && attempt < 20) {
-				if (attempt === 0) logger.warn("端口还占着（多半是上一个开发进程没退干净），等它放开…", { port: config.port });
-				await new Promise<void>((resolve) => setTimeout(resolve, 300).unref?.());
+			if (code === "EADDRINUSE" && attempt < maxListenAttempts) {
+				if (attempt === 0) {
+					logger.warn("端口还占着（多半是上一个进程刚退出还没放开），短暂等待重试…", {
+						port: config.port,
+						app: config.app,
+					});
+				}
+				await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs).unref?.());
 				continue;
 			}
 			logger.error(
@@ -1813,8 +1874,8 @@ async function main(): Promise<void> {
 	/**
 	 * 桌面模式：告诉壳「可以 loadURL 了」（ADR-0051）。
 	 *
-	 * 位置很讲究 —— 必须在 listen 成功之后：之前那条（取锁）只代表“不会有两个进程”，
-	 * 不代表端口已通。壳拿到这一行再去加载，就不会白屏。
+	 * 位置很讲究 —— 必须在 listen 成功之后，但在慢引擎 `initDefault()` 之前：
+	 * 端口一通就让桌面壳秒进工作台，引擎模型表与会话列表随后异步装载并自动推送快照。
 	 * 只在桌面模式打，`pop` 的输出保持原样（脚本 / 测试不会莫名多出一行）。
 	 */
 	if (config.app) {
@@ -1854,7 +1915,7 @@ async function main(): Promise<void> {
 		dataDir: config.dataDir,
 		engine: resolved.descriptor.name,
 		protocolVersion: PROTOCOL_VERSION,
-		conversations: defaultRuntime.state().conversations.length,
+		bootMs: Date.now() - bootStart,
 	});
 	// 对外开放但还没设密码：远程会全部被拒（且只能在本机设密码）—— 先把话说清楚
 	if (!passwordStore.get() && !isLoopbackHostname(config.host)) {
@@ -1873,32 +1934,73 @@ async function main(): Promise<void> {
 		log: (message, meta) => logger.info(message, meta),
 	});
 	setInterval(() => runtimePool.tick(Date.now()), TICK_MS);
+
+	// 监听就绪后异步执行慢预热（本机 Pi SDK、默认引擎会话与模型表、定时任务），就绪后自动向在线客户端推快照
+	void (async () => {
+		const warmStart = Date.now();
+		try {
+			const piStart = Date.now();
+			const loadedPi = await warmupPiBundle({ dataDir: config.dataDir });
+			if (loadedPi) {
+				setBuiltinModelSpecs(loadBuiltinModelSpecs());
+				logger.info("已加载本机 Pi SDK", {
+					source: loadedPi.info.source,
+					version: loadedPi.info.version,
+					root: loadedPi.info.root,
+					ms: Date.now() - piStart,
+				});
+			}
+			const initStart = Date.now();
+			const defaultRuntime = await runtimePool.initDefault();
+			const conversations = defaultRuntime.state().conversations;
+			logger.info("会话索引已装载", {
+				conversations: conversations.length,
+				engine: defaultRuntime.state().engine,
+				ms: Date.now() - initStart,
+			});
+			const cronStart = Date.now();
+			await cron.start();
+			void runProviderRequest({ type: "list_providers" }, () => {}); // 启动先填一次 provider 列表
+			// 启动时若已注册 agy 引擎，后台静默预热额度缓存（不阻塞启动，失败静默忽略）
+			if (engineWiring.catalog.get("agy")) agyUsageFetcher.warm({ minIntervalMs: 0 });
+			logger.info("后台启动预热完成", { cronMs: Date.now() - cronStart, totalMs: Date.now() - warmStart });
+		} catch (error) {
+			logger.error("后台启动预热失败", {
+				message: error instanceof Error ? error.message : String(error),
+				totalMs: Date.now() - warmStart,
+			});
+		}
+	})();
 }
 
 async function shutdown(signal: string): Promise<void> {
 	if (shuttingDown) return;
 	shuttingDown = true;
+	const stopStart = Date.now();
 	logger.info("收到退出信号，正在关闭", { signal });
 	worktreeGc?.stop();
 	relayClient.stop();
 	tts.close();
 	backgroundTaskNotifier.dispose();
+	// 先停接新连接并断开空闲 keep-alive，避免重启时端口与锁被挂住
+	httpServer.close();
+	httpServer.closeAllConnections?.();
 	try {
-		await backgroundTasks.dispose();
+		await withShutdownTimeout("backgroundTasks.dispose", backgroundTasks.dispose(), 2000);
 	} catch (error) {
 		logger.error("清理后台任务进程失败", { message: error instanceof Error ? error.message : String(error) });
 	}
 	try {
-		await cron.stop();
+		await withShutdownTimeout("cron.stop", cron.stop(), 1500);
 	} catch (error) {
 		logger.error("关闭定时任务失败", { message: error instanceof Error ? error.message : String(error) });
 	}
 	runtimePool.flush(Date.now());
-	await runtimePool.disposeAll();
+	await withShutdownTimeout("runtimePool.disposeAll", runtimePool.disposeAll(), 2000);
 	engineWiring.close(); // 收掉 codex app-server 子进程（不给它留孤儿）
-	httpServer.close();
 	// 锁要还回去：只有还属于自己时才删（避免删掉接管者的锁）
 	await releaseLock(config.dataDir, process.pid);
+	logger.info("服务端已关闭", { signal, ms: Date.now() - stopStart });
 	process.exit(0);
 }
 
