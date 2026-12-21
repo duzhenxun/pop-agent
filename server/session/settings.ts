@@ -445,7 +445,7 @@ export function emptyBotPrefs(): BotPrefs {
 }
 
 /** 纯函数：左侧 Bots 偏好与归属映射归一化（含 V2 群聊字段透传与边界裁剪） */
-function normalizeBotPrefs(input: unknown): BotPrefs {
+export function normalizeBotPrefs(input: unknown): BotPrefs {
 	const empty = emptyBotPrefs();
 	if (typeof input !== "object" || input === null) return empty;
 	const record = input as Record<string, unknown>;
@@ -502,6 +502,8 @@ function normalizeBotPrefs(input: unknown): BotPrefs {
 				typeof g.maxHops === "number" && Number.isFinite(g.maxHops)
 					? Math.min(8, Math.max(0, Math.round(g.maxHops)))
 					: undefined;
+			const relayMode =
+				g.relayMode === "auto" || g.relayMode === "step" ? g.relayMode : undefined;
 			groups.push({
 				id,
 				name,
@@ -510,6 +512,7 @@ function normalizeBotPrefs(input: unknown): BotPrefs {
 					: {}),
 				memberBotIds: idList(g.memberBotIds, 32),
 				dispatchMode,
+				...(relayMode ? { relayMode } : {}),
 				...(maxHops !== undefined ? { maxHops } : {}),
 				...(workspaceMode ? { workspaceMode } : {}),
 				...((workspaceMode === "fixed" || workspaceMode === "worktree") && workspace ? { workspace } : {}),

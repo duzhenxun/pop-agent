@@ -47,15 +47,17 @@ export const MAX_ACTIONS = 5; // 每轮建议 4~5 条：超过只留最新的那
 const MAX_LABEL_CHARS = 80;
 const MAX_PROMPT_CHARS = 2000;
 
-/** 已认识的标记命名空间（只剥离这些，避免误删正文里的普通双括号） */
+/** 已认识的建议按钮标记命名空间 */
 const KNOWN_TOOLS = ["action", "suggest"];
+/** 需要从可见正文里统一剥离的控制/建议标记命名空间（`group` 只供调度器消费，不转按钮） */
+const STRIP_TOOLS = ["action", "suggest", "group"];
 
-/** 匹配 `[[tool:op:body]]`（容忍模型偶发多吐的 `[` / `]`，如 `[[action:suggest:...]]]`；body 里不允许再出现 `[` 或 `]`） */
+/** 匹配 `[[tool:op:body]]` 或 `[[group:wait_user ...]]`（容忍模型偶发多吐的 `[` / `]`；body 里不允许再出现 `[` 或 `]`） */
 // op 段可选：[[suggest:下一步]] 与 [[action:suggest:下一步]] 都要认
 const TOKEN_RE = /\[{2,}\s*([a-z]+)\s*:\s*(?:([a-z]+)\s*:\s*)?([^[\]]*?)\s*\]{2,}/gi;
 
-/** 流式期间：末尾那个还没闭合的半截标记（例如 `[[action:su`）也不该显示出来 */
-const TRAILING_INCOMPLETE_RE = /[ \t]*\[{2,}\s*(?:action|suggest)(?:\s*:[^\]]*)?$/i;
+/** 流式期间：末尾那个还没闭合的半截标记（例如 `[[action:su` / `[[group:wait`）也不该显示出来 */
+const TRAILING_INCOMPLETE_RE = /[ \t]*\[{2,}\s*(?:action|suggest|group)(?:\s*:[^\]]*)?$/i;
 
 type ParsedActionToken = { kind: "suggest"; label: string; prompt: string } | { kind: "clear" };
 
@@ -140,7 +142,7 @@ function parseActionMarkers(text: string): ParsedActionToken[] {
 function stripMarkers(text: string, options: { stripTrailingIncomplete?: boolean } = {}): string {
 	if (!text.includes("[[")) return text;
 	let out = text.replace(TOKEN_RE, (raw, tool: string, _op: string, body: string) => {
-		if (!KNOWN_TOOLS.includes(String(tool).toLowerCase())) return raw;
+		if (!STRIP_TOOLS.includes(String(tool).toLowerCase())) return raw;
 		if (body.includes("[[")) return raw;
 		return "";
 	});
@@ -160,7 +162,8 @@ export function reduceActionMarkers(
 	nextId: () => string,
 ): { text: string; actions: ActionItem[] } {
 	const tokens = parseActionMarkers(text);
-	if (tokens.length === 0) return { text, actions: current };
+	const stripped = stripMarkers(text);
+	if (tokens.length === 0) return { text: stripped, actions: current };
 
 	let actions = [...current];
 	for (const token of tokens) {
@@ -174,7 +177,7 @@ export function reduceActionMarkers(
 		if (actions.length > MAX_ACTIONS) actions = actions.slice(actions.length - MAX_ACTIONS);
 	}
 
-	return { text: stripMarkers(text), actions };
+	return { text: stripped, actions };
 }
 
 /**
@@ -244,7 +247,7 @@ export function createMarkerStreamFilter(): MarkerStreamFilter {
 
 			const expression = rest.slice(0, end + 2);
 			// 认识的名字空间：丢弃（并吞掉紧贴着的多余 `]`）；不认识的：当普通文本吐出
-			const known = /^\[{2,}\s*(?:action|suggest)\s*:/i.test(expression);
+			const known = /^\[{2,}\s*(?:action|suggest|group)\s*:/i.test(expression);
 			if (known) {
 				let closeEnd = end + 2;
 				while (closeEnd < rest.length && rest[closeEnd] === "]") closeEnd += 1;

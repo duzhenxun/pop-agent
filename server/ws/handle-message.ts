@@ -234,6 +234,17 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 				deps.runtime.clearPendingHandoff(request.payload.conversationId);
 				deps.reply(socket, request.id, { ok: true });
 				return;
+			case "group_control":
+				deps.reply(
+					socket,
+					request.id,
+					await deps.runtime.groupControl(
+						request.payload.conversationId,
+						request.payload.action,
+						request.payload.sourceMessageId,
+					),
+				);
+				return;
 			case "close_ephemeral":
 				deps.reply(socket, request.id, deps.runtime.closeEphemeral(request.payload.conversationId));
 				return;

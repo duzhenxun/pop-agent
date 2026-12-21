@@ -8,7 +8,13 @@
  */
 import { useMemo, useState } from "react";
 import { useAppSelector } from "../store.ts";
-import type { BotGroupDispatchMode, BotGroupSpec, BotWorkspaceMode, SubagentProfileView } from "../types.ts";
+import type {
+	BotGroupDispatchMode,
+	BotGroupRelayMode,
+	BotGroupSpec,
+	BotWorkspaceMode,
+	SubagentProfileView,
+} from "../types.ts";
 import { useT } from "../use-language.ts";
 import { saveBotGroup } from "../ws.ts";
 import { BotFloatingModal } from "./BotFloatingModal.tsx";
@@ -48,6 +54,7 @@ export function BotGroupModal({
 	const [description, setDescription] = useState(group.description ?? "");
 	const [memberIds, setMemberIds] = useState<string[]>(group.memberBotIds);
 	const [dispatchMode, setDispatchMode] = useState<BotGroupDispatchMode>(group.dispatchMode);
+	const [relayMode, setRelayMode] = useState<BotGroupRelayMode>(group.relayMode ?? "auto");
 	const [maxHops, setMaxHops] = useState<number>(group.maxHops ?? 0);
 	const [workspaceMode, setWorkspaceMode] = useState<BotWorkspaceMode>(group.workspaceMode ?? "follow_active");
 	const [workspace, setWorkspace] = useState<string>(group.workspace ?? "");
@@ -85,6 +92,7 @@ export function BotGroupModal({
 			...(description.trim() ? { description: description.trim() } : {}),
 			memberBotIds: memberIds,
 			dispatchMode,
+			relayMode,
 			maxHops: Math.min(6, Math.max(0, Math.round(maxHops))),
 			workspaceMode,
 			...(workspaceMode === "fixed" && workspace.trim() ? { workspace: workspace.trim() } : {}),
@@ -212,8 +220,24 @@ export function BotGroupModal({
 							<label
 								className="agents-field bot-group-hops-field"
 								title={t(
-									"允许角色在回复中 @ 同群其他成员触发下一跳的最大次数；0 = 禁止自动接力（含防互怼熔断）",
-									"Max auto-relay hops when a role @mentions another member; 0 = disabled (with anti-loop breaker)",
+									"auto = 满足跳数上限时自动接力；step = 每次交棒停在底部等用户点「继续」",
+									"auto = continue automatically within hop limit; step = pause for confirmation on each handoff",
+								)}
+							>
+								<span>{t("交棒执行方式", "Handoff mode")}</span>
+								<select
+									value={relayMode}
+									onChange={(event) => setRelayMode(event.target.value as BotGroupRelayMode)}
+								>
+									<option value="auto">{t("自动接力", "Auto relay")}</option>
+									<option value="step">{t("单步确认", "Step confirm")}</option>
+								</select>
+							</label>
+							<label
+								className="agents-field bot-group-hops-field"
+								title={t(
+									"允许角色在回复中通过 handoff 协议自动唤醒下一位成员的最大跳数；0 = 关闭自动接力（停在底部等确认）",
+									"Max auto-relay hops on handoff; 0 = disable auto-relay (pause for confirmation)",
 								)}
 							>
 								<span>{t("角色间自动接力上限", "Auto-relay max hops")}</span>

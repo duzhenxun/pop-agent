@@ -219,3 +219,41 @@ export function reorderBotIds(ids: string[], sourceKey: string, targetKey: strin
 	filtered.splice(insertAt, 0, sourceKey);
 	return filtered;
 }
+
+const BOT_IDENTITY_TITLE_ZH_RE =
+	/^#{1,6}\s*当前常驻\s*Bot\s*身份\s*[：:]\s*([^\s（(]+)\s*[（(]([^）)]+)[）)]\s*(?:[—\-–·:：]+\s*)?(.*)$/i;
+const BOT_IDENTITY_TITLE_ZH_SHORT_RE =
+	/^#{1,6}\s*当前常驻\s*Bot\s*身份\s*[：:]\s*([^\s（(]+)(?:\s*[—\-–·:：]+\s*(.*))?$/i;
+const BOT_IDENTITY_TITLE_EN_RE =
+	/^#{1,6}\s*Active\s+Bot\s+Identity\s*[：:]\s*([^()\n]+?)\s*\(([^)]+)\)\s*(?:[—\-–·:：]+\s*)?(.*)$/i;
+const BOT_IDENTITY_TITLE_EN_SHORT_RE =
+	/^#{1,6}\s*Active\s+Bot\s+Identity\s*[：:]\s*([^()\n—\-–·:：]+?)(?:\s*[—\-–·:：]+\s*(.*))?$/i;
+
+/**
+ * 识别外部引擎（如 agy / codex）首轮注入后误当成标题的 Bot 身份头：
+ * `## 当前常驻 Bot 身份：PM（pm）` / `## Active Bot Identity: PM (pm)`
+ * 返回匹配的 Bot Profile 与清洗后的短标题（供侧栏项目列表显示头像与干净标题）。
+ */
+export function resolveBotIdentityForSessionTitle(
+	rawTitle: string,
+	profiles: readonly SubagentProfileView[],
+): { profile: SubagentProfileView | null; displayTitle: string } | null {
+	const trimmed = rawTitle.trim();
+	const fullMatch = BOT_IDENTITY_TITLE_ZH_RE.exec(trimmed) ?? BOT_IDENTITY_TITLE_EN_RE.exec(trimmed);
+	const shortMatch = fullMatch
+		? null
+		: (BOT_IDENTITY_TITLE_ZH_SHORT_RE.exec(trimmed) ?? BOT_IDENTITY_TITLE_EN_SHORT_RE.exec(trimmed));
+	const match = fullMatch ?? shortMatch;
+	if (!match) return null;
+	const rawLabel = (match[1] ?? "").trim();
+	const rawId = fullMatch ? (match[2] ?? "").trim() : "";
+	const rest = (fullMatch ? (match[3] ?? "") : (match[2] ?? "")).trim();
+	const idLower = rawId.toLowerCase();
+	const labelLower = rawLabel.toLowerCase();
+	const profile =
+		profiles.find(
+			(p) => (idLower && p.id.toLowerCase() === idLower) || (labelLower && p.label.toLowerCase() === labelLower),
+		) ?? null;
+	const displayTitle = rest || profile?.label || rawLabel || rawId || trimmed;
+	return { profile, displayTitle };
+}

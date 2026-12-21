@@ -595,6 +595,23 @@ export function clearHandoff(conversationId: string): void {
 	send({ id: `req-${++seq}`, type: "clear_handoff", payload: { conversationId } });
 }
 
+/** 群聊挂起 / 单步交棒状态控制：继续让目标成员接手，或取消挂起 / 结束本轮 */
+export function groupControl(
+	conversationId: string,
+	action: "continue_handoff" | "dismiss",
+	sourceMessageId?: string,
+): void {
+	send({
+		id: `req-${++seq}`,
+		type: "group_control",
+		payload: {
+			conversationId,
+			action,
+			...(sourceMessageId ? { sourceMessageId } : {}),
+		},
+	});
+}
+
 /** 关闭临时对话：内存里的内容直接丢弃（它没有磁盘文件，关掉就真没了） */
 export function closeEphemeral(conversationId: string): void {
 	send({ id: `req-${++seq}`, type: "close_ephemeral", payload: { conversationId } });

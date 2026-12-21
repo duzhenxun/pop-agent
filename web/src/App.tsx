@@ -112,6 +112,7 @@ import { BotGroupWelcome, BotWelcome } from "./bots/BotWelcome.tsx";
 import { BotGroupIdentityBar, BotIdentityBar } from "./bots/BotIdentityBar.tsx";
 import { BotEditorModal } from "./bots/BotEditorModal.tsx";
 import { BotGroupModal } from "./bots/BotGroupModal.tsx";
+import { GroupControlBanner } from "./bots/GroupControlBanner.tsx";
 import { appendBotMention } from "./bots/mentions.ts";
 import type { BotGroupSpec, PiSessionSummary, SubagentProfileView } from "./types.ts";
 import { type DroppedFileHint } from "./file-drop-actions.ts";
@@ -3209,6 +3210,13 @@ export function App() {
 									notices={snapshot?.notices ?? []}
 									activeConversationId={snapshot?.active.conversationId ?? null}
 								/>
+								{!newSession && activeGroupContext ? (
+									<GroupControlBanner
+										conversationId={activeGroupContext.convId}
+										queueView={activeGroupContext.queueView}
+										members={activeGroupContext.members}
+									/>
+								) : null}
 								{/* 跨引擎分叉出来、还没发第一条消息：说清楚「发第一句时会带上什么」，并给一个反悔的口子 */}
 								{!newSession && snapshot?.pendingHandoff && snapshot.active.conversationId ? (
 									<div className="ephemeral-banner handoff-banner">

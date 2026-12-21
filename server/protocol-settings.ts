@@ -27,6 +27,9 @@ export type BotAvatar =
 /** V2 群聊预留：群内无人 @ 时的发言调度模式 */
 export type BotGroupDispatchMode = "mention" | "router" | "all" | "relay";
 
+/** 群聊交棒执行方式：auto = 满足跳数上限时自动接力；step = 每次交棒停在底部等用户点「继续」 */
+export type BotGroupRelayMode = "auto" | "step";
+
 /** V2 群聊预留：一个多 Bot 协作群的配置 */
 export type BotGroupSpec = {
 	id: string;
@@ -34,6 +37,7 @@ export type BotGroupSpec = {
 	description?: string;
 	memberBotIds: string[];
 	dispatchMode: BotGroupDispatchMode;
+	relayMode?: BotGroupRelayMode;
 	maxHops?: number;
 	workspaceMode?: BotWorkspaceMode;
 	workspace?: string;

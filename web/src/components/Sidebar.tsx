@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { buildBotSidebarData } from "../bots/groups.ts";
+import { buildBotSidebarData, resolveBotIdentityForSessionTitle } from "../bots/groups.ts";
 import { normalizeCwd } from "../path-utils.ts";
 import { buildProjectGroups } from "../project-groups.ts";
 import { useAppSelector } from "../store.ts";
@@ -21,7 +21,7 @@ import {
 	suggestSessionTitle,
 	switchConversation,
 } from "../ws.ts";
-import { SidebarBots } from "../bots/SidebarBots.tsx";
+import { BotAvatarBadge, BotGroupAvatar, SidebarBots } from "../bots/SidebarBots.tsx";
 import { ArchivedEntryRow } from "./ArchivedEntryRow.tsx";
 import { ArchivedSessions } from "./ArchivedSessions.tsx";
 import { SessionBatchMenu } from "./SessionBatchMenu.tsx";
@@ -823,17 +823,48 @@ function SidebarInner({
 			groupId?: string;
 			isBotPrimary?: boolean;
 		} = {},
-	) => (
+	) => {
+		const rawTitle = titleOf(session) || "";
+		const isRunning = runningIds.includes(session.id);
+		const insideBotSection = Boolean(options.botId || options.groupId);
+		const mappedBot = botData.botBySessionId.get(session.id) ?? null;
+		const mappedGroup = botData.groupBySessionId.get(session.id) ?? null;
+		const inferredBot = resolveBotIdentityForSessionTitle(rawTitle, subagentProfilesFromStore ?? []);
+		const matchedBot = mappedBot ?? inferredBot?.profile ?? null;
+		const displayTitle = inferredBot?.displayTitle || rawTitle || t("（无标题）", "(untitled)");
+		const leadingAvatar = insideBotSection
+			? undefined
+			: matchedBot
+				? (
+						<span className="pi-row-avatar-tip" title={matchedBot.label}>
+							<BotAvatarBadge profile={matchedBot} size={16} running={isRunning} />
+						</span>
+					)
+				: mappedGroup
+					? (
+							<span className="pi-row-avatar-tip" title={mappedGroup.name}>
+								<BotGroupAvatar
+									members={mappedGroup.memberBotIds
+										.map((id) => (subagentProfilesFromStore ?? []).find((p) => p.id === id))
+										.filter((p): p is SubagentProfileView => p !== undefined)}
+									size={16}
+									running={isRunning}
+								/>
+							</span>
+						)
+					: undefined;
+		return (
 		<SessionRow
 			key={session.id}
 			session={session}
 			active={session.id === activeId}
 			selected={selectedIds.includes(session.id)}
-			running={runningIds.includes(session.id)}
+			running={isRunning}
 			unseen={unseen[session.id] !== undefined}
-			title={titleOf(session) || t("（无标题）", "(untitled)")}
+			title={displayTitle}
 			pinned={sessionPrefs.pinned.includes(session.id)}
 			botPrimaryBadge={options.isBotPrimary === true}
+			leadingAvatar={leadingAvatar}
 			menuPoint={sessionMenu?.id === session.id ? sessionMenu.point : null}
 			onOpenMenu={(point) => {
 				// 右键落在「已经选中且不止一条」上 = 想动这一批 → 批量菜单（见 SessionBatchMenu）
@@ -958,7 +989,8 @@ function SidebarInner({
 				return { ...asTarget, onDrop: () => dropOnProjectSession(project, session.id) };
 			})()}
 		/>
-	);
+		);
+	};
 
 	return (
 		<aside className="sidebar">

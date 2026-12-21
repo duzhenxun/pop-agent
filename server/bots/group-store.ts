@@ -10,7 +10,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
-import type { PiSessionSummary, UiMessage } from "../protocol.js";
+import type { GroupTurnQueueView, PiSessionSummary, UiMessage } from "../protocol.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9._-]{1,120}$/;
@@ -27,11 +27,14 @@ export type GroupSessionHeader = {
 type GroupLine =
 	| { type: "header"; header: GroupSessionHeader }
 	| { type: "message"; message: UiMessage }
-	| { type: "meta"; title?: string; updatedAt: number };
+	| { type: "meta"; title?: string; updatedAt: number }
+	| { type: "control"; control: GroupTurnQueueView | null; updatedAt: number };
 
 export type BotGroupStore = {
 	create(input: { id: string; groupId: string; title: string; workspace: string; now: number }): GroupSessionHeader;
 	appendMessage(sessionId: string, message: UiMessage, updatedAt?: number): void;
+	setPendingControl(sessionId: string, control: GroupTurnQueueView | null, updatedAt?: number): void;
+	getPendingControl(sessionId: string): GroupTurnQueueView | null;
 	rename(sessionId: string, title: string, updatedAt?: number): boolean;
 	delete(sessionId: string, purge?: boolean): boolean;
 	has(sessionId: string): boolean;
@@ -53,15 +56,18 @@ export function createBotGroupStore(dataDir: string): BotGroupStore {
 		return join(root, `${clean}.jsonl`);
 	};
 
-	const parseFile = (path: string): { header: GroupSessionHeader | null; messages: UiMessage[] } => {
-		if (!existsSync(path)) return { header: null, messages: [] };
+	const parseFile = (
+		path: string,
+	): { header: GroupSessionHeader | null; messages: UiMessage[]; pendingControl: GroupTurnQueueView | null } => {
+		if (!existsSync(path)) return { header: null, messages: [], pendingControl: null };
 		let raw: string;
 		try {
 			raw = readFileSync(path, "utf8");
 		} catch {
-			return { header: null, messages: [] };
+			return { header: null, messages: [], pendingControl: null };
 		}
 		let header: GroupSessionHeader | null = null;
+		let pendingControl: GroupTurnQueueView | null = null;
 		const byId = new Map<string, UiMessage>();
 		for (const line of raw.split("\n")) {
 			const trimmed = line.trim();
@@ -73,6 +79,8 @@ export function createBotGroupStore(dataDir: string): BotGroupStore {
 				} else if (entry.type === "meta" && header) {
 					if (typeof entry.title === "string" && entry.title.trim() !== "") header.title = entry.title.trim();
 					if (typeof entry.updatedAt === "number") header.updatedAt = Math.max(header.updatedAt, entry.updatedAt);
+				} else if (entry.type === "control") {
+					pendingControl = entry.control ?? null;
 				} else if (entry.type === "message" && entry.message?.id) {
 					byId.set(entry.message.id, entry.message);
 					if (header) {
@@ -84,7 +92,7 @@ export function createBotGroupStore(dataDir: string): BotGroupStore {
 				// 跳过损坏行（ADR-0005：坏行不致命）
 			}
 		}
-		return { header, messages: [...byId.values()] };
+		return { header, messages: [...byId.values()], pendingControl };
 	};
 
 	return {
@@ -114,6 +122,19 @@ export function createBotGroupStore(dataDir: string): BotGroupStore {
 				const meta: GroupLine = { type: "meta", updatedAt };
 				appendFileSync(path, `${JSON.stringify(meta)}\n`, { mode: 0o600 });
 			}
+		},
+
+		setPendingControl(sessionId, control, updatedAt = Date.now()) {
+			const path = fileOf(sessionId);
+			if (!path || !existsSync(path)) return;
+			const line: GroupLine = { type: "control", control, updatedAt };
+			appendFileSync(path, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+		},
+
+		getPendingControl(sessionId) {
+			const path = fileOf(sessionId);
+			if (!path) return null;
+			return parseFile(path).pendingControl;
 		},
 
 		rename(sessionId, title, updatedAt = Date.now()) {

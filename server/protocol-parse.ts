@@ -27,6 +27,7 @@ export const REQUEST_TYPES = [
 	"persist_conversation",
 	"close_ephemeral",
 	"clear_handoff",
+	"group_control",
 	"fork_session",
 	"switch_conversation",
 	"move_session",
@@ -189,6 +190,24 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		const conversationId =
 			isRecord(raw.payload) && nonEmptyString(raw.payload.conversationId) ? raw.payload.conversationId : "";
 		return conversationId === "" ? null : { id, type: "clear_handoff", payload: { conversationId } };
+	}
+
+	if (type === "group_control") {
+		if (!isRecord(raw.payload) || !nonEmptyString(raw.payload.conversationId)) return null;
+		const action = raw.payload.action;
+		if (action !== "continue_handoff" && action !== "dismiss") return null;
+		const sourceMessageId = nonEmptyString(raw.payload.sourceMessageId)
+			? raw.payload.sourceMessageId.trim()
+			: undefined;
+		return {
+			id,
+			type: "group_control",
+			payload: {
+				conversationId: raw.payload.conversationId.trim(),
+				action,
+				...(sourceMessageId ? { sourceMessageId } : {}),
+			},
+		};
 	}
 
 	if (type === "fork_session") {

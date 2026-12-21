@@ -1444,6 +1444,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			}
 			pushSnapshot();
 		},
+		groupControl: async (conversationId, action, sourceMessageId) => {
+			if (!groupDispatcher) {
+				return { ok: false, error: { code: "group.unavailable", message: "当前服务端未启用群聊调度" } };
+			}
+			return groupDispatcher.control(conversationId, action, sourceMessageId);
+		},
 		readMessagesForHandoff: async (conversationId) => {
 			const inMemory = state.messages[conversationId];
 			if (inMemory && inMemory.length > 0) return inMemory;
@@ -1480,6 +1486,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		deleteSession: async (conversationId, deleteOptions) => {
 			if (options.botGroupStore && isGroupSession(conversationId)) {
 				await groupDispatcher?.interrupt(conversationId);
+				if (state.groupTurnQueue[conversationId]) {
+					const nextQueue = { ...state.groupTurnQueue };
+					delete nextQueue[conversationId];
+					state.groupTurnQueue = nextQueue;
+				}
 				options.botGroupStore.delete(conversationId, deleteOptions?.purge === true);
 				discardConversation(conversationId);
 				const cur = state.settings.botPrefs ?? emptyBotPrefs();
@@ -1603,6 +1614,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				}
 				if (!state.messages[conversationId]) {
 					state.messages[conversationId] = options.botGroupStore.readMessages(conversationId);
+				}
+				if (!state.groupTurnQueue[conversationId]) {
+					const pendingControl = options.botGroupStore.getPendingControl(conversationId);
+					if (pendingControl) {
+						state.groupTurnQueue = { ...state.groupTurnQueue, [conversationId]: pendingControl };
+					}
 				}
 				if (!state.conversations.some((item) => item.id === conversationId)) {
 					state.conversations = [

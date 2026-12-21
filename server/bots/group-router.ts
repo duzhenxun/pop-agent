@@ -12,6 +12,7 @@ const ROUTER_TIMEOUT_MS = 4000;
 const ROUTER_SYSTEM = [
 	"You are a lightweight message router for a multi-bot group chat.",
 	"Select 1 to 2 bot IDs from the provided member list that are best suited to answer the user's message.",
+	"IMPORTANT: If the user's message is vague, incomplete, or missing critical inputs (e.g. missing requirements/Wiki URL, scope, or confirmation), select ONLY 1 entry bot (such as PM / product analyst) to clarify first instead of picking 2 bots.",
 	"Pay attention to each member's tools: if the user asks to fetch a URL/Wiki, run a skill/command, or modify code, prefer members whose tools include bash / edit / write.",
 	"Return ONLY a strict JSON array of bot ID strings, e.g. [\"backend\", \"security\"]. No markdown, no explanation.",
 ].join("\n");

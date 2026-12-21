@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { PiSessionSummary } from "../types.ts";
 import type { MenuPoint } from "./ProjectMenuPopover.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
@@ -39,6 +39,7 @@ export function SessionRow({
 	title,
 	pinned,
 	botPrimaryBadge = false,
+	leadingAvatar,
 	selected = false,
 	menuPoint,
 	onOpenMenu,
@@ -75,6 +76,8 @@ export function SessionRow({
 	pinned: boolean;
 	/** 是否为所属 Bot 的常驻主对话（行首展示小星标） */
 	botPrimaryBadge?: boolean;
+	/** 会话行首头像（项目列表/置顶列表里的 Bot 或群聊会话显示对应头像） */
+	leadingAvatar?: ReactNode;
 	/** 多选中的一条（Shift 连选 / Ctrl·⌘ 加减选出来的那一批）：只换样式，不加交互 */
 	selected?: boolean;
 	/** 非空时菜单就浮在这个位置（右键点出来的地方） */
@@ -274,12 +277,13 @@ export function SessionRow({
 			>
 				<button
 					type="button"
-					className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}`}
+					className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}${leadingAvatar ? " pi-row-has-avatar" : ""}`}
 					onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
 					/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
 					 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
 					 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
 				>
+					{leadingAvatar ? <span className="pi-row-avatar">{leadingAvatar}</span> : null}
 					{editing ? (
 						<input
 							ref={inputRef}

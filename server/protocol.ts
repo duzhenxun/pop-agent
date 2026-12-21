@@ -275,6 +275,7 @@ export type {
 	AppearanceView,
 	BotAvatar,
 	BotGroupDispatchMode,
+	BotGroupRelayMode,
 	BotGroupSpec,
 	BotPrefs,
 	BotWorkspaceMode,
@@ -651,12 +652,20 @@ export type BackgroundTaskView = {
 	logLines: number;
 };
 
-/** 群聊多 Bot 调度中的实时发言队列视图（前端身份栏展示「当前发言 + 待发言 + 接力跳数」） */
+/** 群聊调度状态：运行中 / 挂起等待用户补充 / 等待用户确认交棒 / 已停止 */
+export type GroupTurnQueueState = "running" | "wait_user" | "handoff" | "stopped";
+
+/** 群聊多 Bot 调度中的实时发言队列与挂起状态视图 */
 export type GroupTurnQueueView = {
+	state?: GroupTurnQueueState;
 	currentBotId: string;
 	queuedBotIds: string[];
 	hop: number;
 	maxHops: number;
+	pausedBotId?: string;
+	nextBotId?: string;
+	reason?: string;
+	sourceMessageId?: string;
 };
 
 export type Snapshot = {
@@ -1150,6 +1159,7 @@ export type ClientRequest =
 	| PersistConversationRequest
 	| CloseEphemeralRequest
 	| ClearHandoffRequest
+	| GroupControlRequest
 	| ForkSessionRequest
 	| SwitchConversationRequest
 	| MoveSessionRequest
@@ -1215,6 +1225,13 @@ type ClearHandoffRequest = {
 	id: string;
 	type: "clear_handoff";
 	payload: { conversationId: string };
+};
+
+/** 群聊挂起 / 单步交棒状态控制：继续让下一位接手，或取消挂起 / 结束本轮 */
+type GroupControlRequest = {
+	id: string;
+	type: "group_control";
+	payload: { conversationId: string; action: "continue_handoff" | "dismiss"; sourceMessageId?: string };
 };
 
 /**

@@ -1383,3 +1383,19 @@
 		max-width: none;
 	}
 }
+
+.bot-group-control-banner {
+	flex-wrap: nowrap;
+}
+
+.bot-group-control-banner.is-wait-user {
+	border-color: color-mix(in srgb, var(--warn, #d97706) 40%, transparent);
+	background: color-mix(in srgb, var(--warn, #d97706) 9%, transparent);
+	color: color-mix(in srgb, var(--warn, #d97706) 82%, var(--text));
+}
+
+.bot-group-control-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

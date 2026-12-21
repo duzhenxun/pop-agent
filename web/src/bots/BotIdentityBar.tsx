@@ -11,7 +11,13 @@
  * 不给顶栏增加宽度。
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import type { BotGroupDispatchMode, BotGroupSpec, GroupTurnQueueView, SubagentProfileView } from "../types.ts";
+import type {
+	BotGroupDispatchMode,
+	BotGroupRelayMode,
+	BotGroupSpec,
+	GroupTurnQueueView,
+	SubagentProfileView,
+} from "../types.ts";
 import { useT } from "../use-language.ts";
 import { useWorktrees } from "../use-worktrees.ts";
 import { saveBotGroup } from "../ws.ts";
@@ -226,13 +232,15 @@ export function BotGroupIdentityBar({
 	const wt = useWorktrees(workspace);
 	const wtBranch = wt.currentWorktree?.detached ? "detached" : (wt.currentWorktree?.branch ?? "");
 	const labelOf = (id: string) => members.find((m) => m.id === id)?.label ?? id;
+	const isRunning = queueView !== null && (!queueView.state || queueView.state === "running");
+	const activeQueue = isRunning ? queueView : null;
 
 	return (
 		<BotBarShell
 			className="bot-group-identity-bar"
 			tip={t("点击展开群聊操作", "Click to open group actions")}
 			brake={
-				queueView ? (
+				activeQueue ? (
 					<button
 						type="button"
 						className="bot-stop-all-btn bot-stop-mini bot-bar-brake"
@@ -248,12 +256,12 @@ export function BotGroupIdentityBar({
 			}
 			capsule={
 				<>
-					<BotGroupAvatar members={members} size={16} running={queueView !== null} />
+					<BotGroupAvatar members={members} size={16} running={isRunning} />
 					<span className="bot-bar-name">{group.name}</span>
-					{queueView ? (
+					{activeQueue ? (
 						<>
 							<span className="bot-status-dot is-running" aria-hidden="true" />
-							<span className="bot-bar-speaking">{labelOf(queueView.currentBotId)}</span>
+							<span className="bot-bar-speaking">{labelOf(activeQueue.currentBotId)}</span>
 						</>
 					) : null}
 				</>
@@ -262,7 +270,7 @@ export function BotGroupIdentityBar({
 			{(close) => (
 				<>
 					<div className="bot-pop-head">
-						<BotGroupAvatar members={members} size={20} running={queueView !== null} />
+						<BotGroupAvatar members={members} size={20} running={isRunning} />
 						<span className="bot-pop-name">{group.name}</span>
 						<span className={`bot-identity-tag${isPrimary ? " is-primary" : ""}`}>
 							{isPrimary ? t("主群聊", "Main group") : t("群议题", "Group topic")}
@@ -288,7 +296,7 @@ export function BotGroupIdentityBar({
 
 					<div className="bot-group-members-strip" aria-label={t("点击成员 @ 提及", "Click member to @mention")}>
 						{members.map((member) => {
-							const speaking = queueView?.currentBotId === member.id;
+							const speaking = activeQueue?.currentBotId === member.id;
 							return (
 								<button
 									key={member.id}
@@ -321,6 +329,20 @@ export function BotGroupIdentityBar({
 							<option value="all">{t("全员表态", "All members")}</option>
 							<option value="relay">{t("流水线接力", "Relay")}</option>
 						</select>
+						<select
+							className="bot-mode-select"
+							value={group.relayMode ?? "auto"}
+							title={t(
+								"交棒执行方式：运行中切换将在当前 Bot 结束后生效",
+								"Handoff mode: switching mid-turn applies after the current bot finishes",
+							)}
+							onChange={(event) => {
+								saveBotGroup({ ...group, relayMode: event.target.value as BotGroupRelayMode });
+							}}
+						>
+							<option value="auto">{t("自动接力", "Auto relay")}</option>
+							<option value="step">{t("单步确认", "Step confirm")}</option>
+						</select>
 						<button
 							type="button"
 							className="bot-identity-btn"
@@ -343,16 +365,16 @@ export function BotGroupIdentityBar({
 						</button>
 					</div>
 
-					{queueView ? (
+					{activeQueue ? (
 						<div className="bot-group-queue-bar">
 							<span className="bot-status-dot is-running" aria-hidden="true" />
 							<span className="bot-queue-text">
-								<strong>{labelOf(queueView.currentBotId)}</strong> {t("回复中…", "replying…")}
-								{queueView.queuedBotIds.length > 0
-									? ` · ${t("待发言", "Next")}: ${queueView.queuedBotIds.map(labelOf).join(" → ")}`
+								<strong>{labelOf(activeQueue.currentBotId)}</strong> {t("回复中…", "replying…")}
+								{activeQueue.queuedBotIds.length > 0
+									? ` · ${t("待发言", "Next")}: ${activeQueue.queuedBotIds.map(labelOf).join(" → ")}`
 									: ""}
-								{queueView.maxHops > 0 && queueView.hop > 0
-									? ` · ${t(`接力 ${queueView.hop}/${queueView.maxHops}`, `Hop ${queueView.hop}/${queueView.maxHops}`)}`
+								{activeQueue.maxHops > 0 && activeQueue.hop > 0
+									? ` · ${t(`接力 ${activeQueue.hop}/${activeQueue.maxHops}`, `Hop ${activeQueue.hop}/${activeQueue.maxHops}`)}`
 									: ""}
 							</span>
 							<button

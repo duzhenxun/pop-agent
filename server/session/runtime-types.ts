@@ -94,6 +94,12 @@ export type Runtime = {
 	pendingHandoffOf(conversationId: string): PendingHandoff | null;
 	/** 丢掉待注入的交接上下文（用户点「不带了」） */
 	clearPendingHandoff(conversationId: string): void;
+	/** 多 Bot 群聊挂起 / 单步交棒确认控制 */
+	groupControl(
+		conversationId: string,
+		action: "continue_handoff" | "dismiss",
+		sourceMessageId?: string,
+	): Promise<Result>;
 	/**
 	 * 跨引擎分叉读源会话：**完整**的界面消息（内存里有就用内存的 —— 临时会话只有这一份；
 	 * 没有就先打开会话、从引擎读回）。打不开返回 null。

@@ -802,6 +802,19 @@
 		color 0.12s ease;
 }
 
+.pi-row.pi-row-has-avatar {
+	align-items: center;
+}
+
+.pi-row-avatar,
+.pi-row-avatar-tip {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	line-height: 0;
+}
+
 .pi-row-title {
 	flex: 1 1 auto;
 	min-width: 0;
