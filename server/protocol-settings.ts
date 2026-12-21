@@ -18,7 +18,7 @@ export type SessionPrefs = {
 	commander?: string[];
 };
 
-export type BotWorkspaceMode = "follow_active" | "fixed" | "none";
+export type BotWorkspaceMode = "follow_active" | "fixed" | "worktree" | "none";
 
 export type BotAvatar =
 	| { kind: "botface"; shape: string; color?: string }
@@ -199,6 +199,15 @@ export type ClientPrefsView = {
 	shortcuts?: Record<string, string | null>;
 };
 
+export type WorktreeAutoMode = "smart" | "always" | "off";
+
+export interface WorktreePrefs {
+	autoMode: WorktreeAutoMode;
+	subagentAutoIsolate: boolean;
+	autoGc: boolean;
+	deleteMergedBranch: boolean;
+}
+
 export type SettingsView = {
 	quickPhrases: QuickPhrase[];
 	/** @deprecated 仅老客户端兼容 / 一次性回落用，真正的显隐在本机偏好（见 `web/src/ui-prefs.ts`） */
@@ -237,4 +246,6 @@ export type SettingsView = {
 	clientPrefs?: ClientPrefsView | null;
 	/** 浏览器当前界面语言的轻量同步副本（供服务端提示词与子代理角色命名按语言自适应；不触碰 clientPrefs.rev） */
 	uiLanguage?: "zh" | "en";
+	/** 全局 Git Worktree 偏好（自动隔离 / 子代理隔离 / 自动回收 / 删除已合并分支） */
+	worktreePrefs?: WorktreePrefs;
 };

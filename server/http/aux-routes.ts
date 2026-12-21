@@ -23,6 +23,7 @@ import { registerProjectActions, registerTerminalRoutes } from "../terminal/term
 import { registerDirRoutes } from "../files/dir-routes.js";
 import { registerPickPathRoutes } from "../files/pick-path-routes.js";
 import { registerFileRoutes } from "../files/files-routes.js";
+import { registerWorktreeRoutes } from "../files/worktree-routes.js";
 import { registerSessionRoutes, type SessionDeleteResult } from "../sessions/session-routes.js";
 import type { PushStore } from "../push/push.js";
 import type { MobilePushStore } from "../push/mobile-push.js";
@@ -49,6 +50,8 @@ export function registerAuxRoutes(
 		engineProviderRegistry?: EngineProviderRegistry;
 		onReloadEngine?: (engine: string) => Promise<void>;
 		workspaceOf: () => string | null;
+		/** 当前活跃运行或打开中的会话工作区集合（给 worktree 删除/清理保护用） */
+		activeWorkspaces?: () => ReadonlySet<string>;
 		projects: () => import("../protocol.js").PiProject[];
 		/** 删会话：引擎原生删除 or 文件改名（`purge` 为真时真删），由 runtime 决定 */
 		deleteSession: (id: string, options?: { purge?: boolean }) => Promise<SessionDeleteResult>;
@@ -158,6 +161,11 @@ export function registerAuxRoutes(
 	registerFileRoutes(app, {
 		workspaceOf: options.workspaceOf,
 		extraRoots: () => (options.projects?.() ?? []).map((item) => item.cwd),
+	});
+	registerWorktreeRoutes(app, {
+		workspaceOf: options.workspaceOf,
+		...(options.activeWorkspaces ? { activeWorkspaces: options.activeWorkspaces } : {}),
+		log: options.log,
 	});
 	const terminal = registerTerminalRoutes(app, { workspaceOf: options.workspaceOf });
 	registerProjectActions(app, { workspaceOf: options.workspaceOf });

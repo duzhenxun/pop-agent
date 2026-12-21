@@ -6,12 +6,55 @@
  *   2. 在 opener 里登记（立刻可切、可发消息，不必等扫描回来）；
  *   3. 在内存里补一条会话元数据（侧栏立刻可见；扫描回来后以磁盘为准）。
  */
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type { EnginePort } from "../engine/port.js";
+import {
+	createWorktree,
+	resolveMainRepoRoot,
+	runWorktreeGit,
+	sanitizeBranchName,
+	sanitizeWorktreeSlug,
+} from "../files/worktree.js";
+import { defaultWorktreeStore, type WorktreeRecord } from "../files/worktree-store.js";
 import type { ConversationMeta, UiMessage } from "../protocol.js";
+import type { WorktreePrefs } from "../protocol-settings.js";
 import type { SubagentProfileSpec } from "../subagents/profile-store.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 import type { PiSessionOpener } from "./pi-opener.js";
+import { DEFAULT_WORKTREE_PREFS } from "./settings.js";
+
+/** 只读检查仓库是否存在未提交变更（禁用 optional lock，短超时，失败不触发误判） */
+async function isDirDirty(dir: string): Promise<boolean> {
+	const res = await runWorktreeGit({
+		cwd: dir,
+		args: ["status", "--porcelain"],
+		readOnly: true,
+		timeoutMs: 2500,
+	});
+	if (!res.ok) return false;
+	return res.stdout.trim() !== "";
+}
+
+/** 判断目录是否已经是用户显式选定的 linked worktree（避免在 worktree 内重复嵌套创建） */
+function isLinkedWorktreePath(targetPath: string): boolean {
+	const canonical = canonicalCwd(targetPath);
+	if (canonical === "") return false;
+	try {
+		if (defaultWorktreeStore().getRecord(canonical) !== null) return true;
+	} catch {
+		// 忽略注册表读取异常，继续通过 .git 文件判断
+	}
+	try {
+		const dotGit = join(canonical, ".git");
+		if (!statSync(dotGit).isFile()) return false;
+		const content = readFileSync(dotGit, "utf8").trim();
+		return /^gitdir:\s+.+[\\/]worktrees[\\/]/i.test(content);
+	} catch {
+		return false;
+	}
+}
 
 type ConversationFactory = {
 	/** workspace = 在哪个项目下新建（不传则继承当前会话/当前工作区） */
@@ -82,6 +125,12 @@ export function createConversationFactory(options: {
 	}) => void;
 	/** 新会话就绪后回调（runtime 用它拉模型列表） */
 	onReady?: (conversationId: string) => Promise<void> | void;
+	/** 全局 Worktree 自动隔离偏好（缺省 DEFAULT_WORKTREE_PREFS） */
+	worktreePrefs?: () => WorktreePrefs;
+	/** 跨引擎检查指定主仓路径是否正被其它运行中会话占用 */
+	isWorkspaceRunning?: (mainCheckoutPath: string, excludeConversationId?: string) => boolean;
+	/** 运行时日志（worktree 创建/回落日志用） */
+	log?: (message: string, ctx?: Record<string, unknown>) => void;
 }): ConversationFactory {
 	return {
 		async create(seedText: string, workspaceOverride?: string, seed?: ConversationSeed) {
@@ -93,15 +142,132 @@ export function createConversationFactory(options: {
 			const previousWorkspace = state.activeId
 				? state.conversations.find((item) => item.id === state.activeId)?.workspace
 				: undefined;
-			// 优先级：显式指定 > Bot 固定目录 / none 策略 > 当前会话目录 > 当前工作区
-			const botWorkspace =
-				botProfile?.workspaceMode === "fixed" && botProfile.workspace
-					? botProfile.workspace
-					: botProfile?.workspaceMode === "none"
-						? homedir()
-						: undefined;
-			const rawWorkspace = workspaceOverride ?? botWorkspace ?? previousWorkspace ?? state.files?.root ?? state.workspace;
-			const workspace = canonicalCwd(rawWorkspace);
+			let workspace: string;
+			let createdWorktreeRecord: WorktreeRecord | null = null;
+			if (seed?.botId && botProfile?.workspaceMode === "worktree" && !seed.fork) {
+				if (workspaceOverride && isLinkedWorktreePath(workspaceOverride)) {
+					workspace = canonicalCwd(workspaceOverride);
+				} else {
+					const baseRepo =
+						botProfile.workspace?.trim() ||
+						workspaceOverride?.trim() ||
+						previousWorkspace ||
+						state.files?.root ||
+						state.workspace;
+					const shortId = planned.slice(0, 8);
+					const safeBotBranch = sanitizeBranchName(botProfile.id) || "bot";
+					const wtResult = await createWorktree({
+						repoPath: baseRepo,
+						slug: `${botProfile.id}-${shortId}`,
+						branch: `bot/${safeBotBranch}/${shortId}`,
+						ownerType: "bot",
+						ownerBotId: botProfile.id,
+						ownerConversationId: planned,
+					});
+					if (wtResult.ok) {
+						workspace = canonicalCwd(wtResult.worktree.path);
+						createdWorktreeRecord = wtResult.record;
+					} else {
+						const warnMessage = `Bot「${botProfile.id}」创建隔离 worktree 失败（${wtResult.code}），已回落到原目录：${wtResult.message}`;
+						if (options.log) {
+							options.log(warnMessage, { botId: botProfile.id, baseRepo, code: wtResult.code });
+						} else {
+							console.warn(warnMessage);
+						}
+						workspace = canonicalCwd(baseRepo);
+					}
+				}
+			} else {
+				// 优先级：显式指定 > Bot 固定目录 / none 策略 > 当前会话目录 > 当前工作区
+				const botWorkspace =
+					botProfile?.workspaceMode === "fixed" && botProfile.workspace
+						? botProfile.workspace
+						: botProfile?.workspaceMode === "none"
+							? homedir()
+							: undefined;
+				const rawWorkspace = workspaceOverride ?? botWorkspace ?? previousWorkspace ?? state.files?.root ?? state.workspace;
+				const canonicalTarget = canonicalCwd(rawWorkspace);
+				workspace = canonicalTarget;
+
+				// 普通新会话的自动 Worktree 隔离（fork / ephemeral / Bot / 嵌套 worktree 均不自动创建）
+				const prefs = options.worktreePrefs?.() ?? DEFAULT_WORKTREE_PREFS;
+				if (
+					!seed?.fork &&
+					!ephemeral &&
+					!seed?.botId &&
+					!seed?.groupId &&
+					prefs.autoMode !== "off" &&
+					canonicalTarget !== "" &&
+					!isLinkedWorktreePath(canonicalTarget)
+				) {
+					try {
+						const mainRepoRoot = await resolveMainRepoRoot(canonicalTarget);
+						const isMainCheckout = mainRepoRoot !== null && canonicalCwd(mainRepoRoot) === canonicalTarget;
+						if (isMainCheckout && mainRepoRoot !== null) {
+							let autoIsolateReason: "busy" | "dirty" | "always" | null = null;
+							if (prefs.autoMode === "always") {
+								autoIsolateReason = "always";
+							} else if (prefs.autoMode === "smart") {
+								if (options.isWorkspaceRunning?.(mainRepoRoot, planned)) {
+									autoIsolateReason = "busy";
+								} else if (await isDirDirty(mainRepoRoot)) {
+									autoIsolateReason = "dirty";
+								}
+							}
+							if (autoIsolateReason !== null) {
+								const rawShortId = planned.slice(0, 8);
+								const slugId = sanitizeWorktreeSlug(rawShortId) || "session";
+								const branchId = sanitizeBranchName(rawShortId) || slugId;
+								const branch = `auto/${branchId}`;
+								const wtResult = await createWorktree({
+									repoPath: mainRepoRoot,
+									slug: `auto-${slugId}`,
+									branch,
+									ownerType: "session",
+									ownerConversationId: planned,
+								});
+								if (wtResult.ok) {
+									workspace = canonicalCwd(wtResult.worktree.path);
+									createdWorktreeRecord = wtResult.record;
+									const infoMessage = `[worktree] auto-isolated conversation ${planned} -> ${workspace} (${wtResult.record.branch}) reason=${autoIsolateReason}`;
+									if (options.log) {
+										options.log(infoMessage, {
+											conversationId: planned,
+											worktreePath: workspace,
+											branch: wtResult.record.branch,
+											reason: autoIsolateReason,
+										});
+									} else {
+										console.info(infoMessage);
+									}
+								} else {
+									const warnMessage = `[worktree] auto-isolate failed for conversation ${planned} (${wtResult.code}), falling back to ${canonicalTarget}: ${wtResult.message}`;
+									if (options.log) {
+										options.log(warnMessage, {
+											conversationId: planned,
+											baseRepo: mainRepoRoot,
+											code: wtResult.code,
+											reason: autoIsolateReason,
+										});
+									} else {
+										console.warn(warnMessage);
+									}
+									workspace = canonicalTarget;
+								}
+							}
+						}
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						const warnMessage = `[worktree] auto-isolate error for conversation ${planned}, falling back to ${canonicalTarget}: ${message}`;
+						if (options.log) {
+							options.log(warnMessage, { conversationId: planned, baseRepo: canonicalTarget });
+						} else {
+							console.warn(warnMessage);
+						}
+						workspace = canonicalTarget;
+					}
+				}
+			}
 			const title =
 				seedText.replace(/\s+/g, " ").trim().slice(0, options.titleChars) ||
 				(botProfile ? `${botProfile.label}` : "新对话");
@@ -129,6 +295,13 @@ export function createConversationFactory(options: {
 			// 派生时引擎会给会话自己分配 id（pi 的 `createBranchedSession` 行为），必须改用它的：
 			// 否则内存里的会话 id 和会话文件 header 里的对不上，扫盘后侧栏会多出一条重复会话
 			const id = engineAssignedId ?? planned;
+			if (createdWorktreeRecord && id !== planned) {
+				try {
+					defaultWorktreeStore().upsertRecord({ ...createdWorktreeRecord, ownerConversationId: id });
+				} catch {
+					// 元数据更新失败不阻断会话创建
+				}
+			}
 			// 模型优先级：Bot 显式配置模型 > 项目默认模型 > 当前选中模型（派生会话不动原模型）
 			const wanted = seed?.fork
 				? null

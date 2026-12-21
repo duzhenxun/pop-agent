@@ -13,6 +13,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { BotGroupDispatchMode, BotGroupSpec, GroupTurnQueueView, SubagentProfileView } from "../types.ts";
 import { useT } from "../use-language.ts";
+import { useWorktrees } from "../use-worktrees.ts";
 import { saveBotGroup } from "../ws.ts";
 import { BotAvatarBadge, BotGroupAvatar } from "./SidebarBots.tsx";
 
@@ -116,6 +117,8 @@ export function BotIdentityBar({
 	onEdit: () => void;
 }) {
 	const t = useT();
+	const wt = useWorktrees(workspace);
+	const wtBranch = wt.currentWorktree?.detached ? "detached" : (wt.currentWorktree?.branch ?? "");
 
 	return (
 		<BotBarShell
@@ -138,6 +141,18 @@ export function BotIdentityBar({
 						{workspace ? (
 							<span className="bot-identity-cwd" title={workspace}>
 								📁 {shortFolder(workspace)}
+							</span>
+						) : null}
+						{wt.isLinkedWorktree ? (
+							<span
+								className="wt-bot-pill"
+								title={t(
+									`隔离 Worktree：${wtBranch || shortFolder(workspace)}（${workspace ?? ""}）`,
+									`Isolated worktree: ${wtBranch || shortFolder(workspace)} (${workspace ?? ""})`,
+								)}
+							>
+								<span className="wt-bot-pill-tag">WT</span>
+								{wtBranch ? <span className="wt-bot-pill-branch">{wtBranch}</span> : null}
 							</span>
 						) : null}
 					</div>
@@ -208,6 +223,8 @@ export function BotGroupIdentityBar({
 	onEdit: () => void;
 }) {
 	const t = useT();
+	const wt = useWorktrees(workspace);
+	const wtBranch = wt.currentWorktree?.detached ? "detached" : (wt.currentWorktree?.branch ?? "");
 	const labelOf = (id: string) => members.find((m) => m.id === id)?.label ?? id;
 
 	return (
@@ -253,6 +270,18 @@ export function BotGroupIdentityBar({
 						{workspace ? (
 							<span className="bot-identity-cwd" title={workspace}>
 								📁 {shortFolder(workspace)}
+							</span>
+						) : null}
+						{wt.isLinkedWorktree ? (
+							<span
+								className="wt-bot-pill"
+								title={t(
+									`隔离 Worktree：${wtBranch || shortFolder(workspace)}（${workspace ?? ""}）`,
+									`Isolated worktree: ${wtBranch || shortFolder(workspace)} (${workspace ?? ""})`,
+								)}
+							>
+								<span className="wt-bot-pill-tag">WT</span>
+								{wtBranch ? <span className="wt-bot-pill-branch">{wtBranch}</span> : null}
 							</span>
 						) : null}
 					</div>

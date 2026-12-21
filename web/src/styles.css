@@ -35,6 +35,7 @@
 @import "./styles/action-suggestions.css";
 @import "./styles/newchat.css";
 @import "./styles/new-session.css";
+@import "./styles/worktree.css";
 @import "./styles/composer-actions.css";
 @import "./styles/statusbar.css";
 @import "./styles/bottom-terminal.css"; /* 对话框下面的底部终端（BottomTerminal） */

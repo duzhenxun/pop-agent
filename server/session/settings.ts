@@ -20,6 +20,7 @@ import type {
 	QuickPhrase,
 	SessionPrefs,
 } from "../protocol.js";
+import type { WorktreeAutoMode, WorktreePrefs } from "../protocol-settings.js";
 import { canonicalCwd } from "../util/canonical-cwd.js";
 
 const SETTINGS_FILE = "settings.json";
@@ -276,7 +277,42 @@ type ClientSettings = {
 	clientPrefs?: ClientPrefsView | null;
 	/** 浏览器当前界面语言（轻量同步给服务端提示词与子代理角色命名，不改动 clientPrefs.rev） */
 	uiLanguage?: "zh" | "en";
+	/** 全局 Git Worktree 偏好（跨引擎持久化） */
+	worktreePrefs: WorktreePrefs;
 };
+
+const VALID_WORKTREE_AUTO_MODES = new Set<WorktreeAutoMode>(["smart", "always", "off"]);
+
+export const DEFAULT_WORKTREE_PREFS: WorktreePrefs = {
+	autoMode: "smart",
+	subagentAutoIsolate: true,
+	autoGc: true,
+	deleteMergedBranch: true,
+};
+
+/** 纯函数：归一化全局 Git Worktree 偏好（非法 autoMode 回落 "smart"，布尔字段缺省回落 true） */
+export function normalizeWorktreePrefs(raw: unknown): WorktreePrefs {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		return { ...DEFAULT_WORKTREE_PREFS };
+	}
+	const record = raw as Record<string, unknown>;
+	const autoMode: WorktreeAutoMode =
+		typeof record.autoMode === "string" && VALID_WORKTREE_AUTO_MODES.has(record.autoMode as WorktreeAutoMode)
+			? (record.autoMode as WorktreeAutoMode)
+			: DEFAULT_WORKTREE_PREFS.autoMode;
+	return {
+		autoMode,
+		subagentAutoIsolate:
+			typeof record.subagentAutoIsolate === "boolean"
+				? record.subagentAutoIsolate
+				: DEFAULT_WORKTREE_PREFS.subagentAutoIsolate,
+		autoGc: typeof record.autoGc === "boolean" ? record.autoGc : DEFAULT_WORKTREE_PREFS.autoGc,
+		deleteMergedBranch:
+			typeof record.deleteMergedBranch === "boolean"
+				? record.deleteMergedBranch
+				: DEFAULT_WORKTREE_PREFS.deleteMergedBranch,
+	};
+}
 
 /** 统一解析当前界面语言口径：优先显式同步的 uiLanguage，再回落到 clientPrefs.language，默认中文 */
 export function resolveUiLanguage(
@@ -454,7 +490,10 @@ function normalizeBotPrefs(input: unknown): BotPrefs {
 					? g.dispatchMode
 					: "router";
 			const workspaceMode: BotWorkspaceMode | undefined =
-				g.workspaceMode === "follow_active" || g.workspaceMode === "fixed" || g.workspaceMode === "none"
+				g.workspaceMode === "follow_active" ||
+				g.workspaceMode === "fixed" ||
+				g.workspaceMode === "worktree" ||
+				g.workspaceMode === "none"
 					? g.workspaceMode
 					: undefined;
 			const workspace =
@@ -473,7 +512,7 @@ function normalizeBotPrefs(input: unknown): BotPrefs {
 				dispatchMode,
 				...(maxHops !== undefined ? { maxHops } : {}),
 				...(workspaceMode ? { workspaceMode } : {}),
-				...(workspaceMode === "fixed" && workspace ? { workspace } : {}),
+				...((workspaceMode === "fixed" || workspaceMode === "worktree") && workspace ? { workspace } : {}),
 			});
 			if (groups.length >= 100) break;
 		}
@@ -730,6 +769,7 @@ export function defaultSettings(): ClientSettings {
 		thinkTimeoutSec: DEFAULT_THINK_TIMEOUT_SEC,
 		appearance: null,
 		clientPrefs: null,
+		worktreePrefs: { ...DEFAULT_WORKTREE_PREFS },
 	};
 }
 
@@ -886,6 +926,16 @@ function mergeSettings(current: ClientSettings, patch: unknown): ClientSettings 
 	if (record.uiLanguage === "zh" || record.uiLanguage === "en") {
 		next.uiLanguage = record.uiLanguage;
 	}
+	if ("worktreePrefs" in record) {
+		const base = current.worktreePrefs ?? DEFAULT_WORKTREE_PREFS;
+		const incoming =
+			typeof record.worktreePrefs === "object" &&
+			record.worktreePrefs !== null &&
+			!Array.isArray(record.worktreePrefs)
+				? { ...base, ...(record.worktreePrefs as Record<string, unknown>) }
+				: record.worktreePrefs;
+		next.worktreePrefs = normalizeWorktreePrefs(incoming);
+	}
 	return next;
 }
 
@@ -948,12 +998,16 @@ export function createFileSettingsStore(dataDir: string): SettingsStore {
  * 写盘失败只回调警告：内存里的设置仍然生效（下次启动才会回到旧值）。
  */
 export async function applySettingsPatch(input: {
-	state: { settings: ClientSettings };
+	state: { settings: Omit<ClientSettings, "worktreePrefs"> & { worktreePrefs?: WorktreePrefs } };
 	store?: SettingsStore;
 	patch: unknown;
 	onError: (message: string) => void;
 }): Promise<ClientSettings> {
-	const next = mergeSettings(input.state.settings, input.patch);
+	const current: ClientSettings = {
+		...input.state.settings,
+		worktreePrefs: normalizeWorktreePrefs(input.state.settings.worktreePrefs),
+	};
+	const next = mergeSettings(current, input.patch);
 	input.state.settings = next;
 	try {
 		await input.store?.save(next);

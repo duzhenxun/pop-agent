@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { basename, normalizeCwd } from "../path-utils.ts";
 import type { ProjectPrefs } from "../types.ts";
 import { sortProjects } from "../project-sort.ts";
-import { useAppSelector } from "../store.ts";
+import { setNewSessionWorkspace, useAppSelector } from "../store.ts";
 import { useGitBranch } from "../use-git-branch.ts";
 import { BranchIcon } from "./BranchIcon.tsx";
 import { FolderIcon, FolderPlusIcon } from "./FolderIcon.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { NewProjectDialog } from "./NewProjectDialog.tsx";
 import { ProjectMenuPopover } from "./ProjectMenuPopover.tsx";
+import { WorktreeMenu } from "./WorktreeMenu.tsx";
 import { useT } from "../use-language.ts";
 
 /**
@@ -207,6 +208,9 @@ export function NewSessionScope({
 					<BranchIcon className="new-scope-icon new-scope-branch-icon" />
 					<span className="new-scope-label">{git.branch}</span>
 				</button>
+			) : null}
+			{workspace && !tempOnly ? (
+				<WorktreeMenu root={workspace} onSelectWorktree={(wtPath) => setNewSessionWorkspace(wtPath)} />
 			) : null}
 
 			{open && anchor ? (

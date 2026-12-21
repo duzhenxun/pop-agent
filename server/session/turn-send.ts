@@ -13,6 +13,7 @@
 import { buildBotGuidance } from "../bots/guidance.js";
 import { prependCommanderPrompt } from "../engine/commander-guidance.js";
 import type { EnginePort } from "../engine/port.js";
+import { defaultWorktreeStore } from "../files/worktree-store.js";
 import { createMarkerStreamFilter } from "../markers/actions.js";
 import type { AttachmentRef, ProtocolError, RunningState, SendMode } from "../protocol.js";
 import type { SubagentProfileSpec } from "../subagents/profile-store.js";
@@ -204,7 +205,21 @@ export function createTurnSender(deps: TurnSenderDeps) {
 			deps.turns.set(conv, { messageId: assistantMessage.id, filter: createMarkerStreamFilter(), rawText: "" });
 			setRunning(state, conv, { status: "streaming", turnStartedAt: ts, streamingText: "", activeTool: null });
 			deps.watchdog.start(conv);
-			if (!options.hidden) deps.touchConversation(conv);
+			if (!options.hidden) {
+				deps.touchConversation(conv);
+				const turnWorkspace =
+					state.conversations.find((item) => item.id === conv)?.workspace ??
+					state.filesRootByConversation[conv] ??
+					state.files?.root ??
+					state.workspace;
+				if (turnWorkspace) {
+					try {
+						defaultWorktreeStore().touchActivity(turnWorkspace);
+					} catch {
+						// 活跃时间更新失败不阻断正常回合
+					}
+				}
+			}
 
 			deps.pushSnapshot();
 

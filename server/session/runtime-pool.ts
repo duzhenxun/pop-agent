@@ -15,7 +15,45 @@ import { createEngineVersionProber } from "../engine/engine-versions.js";
 import type { Sink } from "../http/live-routes.js";
 import type { Snapshot } from "../protocol.js";
 import { createSender, type OutFrame } from "../snapshot/sender.js";
+import type { ServerState } from "../snapshot/state.js";
+import { canonicalCwd } from "../util/canonical-cwd.js";
 import type { Result, Runtime, RuntimeEmit } from "./runtime-types.js";
+
+type WorkspaceBusyChecker = (mainCheckoutPath: string, excludeConversationId?: string) => boolean;
+
+/** 每个由 RuntimePool 创建的 Runtime 实例对应的跨引擎主仓占用检查器 */
+const workspaceBusyCheckers = new WeakMap<Runtime, WorkspaceBusyChecker>();
+
+/** 纯函数：检查单个 ServerState 里是否有其它正在运行回合的会话精确占用指定主仓路径 */
+export function isMainCheckoutRunningInState(
+	state: ServerState,
+	repoRoot: string,
+	excludeConversationId?: string,
+): boolean {
+	const target = canonicalCwd(repoRoot);
+	if (target === "") return false;
+	for (const [convId, entry] of Object.entries(state.runningByConversation)) {
+		if (excludeConversationId !== undefined && convId === excludeConversationId) continue;
+		if (entry.status === "idle") continue;
+		const conv = state.conversations.find((item) => item.id === convId);
+		const convWs = conv?.workspace ?? state.filesRootByConversation[convId];
+		if (!convWs) continue;
+		if (canonicalCwd(convWs) === target) return true;
+	}
+	return false;
+}
+
+/** 供 Runtime 内部调用：若已绑定 RuntimePool 则跨全部引擎检查主仓占用，否则只检查自身状态 */
+export function isWorkspaceRunningForRuntime(
+	runtime: Runtime | null,
+	fallbackState: ServerState,
+	repoRoot: string,
+	excludeConversationId?: string,
+): boolean {
+	const checker = runtime ? workspaceBusyCheckers.get(runtime) : undefined;
+	if (checker) return checker(repoRoot, excludeConversationId);
+	return isMainCheckoutRunningInState(fallbackState, repoRoot, excludeConversationId);
+}
 
 const MAX_CLIENT_ENGINES = 200;
 
@@ -66,6 +104,8 @@ export type RuntimePool = {
 	all(): Runtime[];
 	/** 按会话 id 反查它归属哪个已实例化引擎（给后台任务通知、画布、工作区查询用） */
 	findByConversation(conversationId: string): Runtime | null;
+	/** 跨全池检查指定主仓库路径当前是否有其它会话正在运行回合（不含独立 linked worktree 会话） */
+	isRepoBusyAcrossPool(repoRoot: string, excludeConversationId?: string): boolean;
 	/** WS/SSE 建立连接时调用：按 `?engine=` 绑定客户端引擎视图（不覆盖已有会话） */
 	bindClientEngine(clientId: string, requestedEngine?: string | null): void;
 	/** 单个客户端切换引擎：只切这个标签页的视图，不动其它标签页，也不停旧引擎 */
@@ -223,6 +263,17 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 		}
 	};
 
+	const isRepoBusyAcrossPool = (repoRoot: string, excludeConversationId?: string): boolean => {
+		const target = canonicalCwd(repoRoot);
+		if (target === "") return false;
+		for (const slot of slots.values()) {
+			if (isMainCheckoutRunningInState(slot.runtime.state(), target, excludeConversationId)) {
+				return true;
+			}
+		}
+		return false;
+	};
+
 	const ensureSlot = (requestedName: string): EngineSlot => {
 		const existing = slots.get(requestedName);
 		if (existing) return existing;
@@ -256,6 +307,7 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 		};
 
 		const runtime = options.createForEngine(entry, emit);
+		workspaceBusyCheckers.set(runtime, isRepoBusyAcrossPool);
 		const slot: EngineSlot = {
 			name,
 			entry,
@@ -384,6 +436,8 @@ export function createRuntimePool(options: RuntimePoolOptions): RuntimePool {
 			}
 			return null;
 		},
+
+		isRepoBusyAcrossPool,
 
 		bindClientEngine,
 

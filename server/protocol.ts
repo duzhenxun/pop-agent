@@ -572,9 +572,9 @@ export type SubagentProfileView = {
 	allowAsSubagent?: boolean;
 	/** 外观头像（BotFace 几何形象或自定义 Emoji） */
 	avatar?: BotAvatar;
-	/** 工作目录策略：跟随当前活跃目录 / 固定目录 / 不绑定项目 */
+	/** 工作目录策略：跟随当前活跃目录 / 固定目录 / 独立 Git Worktree / 不绑定项目 */
 	workspaceMode?: BotWorkspaceMode;
-	/** `workspaceMode === "fixed"` 时的固定本地目录 */
+	/** `workspaceMode === "fixed"` 时的固定本地目录，或 `workspaceMode === "worktree"` 时的源仓库目录 */
 	workspace?: string;
 	/** 优先使用的技能名称列表（空 = 不限） */
 	skills?: string[];

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppSelector } from "../store.ts";
-import { setSettings } from "../ws.ts";
+import type { SettingsView } from "../types.ts";
+import { send, setSettings } from "../ws.ts";
 import { THEMES, modeOf, type ThemeDef } from "../theme.ts";
 import { useTheme } from "../use-theme.ts";
 import { useChatDisplay } from "../use-chat-display.ts";
@@ -344,7 +345,110 @@ function GeneralSettings() {
 			 * 「标注」排在它们前面：它管的是「选字之后那一小下」，比过程卡片更靠近正文。 */}
 			<AnnotationSettings />
 			<ProcessSettings />
+			<WorktreeSettings />
 		</>
+	);
+}
+
+type WorktreePrefsValue = NonNullable<SettingsView["worktreePrefs"]>;
+
+const DEFAULT_WORKTREE_PREFS: WorktreePrefsValue = {
+	autoMode: "smart",
+	subagentAutoIsolate: true,
+	autoGc: true,
+	deleteMergedBranch: true,
+};
+
+let wtSettingsSeq = 0;
+
+function WorktreeSettings() {
+	const t = useT();
+	const current = useAppSelector((state) => state.snapshot?.settings.worktreePrefs) ?? DEFAULT_WORKTREE_PREFS;
+
+	const updatePrefs = (patch: Partial<WorktreePrefsValue>) => {
+		const next: WorktreePrefsValue = { ...current, ...patch };
+		void send({
+			id: `req-wt-${Date.now()}-${++wtSettingsSeq}`,
+			type: "set_settings",
+			payload: { worktreePrefs: next },
+		});
+	};
+
+	const modeOptions: Array<{
+		id: WorktreePrefsValue["autoMode"];
+		label: string;
+		hint: string;
+	}> = [
+		{
+			id: "smart",
+			label: t("智能并发", "Smart"),
+			hint: t("主仓忙碌或有改动时自动隔离（推荐）", "Auto-isolate when main is busy or dirty (recommended)"),
+		},
+		{
+			id: "always",
+			label: t("始终隔离", "Always"),
+			hint: t("每次新会话自动创建独立 Worktree", "Create an isolated worktree for every new session"),
+		},
+		{
+			id: "off",
+			label: t("仅手动", "Manual"),
+			hint: t("仅通过 Worktree 菜单手动创建", "Create only via the Worktree menu"),
+		},
+	];
+
+	return (
+		<div className="settings-panel">
+			<div className="settings-head">
+				<span>{t("Worktree 自动隔离", "Worktree Automation")}</span>
+				<span className="settings-sub">
+					{t("并行会话与写子代理的 Git 隔离策略（服务端同步）", "Git isolation policy for concurrent sessions and writers")}
+				</span>
+			</div>
+			<div className="settings-langs settings-langs-3" role="radiogroup" aria-label={t("自动隔离模式", "Auto isolation mode")}>
+				{modeOptions.map((item) => (
+					<label
+						key={item.id}
+						className={`settings-lang${current.autoMode === item.id ? " settings-lang-on" : ""}`}
+					>
+						<input
+							type="radio"
+							name="settings-worktree-auto-mode"
+							value={item.id}
+							checked={current.autoMode === item.id}
+							onChange={() => updatePrefs({ autoMode: item.id })}
+						/>
+						<span className="settings-lang-name">{item.label}</span>
+						<span className="settings-lang-hint">{item.hint}</span>
+					</label>
+				))}
+			</div>
+			<div className="wt-prefs-toggles">
+				<label className="settings-toggle">
+					<input
+						type="checkbox"
+						checked={current.subagentAutoIsolate}
+						onChange={(event) => updatePrefs({ subagentAutoIsolate: event.target.checked })}
+					/>
+					{t("并行写子代理自动隔离到独立 Worktree", "Auto-isolate parallel writing subagents into worktrees")}
+				</label>
+				<label className="settings-toggle">
+					<input
+						type="checkbox"
+						checked={current.autoGc}
+						onChange={(event) => updatePrefs({ autoGc: event.target.checked })}
+					/>
+					{t("后台每小时自动回收已合并/空闲 Worktree", "Auto-reclaim merged/idle worktrees hourly")}
+				</label>
+				<label className="settings-toggle">
+					<input
+						type="checkbox"
+						checked={current.deleteMergedBranch}
+						onChange={(event) => updatePrefs({ deleteMergedBranch: event.target.checked })}
+					/>
+					{t("合入主分支清理时同时删除已合并分支", "Delete merged branch when cleaning up after merge")}
+				</label>
+			</div>
+		</div>
 	);
 }
 

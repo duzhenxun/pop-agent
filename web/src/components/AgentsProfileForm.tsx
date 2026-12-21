@@ -20,6 +20,7 @@ import { fetchEngineModels, getCachedEngineModels } from "../bots/engine-models.
 const TOOL_CHOICES = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const EMOJI_PRESETS = ["🤖", "📝", "🔍", "🛡️", "⚡", "🎨", "📊", "🧠"];
 const ROLE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+type WorkspaceModeChoice = BotWorkspaceMode | "worktree";
 
 function makeAutoRoleId(label: string, fallbackSuffix: string): string {
 	const ascii = label
@@ -145,7 +146,7 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 	const [startersText, setStartersText] = useState(() => (profile.starterPrompts ?? []).join("\n"));
 	const [skillsText, setSkillsText] = useState(() => (profile.skills ?? []).join(", "));
 	const avatarKind: "botface" | "emoji" = draft.avatar?.kind === "emoji" ? "emoji" : "botface";
-	const workspaceMode: BotWorkspaceMode = draft.workspaceMode ?? "follow_active";
+	const workspaceMode: WorkspaceModeChoice = (draft.workspaceMode as WorkspaceModeChoice | undefined) ?? "follow_active";
 	const patch = (value: Partial<SubagentProfileView>) => setDraft((current) => ({ ...current, ...value }));
 	const setAvatar = (next: BotAvatar) => {
 		if (next.kind === "botface") {
@@ -569,32 +570,49 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 					<select
 						value={workspaceMode}
 						onChange={(event) => {
-							const nextMode = event.target.value as BotWorkspaceMode;
+							const nextMode = event.target.value as WorkspaceModeChoice;
 							patch({
-								workspaceMode: nextMode,
+								workspaceMode: nextMode as BotWorkspaceMode,
 								...(nextMode === "fixed" && !draft.workspace && knownProjects[0] ? { workspace: knownProjects[0] } : {}),
 							});
 						}}
 					>
 						<option value="follow_active">{t("跟随当前活跃项目", "Follow active project")}</option>
 						<option value="fixed">{t("绑定固定目录", "Bind fixed folder")}</option>
+						<option value="worktree">{t("独立 Worktree", "Isolated Worktree")}</option>
 						<option value="none">{t("不绑定项目（通用角色）", "No project folder (general role)")}</option>
 					</select>
 				</label>
-				{workspaceMode === "fixed" ? (
+				{workspaceMode === "fixed" || workspaceMode === "worktree" ? (
 					<label className="agents-field">
-						<span>{t("固定工作目录", "Fixed folder path")}</span>
+						<span>
+							{workspaceMode === "worktree"
+								? t("基础仓库目录（可选）", "Base repository folder (optional)")
+								: t("固定工作目录", "Fixed folder path")}
+						</span>
 						<input
 							list="bot-workspace-options"
 							value={draft.workspace ?? ""}
 							onChange={(event) => patch({ workspace: event.target.value })}
-							placeholder="/path/to/project"
+							placeholder={
+								workspaceMode === "worktree"
+									? t("/path/to/repo（留空则基于当前活跃仓库）", "/path/to/repo (empty = active repo)")
+									: "/path/to/project"
+							}
 						/>
 						<datalist id="bot-workspace-options">
 							{knownProjects.map((cwd) => (
 								<option key={cwd} value={cwd} />
 							))}
 						</datalist>
+						{workspaceMode === "worktree" ? (
+							<span className="agents-hint">
+								{t(
+									"每次新对话自动从此 Git 仓库创建隔离 Worktree（留空则基于当前活跃仓库）。",
+									"Each new conversation auto-creates an isolated git worktree from this repo (or from the active repo if empty).",
+								)}
+							</span>
+						) : null}
 					</label>
 				) : null}
 			</div>
@@ -676,8 +694,8 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 								engine: selectedEngine,
 								soul: draft.soul ?? "",
 								shape: draft.shape || undefined,
-								workspaceMode,
-								...(workspaceMode === "fixed" && draft.workspace?.trim()
+								workspaceMode: workspaceMode as BotWorkspaceMode,
+								...((workspaceMode === "fixed" || workspaceMode === "worktree") && draft.workspace?.trim()
 									? { workspace: draft.workspace.trim() }
 									: { workspace: undefined }),
 								skills: parsedSkills,

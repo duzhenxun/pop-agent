@@ -50,7 +50,8 @@ import { createForkSession } from "./fork-session.js";
 import { createTurnSender } from "./turn-send.js";
 import { createSessionsRefresher } from "./pi-refresh.js";
 import { homedir } from "node:os";
-import { applySettingsPatch, defaultSettings, emptyBotPrefs } from "./settings.js";
+import { applySettingsPatch, DEFAULT_WORKTREE_PREFS, defaultSettings, emptyBotPrefs } from "./settings.js";
+import { isWorkspaceRunningForRuntime } from "./runtime-pool.js";
 import { findSubagentProfile } from "../subagents/profile-store.js";
 import { createBotGroupDispatcher } from "../bots/group-dispatcher.js";
 import { createBotProfileGenerator } from "../bots/profile-generator.js";
@@ -472,6 +473,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		now,
 		titleChars,
 		defaultModelFor: (workspace) => state.settings.defaultModels[workspace] ?? piOpener.projectModel(workspace), // 项目默认 > 该项目最近会话，见 conversation-create
+		worktreePrefs: () => state.settings.worktreePrefs ?? DEFAULT_WORKTREE_PREFS,
+		isWorkspaceRunning: (mainCheckoutPath, excludeConversationId) =>
+			isWorkspaceRunningForRuntime(apiRef, state, mainCheckoutPath, excludeConversationId),
 		botProfileOf: (botId) => findSubagentProfile(subagentAgentDir, botId),
 		onBotSessionCreated: (info) => {
 			botSessionIds.add(info.id);
@@ -509,6 +513,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			// 新会话可能刚让引擎创建了一个项目（codex）：立刻重扫，侧栏不用等下一轮
 			if (!ephemeral) void piRefresher.refresh(true);
 		},
+		...(options.log ? { log: options.log } : {}),
 	});
 	const models = createModelController({
 		engine,

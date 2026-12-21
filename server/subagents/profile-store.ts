@@ -262,7 +262,9 @@ function profileFromFile(file: string, text: string): SubagentProfileSpec | null
 	const allowAsSubagent = parseBoolOpt(meta.allow_as_subagent);
 	const rawMode = (meta.workspace_mode ?? "").trim();
 	const workspaceMode: BotWorkspaceMode | undefined =
-		rawMode === "follow_active" || rawMode === "fixed" || rawMode === "none" ? rawMode : undefined;
+		rawMode === "follow_active" || rawMode === "fixed" || rawMode === "worktree" || rawMode === "none"
+			? rawMode
+			: undefined;
 	const workspace = meta.workspace?.trim() ? canonicalCwd(meta.workspace.trim()) : undefined;
 	const skills = listOf(meta.skills);
 	const mcps = listOf(meta.mcps);
@@ -473,7 +475,13 @@ export function saveSubagentProfile(agentDir: string, input: SubagentProfileView
 	if (systemPrompt === "") throw new Error("系统指令不能为空");
 	const tools = input.tools.filter((tool) => (SUBAGENT_TOOLS as readonly string[]).includes(tool));
 	const shape = normalizeShape(input.shape ?? (input.avatar?.kind === "botface" ? input.avatar.shape : undefined));
-	const workspaceMode = input.workspaceMode;
+	const workspaceMode: BotWorkspaceMode | undefined =
+		input.workspaceMode === "follow_active" ||
+		input.workspaceMode === "fixed" ||
+		input.workspaceMode === "worktree" ||
+		input.workspaceMode === "none"
+			? input.workspaceMode
+			: undefined;
 	const workspace = input.workspace?.trim() ? canonicalCwd(input.workspace.trim()) : undefined;
 	const skills = input.skills?.map((s) => s.trim()).filter(Boolean);
 	const mcps = input.mcps?.map((m) => m.trim()).filter(Boolean);
@@ -525,7 +533,7 @@ export function saveSubagentProfile(agentDir: string, input: SubagentProfileView
 		...(typeof input.allowAsSubagent === "boolean" ? { allowAsSubagent: input.allowAsSubagent } : {}),
 		...(avatar ? { avatar } : {}),
 		...(workspaceMode ? { workspaceMode } : {}),
-		...(workspaceMode === "fixed" && workspace ? { workspace } : {}),
+		...((workspaceMode === "fixed" || workspaceMode === "worktree") && workspace ? { workspace } : {}),
 		...(skills && skills.length > 0 ? { skills } : {}),
 		...(mcps && mcps.length > 0 ? { mcps } : {}),
 		...(starterPrompts && starterPrompts.length > 0 ? { starterPrompts } : {}),

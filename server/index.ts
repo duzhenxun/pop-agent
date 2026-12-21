@@ -79,6 +79,11 @@ import { loadOrCreateRelayConfig } from "./relay/config.js";
 import { registerRelayRoutes } from "./relay/routes.js";
 import { createRelayTunnelClient, isViaRelayRequest } from "./relay/tunnel-client.js";
 import { registerAuxRoutes } from "./http/aux-routes.js";
+import {
+	DEFAULT_GC_INTERVAL_MS,
+	startWorktreeGcScheduler,
+	type WorktreeGcScheduler,
+} from "./files/worktree-gc.js";
 // ADR-0047：右侧「网页」页的代理（绕开 X-Frame-Options / CSP frame-ancestors）
 import { registerWebProxyRoutes } from "./web-proxy/proxy-routes.js";
 import { handleMessage, type ClientSink } from "./ws/handle-message.js";
@@ -1379,6 +1384,53 @@ app.get("/api/last-view", (_request, response) => {
 	response.json({ engine: state.engine, sessionId });
 });
 
+const isWorktreeAutoGcEnabled = (): boolean => {
+	const settings = readSettingsSync(config.dataDir) as { worktreePrefs?: { autoGc?: boolean } };
+	return settings.worktreePrefs?.autoGc ?? true;
+};
+
+const activeWorkspaces = (): Set<string> => {
+	const set = new Set<string>();
+	for (const rt of runtimePool.all()) {
+		const state = rt.state();
+		const activeConvIds = new Set<string>();
+		for (const [convId, run] of Object.entries(state.runningByConversation)) {
+			if (run.status !== "idle" && run.status !== "error") activeConvIds.add(convId);
+		}
+		if (state.activeId) activeConvIds.add(state.activeId);
+		for (const clientId of sinks.keys()) {
+			if (runtimePool.engineOf(clientId) !== state.engine) continue;
+			const viewed = rt.clientView.activeFor(clientId, null);
+			if (viewed) activeConvIds.add(viewed);
+		}
+		for (const convId of activeConvIds) {
+			const ws =
+				state.conversations.find((item) => item.id === convId)?.workspace ??
+				state.filesRootByConversation[convId];
+			if (ws) {
+				const canon = canonicalCwd(ws);
+				if (canon !== "") set.add(canon);
+			}
+		}
+	}
+	return set;
+};
+
+let worktreeGc: WorktreeGcScheduler | null = null;
+
+app.get("/api/worktrees/gc-status", (_request, response) => {
+	const status = worktreeGc?.getStatus() ?? {
+		enabled: isWorktreeAutoGcEnabled(),
+		running: false,
+		intervalMs: DEFAULT_GC_INTERVAL_MS,
+		lastRunAt: null,
+		lastRemovedCount: 0,
+		lastKeptCount: 0,
+		lastError: null,
+	};
+	response.status(200).json({ ok: true, ...status });
+});
+
 const auxRoutes = registerAuxRoutes(app, {
 	providerStore,
 	// 「官方内置」provider 的模型 / 端点在引擎目录里，测连与拉模型都要它
@@ -1390,6 +1442,7 @@ const auxRoutes = registerAuxRoutes(app, {
 		});
 	},
 	workspaceOf,
+	activeWorkspaces,
 	projects: () => activeRuntime().state().piProjects,
 	deleteSession: (id, options) => activeRuntime().deleteSession(id, options),
 	// 「完整历史」（仅 pi）与「系统提示词」（全引擎支持）
@@ -1811,6 +1864,11 @@ async function main(): Promise<void> {
 	}
 
 	relayClient.start();
+	worktreeGc = startWorktreeGcScheduler({
+		isEnabled: isWorktreeAutoGcEnabled,
+		getActiveWorkspaces: activeWorkspaces,
+		log: (message, meta) => logger.info(message, meta),
+	});
 	setInterval(() => runtimePool.tick(Date.now()), TICK_MS);
 }
 
@@ -1818,6 +1876,7 @@ async function shutdown(signal: string): Promise<void> {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	logger.info("收到退出信号，正在关闭", { signal });
+	worktreeGc?.stop();
 	relayClient.stop();
 	tts.close();
 	backgroundTaskNotifier.dispose();

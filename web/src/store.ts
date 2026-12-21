@@ -208,7 +208,9 @@ export function startBotChat(
 	const defaultWs =
 		options.workspace !== undefined
 			? options.workspace
-			: profile?.workspaceMode === "fixed" && profile.workspace
+			: profile !== null &&
+				  (profile.workspaceMode === "fixed" || (profile.workspaceMode as string | undefined) === "worktree") &&
+				  profile.workspace
 				? profile.workspace
 				: profile?.workspaceMode === "none"
 					? null

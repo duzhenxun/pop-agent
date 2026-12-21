@@ -16,6 +16,14 @@ import { requirePiBundle } from "./pi-loader.js";
 import { mapSessionEvent } from "./pi-events.js";
 import { scheduledCost } from "../util/pricing-index.js";
 import { readSessionStats } from "../session/session-stats.js";
+import {
+	createWorktree,
+	removeWorktree,
+	resolveMainRepoRoot,
+	runWorktreeGit,
+	sanitizeBranchName,
+	sanitizeWorktreeSlug,
+} from "../files/worktree.js";
 import type { SubagentEnginePort, SubagentRequest } from "./port.js";
 import type { SubagentRunView } from "../protocol.js";
 
@@ -41,6 +49,100 @@ const EMIT_INTERVAL_MS = 300;
  * 而且宿主侧只能靠用户手动点「停止」。
  */
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
+/** 具备写入或命令执行能力的工具名：只要模板含其中任一项，并发写入时即触发 git worktree 隔离 */
+const WRITE_CAPABLE_TOOLS = new Set(["edit", "write", "bash"]);
+
+/** 判定一组工具白名单是否具备写文件 / 执行命令能力（只读档位仅含 read/grep/find/ls） */
+export function isWriteCapableTools(tools: readonly string[]): boolean {
+	return tools.some((tool) => WRITE_CAPABLE_TOOLS.has(tool.trim().toLowerCase()));
+}
+
+type IsolatedWorktree = {
+	repoRoot: string;
+	worktreePath: string;
+	branch: string;
+	baseOid: string;
+};
+
+type WorktreeInspection = {
+	dirtyCount: number;
+	commitsAhead: number;
+	inspected: boolean;
+};
+
+/** 生成隔离 worktree 产物的结构化脚注，交给父 Agent 汇总与决定是否合并/清理 */
+export function formatWorktreeArtifactFooter(info: {
+	branch: string;
+	worktreePath: string;
+	dirtyCount: number;
+	commitsAhead: number;
+	inspected?: boolean;
+}): string {
+	const changeLine =
+		info.inspected === false
+			? "- 改动: 无法自动检测（已保守保留工作区与分支）"
+			: `- 改动: ${info.dirtyCount} 个未提交文件 / ${info.commitsAhead} 个新提交`;
+	return [
+		"---",
+		"[Worktree 隔离产物]",
+		`- 分支: ${info.branch}`,
+		`- 目录: ${info.worktreePath}`,
+		changeLine,
+		"- 提示: 请在汇总后决定是否合并该分支或通过 Worktree 菜单清理。",
+	].join("\n");
+}
+
+function buildIsolatedWorktreePrompt(isolation: IsolatedWorktree): string {
+	return [
+		"## Git Worktree 隔离执行环境",
+		"你当前运行在独立的 Git worktree 中（与主工作区及其他并发子代理物理隔离）：",
+		`- 工作目录: ${isolation.worktreePath}`,
+		`- 分支: ${isolation.branch}`,
+		"所有文件修改都会保留在该隔离目录与分支中，不会直接覆盖主工作区。",
+		"完成后请在最终报告中清晰总结你修改/新增的文件及主要改动点。",
+	].join("\n");
+}
+
+async function resolveHeadCommitOid(cwd: string): Promise<string | null> {
+	const res = await runWorktreeGit({
+		cwd,
+		args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+		readOnly: true,
+		timeoutMs: 10_000,
+	});
+	if (!res.ok) return null;
+	const oid = res.stdout.trim();
+	return /^[0-9a-f]{40}$/i.test(oid) ? oid : null;
+}
+
+async function inspectIsolatedWorktree(worktreePath: string, baseOid: string): Promise<WorktreeInspection> {
+	const [statusRes, revListRes] = await Promise.all([
+		runWorktreeGit({
+			cwd: worktreePath,
+			args: ["status", "--porcelain"],
+			readOnly: true,
+			timeoutMs: 10_000,
+		}),
+		baseOid
+			? runWorktreeGit({
+					cwd: worktreePath,
+					args: ["rev-list", "--count", `${baseOid}..HEAD`],
+					readOnly: true,
+					timeoutMs: 10_000,
+				})
+			: Promise.resolve({ ok: false, code: null, stdout: "", stderr: "", timedOut: false }),
+	]);
+	if (!statusRes.ok || !revListRes.ok) {
+		return { dirtyCount: 0, commitsAhead: 0, inspected: false };
+	}
+	const dirtyCount = statusRes.stdout
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.filter((line) => line !== "").length;
+	const parsedAhead = Number.parseInt(revListRes.stdout.trim(), 10);
+	const commitsAhead = Number.isFinite(parsedAhead) && parsedAhead > 0 ? parsedAhead : 0;
+	return { dirtyCount, commitsAhead, inspected: true };
+}
 
 type RunState = {
 	view: SubagentRunView;
@@ -73,6 +175,8 @@ type PiSubagentsOptions = {
 	 * 引擎内部通道（不是 port 的一部分）：port 只描述「起/停/订阅」，不往外漏 SDK 对象。
 	 */
 	getParentSession?: (conversationId: string) => unknown | null;
+	/** 是否在并发写入子代理时自动创建隔离 git worktree（默认 true，可通过 POP_AGENT_SUBAGENT_WORKTREE=0 关闭） */
+	autoIsolateWorktree?: () => boolean;
 	onNotice?: (text: string, level?: "info" | "warn" | "error") => void;
 	now?: () => number;
 };
@@ -104,6 +208,118 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 	let limit = Math.max(1, options.concurrency ?? 4);
 	let active = 0;
 	const lastEmit = new Map<string, number>();
+	/** 按主仓库根追踪当前活跃的写子代理 runId，用于并发写入自动隔离 worktree */
+	const activeWriteByRepo = new Map<string, Set<string>>();
+
+	function shouldAutoIsolateWorktree(): boolean {
+		if (process.env.POP_AGENT_SUBAGENT_WORKTREE === "0") return false;
+		return options.autoIsolateWorktree ? options.autoIsolateWorktree() : true;
+	}
+
+	function releaseActiveWrite(repoRoot: string | null, runId: string): void {
+		if (!repoRoot) return;
+		const set = activeWriteByRepo.get(repoRoot);
+		if (!set) return;
+		set.delete(runId);
+		if (set.size === 0) activeWriteByRepo.delete(repoRoot);
+	}
+
+	async function acquireIsolatedWorktree(
+		state: RunState,
+		request: SubagentRequest,
+	): Promise<{ repoRoot: string | null; isolation: IsolatedWorktree | null }> {
+		if (!isWriteCapableTools(request.profile.tools) || !shouldAutoIsolateWorktree()) {
+			return { repoRoot: null, isolation: null };
+		}
+		const repoRoot = await resolveMainRepoRoot(request.workspace);
+		if (!repoRoot) return { repoRoot: null, isolation: null };
+
+		if (state.controller.signal.aborted || state.settled) {
+			return { repoRoot: null, isolation: null };
+		}
+
+		let set = activeWriteByRepo.get(repoRoot);
+		if (!set) {
+			set = new Set<string>();
+			activeWriteByRepo.set(repoRoot, set);
+		}
+		const needsIsolation = set.size >= 1;
+		set.add(state.view.id);
+		if (!needsIsolation) {
+			return { repoRoot, isolation: null };
+		}
+
+		const sourceHeadOid = await resolveHeadCommitOid(request.workspace);
+		if (state.controller.signal.aborted || state.settled) {
+			return { repoRoot, isolation: null };
+		}
+
+		const rawRunKey = state.view.id.replace(/^sub-/, "");
+		const slugSuffix =
+			sanitizeWorktreeSlug(rawRunKey).slice(0, 12) || sanitizeWorktreeSlug(state.view.id).slice(0, 12) || "run";
+		const slug = `sub-${slugSuffix}`;
+		const branchRole = sanitizeBranchName(request.profile.id || "agent") || "agent";
+		const branchSuffix =
+			sanitizeBranchName(rawRunKey).slice(0, 8) || sanitizeBranchName(state.view.id).slice(0, 8) || "run";
+		const branch = `sub/${branchRole}/${branchSuffix}`;
+
+		const created = await createWorktree({
+			repoPath: repoRoot,
+			slug,
+			branch,
+			baseRef: sourceHeadOid ?? "HEAD",
+			ownerType: "session",
+			ownerConversationId: request.conversationId,
+		});
+		if (!created.ok) {
+			options.onNotice?.(
+				`并发写入子代理 ${state.view.label}（${state.view.id}）创建隔离 worktree 失败，已回退到原工作区：${created.message}`,
+				"warn",
+			);
+			return { repoRoot, isolation: null };
+		}
+
+		return {
+			repoRoot,
+			isolation: {
+				repoRoot,
+				worktreePath: created.worktree.path,
+				branch: created.worktree.branch ?? branch,
+				baseOid: created.worktree.head || sourceHeadOid || "",
+			},
+		};
+	}
+
+	async function finalizeIsolatedWorktree(
+		state: RunState,
+		isolation: IsolatedWorktree | null,
+		appendFooter: boolean,
+	): Promise<void> {
+		if (!isolation) return;
+		const inspection = await inspectIsolatedWorktree(isolation.worktreePath, isolation.baseOid);
+		if (inspection.inspected && inspection.dirtyCount === 0 && inspection.commitsAhead === 0) {
+			const removed = await removeWorktree({
+				repoPath: isolation.repoRoot,
+				worktreePath: isolation.worktreePath,
+				force: false,
+				deleteBranch: true,
+			});
+			if (!removed.ok) {
+				options.onNotice?.(`清理空闲子代理 worktree 失败（${isolation.worktreePath}）：${removed.message}`, "warn");
+			}
+			return;
+		}
+		if (!appendFooter) return;
+		const footer = formatWorktreeArtifactFooter({
+			branch: isolation.branch,
+			worktreePath: isolation.worktreePath,
+			dirtyCount: inspection.dirtyCount,
+			commitsAhead: inspection.commitsAhead,
+			inspected: inspection.inspected,
+		});
+		const baseResult = state.view.result?.trim();
+		state.view.result = baseResult ? `${baseResult}\n\n${footer}` : footer;
+	}
 
 	function emit(run: SubagentRunView): void {
 		for (const listener of listeners) {
@@ -183,14 +399,20 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 	 * 那种模型在「无扩展」的子会话里会报 `No API provider registered for api:` ——
 	 * 这时由 execute 用 `withExtensions` 再试一次（失败发生在花 token 之前，代价很小）。
 	 */
-	async function attempt(state: RunState, request: SubagentRequest, withExtensions: boolean): Promise<string | null> {
+	async function attempt(
+		state: RunState,
+		request: SubagentRequest,
+		withExtensions: boolean,
+		isolation: IsolatedWorktree | null,
+	): Promise<string | null> {
 		const { DefaultResourceLoader, SessionManager, createAgentSession } = (await requirePiBundle()).codingAgent;
+		const effectiveWorkspace = isolation ? isolation.worktreePath : request.workspace;
 		const childDir = subagentSessionDir(request.parentSessionPath, options.sessionDir);
-		const sessionManager = SessionManager.create(request.workspace, childDir, {
+		const sessionManager = SessionManager.create(effectiveWorkspace, childDir, {
 			id: `${state.view.id.replace(/^sub-/, "")}${withExtensions ? "-x" : ""}`,
 		});
 		const resourceLoader = new DefaultResourceLoader({
-			cwd: request.workspace,
+			cwd: effectiveWorkspace,
 			agentDir: options.agentDir,
 			// 子代理是「干活的手」，不是另一个助手：技能 / 提示模板 / 主题 / 上下文文件都不加载
 			noExtensions: !withExtensions,
@@ -198,7 +420,9 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 			noPromptTemplates: true,
 			noThemes: true,
 			noContextFiles: true,
-			appendSystemPrompt: [request.profile.systemPrompt],
+			appendSystemPrompt: isolation
+				? [request.profile.systemPrompt, buildIsolatedWorktreePrompt(isolation)]
+				: [request.profile.systemPrompt],
 		});
 		await resourceLoader.reload();
 		const thinking = request.profile.thinking as never;
@@ -206,7 +430,7 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 		const parentRuntime = parent.modelRuntime as never;
 		const parentModel = parent.model as never;
 		const { session } = await createAgentSession({
-			cwd: request.workspace,
+			cwd: effectiveWorkspace,
 			agentDir: options.agentDir,
 			resourceLoader,
 			sessionManager,
@@ -361,17 +585,35 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 		state.view.canSteer = true;
 		state.view.startedAt = now();
 		publish(state, true);
+		let claimedRepoRoot: string | null = null;
+		let isolation: IsolatedWorktree | null = null;
+		let worktreeFinalized = false;
 		try {
-			let error = await attempt(state, request, false);
+			const acquired = await acquireIsolatedWorktree(state, request);
+			claimedRepoRoot = acquired.repoRoot;
+			isolation = acquired.isolation;
+			if (state.controller.signal.aborted || state.settled) {
+				if (isolation) {
+					worktreeFinalized = true;
+					await finalizeIsolatedWorktree(state, isolation, false);
+				}
+				if (!state.settled) {
+					settle(state, { status: "aborted", error: "已停止", result: state.view.result });
+				}
+				return;
+			}
+			let error = await attempt(state, request, false, isolation);
 			// 扩展注册的 provider 在「无扩展」子会话里找不到：装上扩展再试一次
 			if (error !== null && /No API provider registered for api:/i.test(error)) {
 				state.view.tokens = undefined;
 				state.view.toolCalls = undefined;
 				state.view.result = undefined;
 				state.assistantTurns = 0;
-				error = await attempt(state, request, true);
+				error = await attempt(state, request, true, isolation);
 			}
 			await adoptSessionCost(state.view);
+			worktreeFinalized = true;
+			await finalizeIsolatedWorktree(state, isolation, true);
 			if (state.controller.signal.aborted) {
 				settle(state, { status: "aborted", error: "已停止", result: state.view.result });
 			} else if (error !== null) {
@@ -380,11 +622,20 @@ export function createPiSubagents(options: PiSubagentsOptions): SubagentEnginePo
 				settle(state, { status: "completed", result: state.view.result });
 			}
 		} catch (caught) {
+			if (!worktreeFinalized && isolation) {
+				worktreeFinalized = true;
+				await finalizeIsolatedWorktree(state, isolation, true).catch(() => undefined);
+			}
 			settle(state, {
 				status: "failed",
 				error: caught instanceof Error ? caught.message : String(caught),
+				result: state.view.result,
 			});
 		} finally {
+			if (!worktreeFinalized && isolation) {
+				await finalizeIsolatedWorktree(state, isolation, false).catch(() => undefined);
+			}
+			releaseActiveWrite(claimedRepoRoot, state.view.id);
 			try {
 				state.session?.dispose();
 			} catch {

@@ -755,7 +755,10 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		const maxTurns =
 			typeof profile.maxTurns === "number" && profile.maxTurns > 0 ? Math.round(profile.maxTurns) : undefined;
 		const workspaceMode =
-			profile.workspaceMode === "follow_active" || profile.workspaceMode === "fixed" || profile.workspaceMode === "none"
+			profile.workspaceMode === "follow_active" ||
+			profile.workspaceMode === "fixed" ||
+			profile.workspaceMode === "worktree" ||
+			profile.workspaceMode === "none"
 				? profile.workspaceMode
 				: undefined;
 		const workspace =

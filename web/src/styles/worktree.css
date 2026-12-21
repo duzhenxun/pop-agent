@@ -1,0 +1,880 @@
+/* ---- Git Worktree 芯片、管理浮层与 Bot 隔离指示胶囊 ---- */
+
+.wt-chip {
+	gap: 4px;
+}
+
+.wt-chip-icon {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.3;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* 当前处于 linked worktree 时用强调色轻度提示，一眼区分主仓与隔离副本 */
+.wt-chip-linked {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+}
+
+.wt-chip-linked:hover {
+	background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+	color: var(--accent);
+}
+
+.wt-chip-badge {
+	font-weight: 700;
+	font-size: 0.92em;
+	letter-spacing: 0.02em;
+}
+
+.wt-chip-count {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 15px;
+	height: 15px;
+	padding: 0 4px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--text) 9%, transparent);
+	color: var(--text-dim);
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1;
+}
+
+.wt-chip-linked .wt-chip-count {
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+	color: var(--accent);
+}
+
+.wt-chip-subtle {
+	color: var(--text-faint);
+}
+
+.wt-chip:hover .wt-chip-subtle {
+	color: var(--text);
+}
+
+.wt-chip-bot {
+	font-size: 11px;
+	line-height: 1;
+}
+
+/* ---- 浮层容器（复用 .proj-menu / ProjectMenuPopover） ---- */
+.wt-menu {
+	width: 316px;
+	max-width: min(340px, calc(100vw - 16px));
+	max-height: min(62vh, 460px);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.wt-menu-head {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 2px 4px 6px 8px;
+	border-bottom: 1px solid var(--border);
+	margin-bottom: 4px;
+}
+
+.wt-menu-title-wrap {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+}
+
+.wt-menu-repo {
+	color: var(--text);
+	font-size: 12.5px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wt-menu-sub {
+	flex: none;
+	color: var(--text-faint);
+	font-size: 11px;
+}
+
+.wt-menu-head-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.wt-head-btn {
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: none;
+	color: var(--text-faint);
+	font: inherit;
+	font-size: 13px;
+	line-height: 1;
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+}
+
+.wt-head-btn:hover:not(:disabled) {
+	color: var(--accent);
+	background: var(--bg-elev-2);
+}
+
+.wt-head-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.wt-head-btn.is-spinning {
+	animation: wt-spin 0.8s linear infinite;
+}
+
+@keyframes wt-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.wt-head-btn.is-spinning {
+		animation: none;
+	}
+}
+
+.wt-head-new-btn {
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	padding: 2px 7px;
+	line-height: 1.4;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.wt-head-new-btn:hover {
+	color: var(--text);
+	border-color: var(--border-strong, var(--border));
+	background: var(--bg-elev-2);
+}
+
+.wt-head-new-btn.is-active {
+	border-color: var(--accent-dim);
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* ---- 内联新建表单 ---- */
+.wt-create-form {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 6px 6px 8px;
+	margin-bottom: 4px;
+	border-bottom: 1px solid var(--border);
+	background: color-mix(in srgb, var(--bg-elev) 60%, transparent);
+	border-radius: 7px;
+}
+
+.wt-input {
+	width: 100%;
+	min-width: 0;
+	padding: 5px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg);
+	color: var(--text);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.35;
+}
+
+.wt-input::placeholder {
+	color: var(--text-faint);
+}
+
+.wt-input:focus {
+	outline: none;
+	border-color: var(--accent-dim);
+}
+
+.wt-form-actions,
+.wt-confirm-actions {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.wt-btn {
+	flex: 1 1 auto;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 500;
+	padding: 4px 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.wt-btn:hover:not(:disabled) {
+	color: var(--text);
+	background: var(--bg-elev-2);
+}
+
+.wt-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.wt-btn-accent {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	background: var(--accent);
+	color: var(--on-accent);
+}
+
+.wt-btn-accent:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 88%, #000);
+	color: var(--on-accent);
+}
+
+.wt-btn-danger {
+	border-color: color-mix(in srgb, var(--red) 55%, var(--border));
+	color: var(--red);
+}
+
+.wt-btn-danger:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--red) 12%, transparent);
+	color: var(--red);
+}
+
+/* ---- 脏工作区 / Bot 清理确认条 ---- */
+.wt-confirm-box {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 7px 8px;
+	margin-bottom: 4px;
+	border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--border));
+	border-radius: 7px;
+	background: color-mix(in srgb, var(--amber) 7%, var(--bg));
+}
+
+.wt-confirm-text {
+	color: var(--text-dim);
+	font-size: 11.5px;
+	line-height: 1.45;
+}
+
+.wt-confirm-text b {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.wt-confirm-files {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	font-family: var(--mono);
+	font-size: 10.5px;
+	color: var(--text-faint);
+}
+
+.wt-confirm-files li {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wt-confirm-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--text-dim);
+	font-size: 11.5px;
+	cursor: pointer;
+	user-select: none;
+}
+
+.wt-confirm-check input[type="checkbox"] {
+	margin: 0;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
+/* ---- Worktree 列表 ---- */
+.wt-list {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.wt-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: 7px;
+	padding-right: 2px;
+	transition: background 0.1s ease;
+}
+
+.wt-row:hover {
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
+}
+
+.wt-row.is-active {
+	background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+.wt-row-main {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 5px 6px;
+	border: none;
+	border-radius: 7px;
+	background: none;
+	color: var(--text-dim);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.wt-row-main:disabled {
+	opacity: 0.5;
+	cursor: wait;
+}
+
+.wt-tick {
+	flex: none;
+	width: 12px;
+	margin-top: 2px;
+	color: var(--accent);
+	font-size: 11px;
+	font-weight: 700;
+	text-align: center;
+}
+
+.wt-row-body {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.wt-row-top {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.wt-branch-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	color: var(--text);
+	font-size: 12.5px;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wt-row.is-active .wt-branch-name {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.wt-branch-name.is-detached {
+	font-style: italic;
+	color: var(--text-faint);
+}
+
+.wt-kind-tag {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 4px;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 15px;
+}
+
+.wt-kind-tag.is-main {
+	background: color-mix(in srgb, var(--text) 8%, transparent);
+	color: var(--text-dim);
+}
+
+.wt-kind-tag.is-linked {
+	background: color-mix(in srgb, var(--accent) 13%, transparent);
+	color: var(--accent);
+}
+
+.wt-row-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px;
+	min-width: 0;
+	font-size: 10.5px;
+	color: var(--text-faint);
+}
+
+.wt-folder-name {
+	max-width: 130px;
+	font-family: var(--mono);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wt-pill {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 5px;
+	border-radius: 999px;
+	font-size: 10px;
+	line-height: 15px;
+	white-space: nowrap;
+}
+
+.wt-pill-dirty {
+	color: var(--amber);
+	background: color-mix(in srgb, var(--amber) 14%, transparent);
+	font-weight: 600;
+}
+
+.wt-pill-locked {
+	color: var(--text-dim);
+	background: color-mix(in srgb, var(--text) 8%, transparent);
+	padding: 0 4px;
+}
+
+.wt-pill-bot {
+	max-width: 110px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+.wt-pill-prunable {
+	color: var(--red);
+	background: color-mix(in srgb, var(--red) 11%, transparent);
+}
+
+/* ---- 行尾操作图标（锁定 / 删除） ---- */
+.wt-row-actions {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 1px;
+}
+
+.wt-act-btn {
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: none;
+	color: var(--text-faint);
+	font: inherit;
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+}
+
+.wt-act-btn:hover:not(:disabled) {
+	background: var(--bg-elev-2);
+	color: var(--text);
+}
+
+.wt-act-btn.is-locked {
+	color: var(--amber);
+}
+
+.wt-act-del:hover:not(:disabled) {
+	color: var(--red);
+	background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.wt-act-btn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* ---- 提示与底栏清理 ---- */
+.wt-error {
+	flex: none;
+	margin-top: 4px;
+	padding: 5px 8px;
+	border-top: 1px solid var(--border);
+	color: var(--red);
+	font-size: 11px;
+	line-height: 1.4;
+	word-break: break-word;
+}
+
+.wt-notice {
+	flex: none;
+	margin-top: 4px;
+	padding: 5px 8px;
+	border-top: 1px solid var(--border);
+	color: var(--green);
+	font-size: 11px;
+	line-height: 1.4;
+}
+
+.wt-footer {
+	flex: none;
+	margin-top: 4px;
+	padding-top: 5px;
+	border-top: 1px solid var(--border);
+}
+
+.wt-cleanup-btn {
+	width: 100%;
+	border: 1px dashed var(--border);
+	border-radius: 6px;
+	background: none;
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 11.5px;
+	padding: 4px 8px;
+	cursor: pointer;
+	text-align: center;
+	transition:
+		background 0.12s ease,
+		border-color 0.12s ease,
+		color 0.12s ease;
+}
+
+.wt-cleanup-btn:hover:not(:disabled) {
+	border-color: var(--accent-dim);
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	color: var(--text);
+}
+
+.wt-cleanup-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* ---- Bot 身份条里的隔离 Worktree 指示胶囊（BotIdentityBar） ---- */
+.wt-bot-pill {
+	flex: 0 1 auto;
+	min-width: 0;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+	color: var(--accent);
+	font-size: 11px;
+	line-height: 1.45;
+	max-width: 150px;
+}
+
+.wt-bot-pill-tag {
+	flex: none;
+	font-weight: 700;
+	font-size: 10px;
+	letter-spacing: 0.02em;
+}
+
+.wt-bot-pill-branch {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--mono);
+	font-size: 10.5px;
+}
+
+/* ---- 会话自动隔离标签与行尾合入图标（WorktreeMenu） ---- */
+.wt-pill-session {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+	font-weight: 500;
+}
+
+.wt-act-icon {
+	width: 13px;
+	height: 13px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.4;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.wt-act-merge:hover:not(:disabled) {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.wt-merge-confirm-box.is-ready {
+	border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+	background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+}
+
+.wt-confirm-note {
+	color: var(--amber);
+	font-size: 11px;
+	line-height: 1.35;
+}
+
+/* ---- 隔离 Worktree 状态与一键合入条（WorktreeMergeBar） ---- */
+.wt-merge-bar {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: nowrap;
+	gap: 5px;
+	min-height: 24px;
+	max-width: 100%;
+	padding: 2px 7px;
+	border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+	border-radius: 7px;
+	background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
+	color: var(--text-dim);
+	font-size: 11px;
+	line-height: 1.35;
+	white-space: nowrap;
+}
+
+.wt-merge-bar.is-conflict,
+.wt-merge-bar.is-warn {
+	border-color: color-mix(in srgb, var(--amber) 42%, var(--border));
+	background: color-mix(in srgb, var(--amber) 7%, var(--bg-elev));
+}
+
+.wt-merge-bar.is-success {
+	border-color: color-mix(in srgb, var(--green) 40%, var(--border));
+	background: color-mix(in srgb, var(--green) 8%, var(--bg-elev));
+}
+
+.wt-merge-badge {
+	flex: none;
+	font-weight: 600;
+	color: var(--accent);
+}
+
+.wt-merge-owner {
+	flex: none;
+	padding: 0 4px;
+	border-radius: 999px;
+	font-size: 9.5px;
+	font-weight: 600;
+	line-height: 15px;
+}
+
+.wt-merge-owner.is-bot,
+.wt-merge-owner.is-session {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.wt-merge-branch {
+	flex: 0 1 auto;
+	max-width: 150px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-family: var(--mono);
+	font-size: 10.5px;
+	color: var(--text);
+}
+
+.wt-merge-stat {
+	flex: none;
+	font-family: var(--mono);
+	font-size: 10px;
+	font-weight: 600;
+}
+
+.wt-merge-stat.is-ahead {
+	color: var(--accent);
+}
+
+.wt-merge-stat.is-dirty {
+	color: var(--amber);
+}
+
+.wt-merge-divider {
+	flex: none;
+	width: 1px;
+	height: 12px;
+	background: var(--border);
+	margin: 0 1px;
+}
+
+.wt-merge-refresh {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--text-faint);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1;
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+}
+
+.wt-merge-refresh:hover:not(:disabled) {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.wt-merge-refresh:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.wt-merge-refresh.is-spinning {
+	animation: wt-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.wt-merge-refresh.is-spinning {
+		animation: none;
+	}
+}
+
+.wt-merge-btn {
+	flex: none;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font: inherit;
+	font-size: 10.5px;
+	font-weight: 500;
+	line-height: 1.3;
+	padding: 1px 7px;
+	cursor: pointer;
+	white-space: nowrap;
+	transition:
+		background 0.12s ease,
+		border-color 0.12s ease,
+		color 0.12s ease;
+}
+
+.wt-merge-btn:hover:not(:disabled) {
+	color: var(--text);
+	background: var(--bg-elev-2);
+}
+
+.wt-merge-btn:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.wt-merge-btn-primary {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+	background: var(--accent);
+	color: var(--on-accent);
+}
+
+.wt-merge-btn-primary:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 88%, #000);
+	color: var(--on-accent);
+}
+
+.wt-merge-btn-warn {
+	border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
+	background: color-mix(in srgb, var(--amber) 14%, var(--bg-elev));
+	color: var(--amber);
+}
+
+.wt-merge-btn-warn:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--amber) 22%, var(--bg-elev));
+	color: var(--text);
+}
+
+.wt-merge-hint {
+	flex: 0 1 auto;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--amber);
+	font-size: 10.5px;
+}
+
+.wt-merge-hint.is-conflict {
+	font-weight: 600;
+}
+
+.wt-merge-success {
+	flex: none;
+	color: var(--green);
+	font-weight: 600;
+	font-size: 10.5px;
+}
+
+.wt-merge-error {
+	flex: 0 1 auto;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--red);
+	font-size: 10.5px;
+}
+
+@media (max-width: 640px) {
+	.wt-merge-bar {
+		flex-wrap: wrap;
+	}
+
+	.wt-merge-branch {
+		max-width: 110px;
+	}
+}
+
+/* ---- 设置面板：Worktree 自动隔离开关组 ---- */
+.wt-prefs-toggles {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 4px;
+}

@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { basename } from "../path-utils.ts";
+import { startNewSession } from "../store.ts";
 import { useGitBranch } from "../use-git-branch.ts";
 import { useFlash } from "../use-flash.ts";
 import { BranchIcon } from "./BranchIcon.tsx";
 import { FolderIcon } from "./FolderIcon.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
+import { WorktreeMenu } from "./WorktreeMenu.tsx";
+import { WorktreeMergeBar } from "./WorktreeMergeBar.tsx";
 import { useT } from "../use-language.ts";
 
 /**
@@ -64,6 +67,8 @@ export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
 			{open && anchor ? (
 				<GitBranchMenu anchor={anchor} git={git} align="center" onClose={() => setOpen(false)} />
 			) : null}
+			<WorktreeMenu root={projectRoot} onSelectWorktree={(wtPath) => startNewSession(wtPath)} />
+			<WorktreeMergeBar root={projectRoot} />
 		</>
 	);
 }
