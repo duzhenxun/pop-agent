@@ -1,7 +1,7 @@
 /**
  * 跨引擎子代理策略转换层（纯函数，不引任何引擎 SDK）。
  *
- * 所有引擎共用 `~/.pi/agent/agents` 下的同一套模板（`*.md`）与全局开关/并发设置（`settings.json`）：
+ * 所有引擎共用 `~/.pop-agent/agents` 下的同一套模板（`*.md`）与全局开关/并发设置（`settings.json`）：
  *   - `pi`：直接按模板起独立 SDK 子会话 + 逐工具白名单；
  *   - `claude`：映射为 `_meta.claudeCode.options.agents`（含 `tools` / `disallowedTools` / `model`）与 `Task` 启停；
  *   - `opencode`：映射为 `OPENCODE_CONFIG_CONTENT` 的 `agent.<id>`（`mode:"subagent"` + 读写/命令权限隔离）；

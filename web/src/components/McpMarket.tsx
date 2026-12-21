@@ -226,7 +226,7 @@ export function McpMarket({
 									className="btn btn-tiny"
 									disabled={busy}
 									onClick={() => onAdd(entry, "global")}
-									title={t("写进 ~/.pi/agent/mcp.json")}
+									title={t("写进当前引擎的全局 MCP 配置", "Written to the current engine's global MCP config")}
 								>
 									＋ {t("添加全局", "Add globally")}
 								</button>
@@ -235,7 +235,7 @@ export function McpMarket({
 									className="btn btn-tiny"
 									disabled={busy}
 									onClick={() => onAdd(entry, "project")}
-									title={t("写进当前项目的 .pi/mcp.json")}
+									title={t("写进当前引擎的项目 MCP 配置", "Written to the current engine's project MCP config")}
 								>
 									＋ {t("添加项目", "Add to project")}
 								</button>

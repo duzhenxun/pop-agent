@@ -259,7 +259,7 @@ export type Runtime = {
 	steerSubagent(runId: string, text: string): Promise<Result>;
 	/** 写入/更新一条外部编排子代理卡片（跨引擎交叉验证），并可选绑定停止回调 */
 	upsertSubagentRun(run: SubagentRunView, onInterrupt?: () => Promise<void> | void): void;
-	/** 新建 / 覆盖一个子代理模板（写 `~/.pi/agent/agents/<id>.md`） */
+	/** 新建 / 覆盖一个子代理模板（写 `~/.pop-agent/agents/<id>.md`） */
 	saveSubagentProfile(profile: SubagentProfileView): Promise<Result>;
 	/** 删掉一个用户模板（内置模板只能停用） */
 	deleteSubagentProfile(profileId: string): Promise<Result>;
@@ -277,7 +277,7 @@ export type Runtime = {
 	refreshPiSessions(force?: boolean): Promise<void>;
 	/** 重新扫独立常驻 Bot 会话目录并同步到快照 */
 	refreshBotSessions(): Promise<void>;
-	/** 重新加载 `~/.pi/agent/agents` 下的 Bot / 子代理模板（跨引擎同步用） */
+	/** 重新加载 `~/.pop-agent/agents` 下的 Bot / 子代理模板（跨引擎同步用） */
 	syncSubagentProfiles(): void;
 	/** 判断给定会话是否属于常驻 Bot（独立于顶栏主引擎） */
 	isBotSession(conversationId: string): boolean;
@@ -364,7 +364,7 @@ export type RuntimeOptions = {
 	 * 不给 = 只存内存（重启即丢；单测 / 最小启动用）。
 	 */
 	handoffStore?: HandoffStore;
-	/** 子代理模板目录的父目录（pi 的 agentDir，默认等于 workspace：不读真实 ~/.pi） */
+	/** Bot / 子代理模板目录的父目录（宿主传 `config.dataDir`，默认落 `~/.pop-agent/agents`；未传时回落 workspace 避免单测读真实目录） */
 	subagentAgentDir?: string;
 	/** pi 已有会话的扫描器（ADR-0021 §1）；不给就不显示那一栏（可选） */
 	piSessions?: () => Promise<PiProject[]>;

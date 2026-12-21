@@ -69,8 +69,10 @@ export function createBuiltinEngineRegistry(options: {
 	aliasSession?: (fromId: string, toId: string) => void;
 	/** pi 的告警同时要进日志（引擎层的 notify 不带 logger） */
 	onLog?: (text: string, meta?: Record<string, unknown>) => void;
-	/** 跨引擎统一子代理策略（从 `~/.pi/agent/agents` 实时读取模板与并发上限） */
+	/** 跨引擎统一子代理策略（从 `~/.pop-agent/agents` 实时读取模板与并发上限） */
 	subagentPolicy?: () => SubagentPolicy;
+	/** Bot / 子代理模板目录的父目录（默认 `~/.pop-agent`，供 Pi SDK 与扩展读取模板和监听变更） */
+	subagentAgentDir?: string;
 	/**
 	 * codex 的 app-server 客户端（与会话清单提供者共享同一个进程）；不给就不注册 codex。
 	 */
@@ -142,6 +144,7 @@ export function createBuiltinEngineRegistry(options: {
 					...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
 					...(options.isCommanderSession ? { isCommanderSession: options.isCommanderSession } : {}),
 					...(options.disabledSubagentsFor ? { disabledSubagentsFor: options.disabledSubagentsFor } : {}),
+					...(options.subagentAgentDir ? { subagentAgentDir: options.subagentAgentDir } : {}),
 					...(options.cron ? { cron: options.cron } : {}),
 					...(options.appearance ? { appearance: options.appearance } : {}),
 					...(options.settings ? { settings: options.settings } : {}),

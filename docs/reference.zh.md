@@ -344,7 +344,7 @@ pop-agent -H 0.0.0.0 -P 'my-pass'             # 直接带密码起，远程用 I
 主 agent 拿到 `Agent` 工具后，可以一次并行开好几个子代理，每个都是**一个真实的会话**（自己的上下文、会话文件、工具白名单）。
 
 - **看**：输入框上方那条「子代理」卡片条 —— 状态、耗时、工具次数、token、花费，点「查看结果」原地展开结果原文与会话文件路径，可以单独停掉某一个；标题里给一眼概览（`2 个在跑` / `8 个已结束`）。
-- **管**：顶栏「子代理」面板管的是**模板**（内置 explore / general-purpose / plan，可停用；也能新建、编辑、删除）：`name / display_name / description / tools / model / thinking / max_turns`，落 `~/.pi/agent/agents/*.md`，与 pi 的 agent 文件同一套格式，可读可改可进 git。
+- **管**：顶栏「子代理」面板管的是**模板**（内置 explore / general-purpose / plan，可停用；也能新建、编辑、删除）：`name / display_name / description / tools / model / thinking / max_turns`，落 `~/.pop-agent/agents/*.md`，可读可改可进 git。
 - **并发**：1–12（默认 4），超出的排队；关掉总开关后模型不再看到 `Agent` 工具。
 - **隔离**：子代理默认不加载技能 / 插件 / 主题 / 上下文文件（快、可预期）；模型不跟随父会话时沿用父会话的模型。
 
@@ -559,7 +559,7 @@ VAPID 密钥与联系方式都在面板里管：密钥首次启动自动生成�
 | opencode / DSH / claude 会话 | 各自的数据目录（opencode 按 cwd `session/list`；DSH 读 `~/.dsh`；claude 读 `~/.claude`） |
 | 会话标题 | pi 取首条 user 消息（只读头 60 行）；改名 = 追加 `session_info.name` |
 | 工作台状态 | `<dataDir>/settings.json`、`approval-rules.json`、`cron.json`、`server.lock`、`logs/`、`uploads/`、`push-subscriptions.json`、`vapid-keys.json`、`push-config.json` |
-| 技能 / 子代理模板 / MCP | `~/.agents/skills/`、`~/.pi/agent/agents/`、`~/.pi/agent/mcp.json` |
+| 技能 / 子代理模板 / MCP | `~/.agents/skills/`、`~/.pop-agent/agents/`、`~/.pi/agent/mcp.json` |
 | 电脑控制 | `~/.agents/skills/agent-computer/`（技能本身）、`~/Library/Application Support/AgentComputer/`（helper 配置、保护名单、socket、截图） |
 | 本机界面偏好 | 浏览器 `localStorage`（`pop-agent.` 前缀：主题、字号、宽度、快捷键、注释、标签页） |
 

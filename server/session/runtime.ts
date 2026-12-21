@@ -274,7 +274,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		});
 	};
 
-	// 子代理（多开 + 模板管理）：引擎跑、宿主投影进快照；模板与开关落 ~/.pi/agent/agents
+	// 子代理（多开 + 模板管理）：引擎跑、宿主投影进快照；模板与开关落 ~/.pop-agent/agents
 	const subagentBridge = createSubagentBridge({
 		agentDir: subagentAgentDir,
 		engine,

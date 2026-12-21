@@ -127,8 +127,8 @@ export function createEngineWiring(options: {
 	/** 技能目录（pi 展开 `/skill:xxx` 用）：由 index 传入本工作台的 skills 目录 */
 	skillPaths?: string[];
 	/**
-	 * 子代理模板目录（pi 的 agentDir，默认 `~/.pi/agent`）。
-	 * codex 的子代理模板从这里读：同一份模板，两个引擎看到的「有哪些子代理」是一致的。
+	 * Bot / 子代理模板目录的父目录（宿主传 `config.dataDir`，默认落 `~/.pop-agent/agents`）。
+	 * 所有引擎共用同一份模板，与 Pi 自身的 `~/.pi/agent` 配置目录彻底解耦（ADR-0011）。
 	 */
 	subagentAgentDir?: string;
 	/**
@@ -347,7 +347,7 @@ export function createEngineWiring(options: {
 		...(options.uiLanguage ? { uiLanguage: options.uiLanguage } : {}),
 		...(options.isCommanderSession ? { isCommanderSession: options.isCommanderSession } : {}),
 		...(options.disabledSubagentsFor ? { disabledSubagentsFor: options.disabledSubagentsFor } : {}),
-		...(options.subagentAgentDir ? { subagentPolicy } : {}),
+		...(options.subagentAgentDir ? { subagentPolicy, subagentAgentDir: options.subagentAgentDir } : {}),
 		...(options.cron ? { cron: options.cron } : {}),
 		...(options.appearance ? { appearance: options.appearance } : {}),
 		...(options.settings ? { settings: options.settings } : {}),

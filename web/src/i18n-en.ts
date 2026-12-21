@@ -200,8 +200,8 @@ export const EN: Record<string, string> = {
 	"停掉这个子代理（不动主会话）": "Stop this subagent (the main conversation keeps running)",
 	"关掉之后 Agent 工具不再暴露给模型（已有的模板保留）":
 		"When off, the Agent tool is hidden from the model (existing templates are kept)",
-	"写进 ~/.pi/agent/mcp.json": "Written to ~/.pi/agent/mcp.json",
-	"写进当前项目的 .pi/mcp.json": "Written to this project's .pi/mcp.json",
+	"写进当前引擎的全局 MCP 配置": "Written to the current engine's global MCP config",
+	"写进当前引擎的项目 MCP 配置": "Written to the current engine's project MCP config",
 	"切换中…": "Switching…",
 	切换后项目与会话跟着新引擎: "Projects and conversations follow the new engine",
 	"删除这个模板（内置模板可以改成同名用户文件再删，等于恢复默认）":

@@ -2,7 +2,7 @@
  * 子代理模板的编辑表单（从 AgentsPanel 拆出：那个文件只负责模板列表与开关，运行记录在对话下方）。
  *
  * 字段与 md 文件一一对应：id / 显示名 / 描述 / 系统指令 / 工具白名单 / 模型 / 思考级别 / 最大轮次。
- * 保存走上行请求，落 `~/.pi/agent/agents/<id>.md`（见 server/subagents/profile-store.ts）。
+ * 保存走上行请求，落 `~/.pop-agent/agents/<id>.md`（见 server/subagents/profile-store.ts）。
  */
 import { useEffect, useMemo, useState } from "react";
 import { BotFace } from "../botface/BotFace.tsx";
@@ -33,7 +33,7 @@ function makeAutoRoleId(label: string, fallbackSuffix: string): string {
 	return `bot-${fallbackSuffix}`;
 }
 
-/** 编辑表单：一个模板的完整字段（保存后写 `~/.pi/agent/agents/<id>.md`） */
+/** 编辑表单：一个模板的完整字段（保存后写 `~/.pop-agent/agents/<id>.md`） */
 export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfileView; onClose: () => void }) {
 	const t = useT();
 	const { language } = useLanguage();
@@ -427,8 +427,8 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 				<span>{t("独立人设与风格（SOUL.md，可选）", "Persona & style (SOUL.md, optional)")}</span>
 				<span className="agents-field-sub">
 					{t(
-						"独立保存于 ~/.pi/agent/agents/<id>/SOUL.md，定义性格、表达姿态与工作原则，与具体任务指令解耦",
-						"Saved separately at ~/.pi/agent/agents/<id>/SOUL.md — defines personality, voice, and working principles, decoupled from task instructions",
+						"独立保存于 ~/.pop-agent/agents/<id>/SOUL.md，定义性格、表达姿态与工作原则，与具体任务指令解耦",
+						"Saved separately at ~/.pop-agent/agents/<id>/SOUL.md — defines personality, voice, and working principles, decoupled from task instructions",
 					)}
 				</span>
 				<textarea
@@ -653,8 +653,8 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 								"Built-in role: saving creates a user file with the same name (you can revert later)",
 							)
 						: t(
-								"保存落盘到 ~/.pi/agent/agents/<id>.md，新对话及下轮回复自动生效",
-								"Saved to ~/.pi/agent/agents/<id>.md; applies automatically to new & next turns",
+								"保存落盘到 ~/.pop-agent/agents/<id>.md，新对话及下轮回复自动生效",
+								"Saved to ~/.pop-agent/agents/<id>.md; applies automatically to new & next turns",
 							)}
 				</span>
 				<div className="agents-form-action-btns">

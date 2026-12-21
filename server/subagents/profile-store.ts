@@ -5,7 +5,7 @@
  *   - 工作台默认采用「按需动态组队」：不再内置写死的研发三席（explore / coder / qa），
  *     总指挥可根据当下任务（调研、策划、写作、运营、分析、开发等）现场决定角色名与人设；
  *   - 底层安全护栏由领域中立的 2 档权限底座（`CAPABILITY_TIERS`：`readonly` / `execute`）统一提供；
- *   - 用户高频复用的角色可保存为「常驻专家模板」落盘到 `~/.pi/agent/agents/*.md`
+ *   - 用户高频复用的角色可保存为「常驻专家模板」落盘到 `~/.pop-agent/agents/*.md`
  *     （frontmatter 描述工具白名单与模型，正文为系统指令，可直接编辑或进 git）；
  *   - 启停 / 并发数落 `agents/settings.json`，且只动我们自己那一个键。
  *
@@ -32,7 +32,7 @@ export type SubagentProfileSpec = {
 	 */
 	descriptionEn?: string;
 	systemPrompt: string;
-	/** 常驻 Bot 的独立性格 / 沟通姿态 / 原则（落盘在 `~/.pi/agent/agents/<id>/SOUL.md`） */
+	/** 常驻 Bot 的独立性格 / 沟通姿态 / 原则（落盘在 `~/.pop-agent/agents/<id>/SOUL.md`） */
 	soul?: string;
 	/** 几何核心轮廓 ID（如 circle / squircle / hexagon / diamond / shield / triangle / sigil） */
 	shape?: string;

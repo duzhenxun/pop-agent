@@ -55,6 +55,8 @@ import type {
 type PiSdkEngineOptions = {
 	/** 引擎 SDK 的全局配置目录（默认 ~/.pi/agent，模型与凭据都在那里） */
 	agentDir?: string;
+	/** Bot / 子代理模板目录的父目录（默认 ~/.pop-agent；不传时回落 agentDir 以兼容旧测试） */
+	subagentAgentDir?: string;
 	/** 会话存储目录（默认 `~/.pi/agent/sessions/<编码后的 cwd>/`）。
 	 * **测试必须显式传临时目录**：否则会写进用户的真实会话存储（踩过）。 */
 	sessionDir?: string;
@@ -185,7 +187,12 @@ type SessionHandle = {
  * 列全而不是靠猜 `resourceLoader` 读什么：漏一条的后果就是用户改了它、提示词却没跟着变 ——
  * 那正是这套指纹要解决的问题（技能启停 / MCP 增删 / AGENTS.md 改一行）。
  */
-function resourceWatchFor(workspace: string, agentDir: string, skillPaths: readonly string[]): WatchedPath[] {
+function resourceWatchFor(
+	workspace: string,
+	agentDir: string,
+	subagentAgentDir: string,
+	skillPaths: readonly string[],
+): WatchedPath[] {
 	const watched: WatchedPath[] = [
 		// pi 自己的配置目录（全局作用域）
 		{ path: join(agentDir, "AGENTS.md") },
@@ -195,7 +202,7 @@ function resourceWatchFor(workspace: string, agentDir: string, skillPaths: reado
 		{ path: join(agentDir, "settings.json") },
 		// 技能与子代理模板：启停是**改名**（`SKILL.md` ↔ `.SKILL.md.disabled`），变的是技能自己那层目录
 		{ path: join(agentDir, "skills"), depth: 2 },
-		{ path: join(agentDir, "agents"), depth: 2 },
+		{ path: join(subagentAgentDir, "agents"), depth: 2 },
 	];
 	// 项目作用域：`<workspace>/.pi/` 里的那几份（项目覆盖全局）
 	const projectDir = join(workspace, getLoadedPiBundle()?.codingAgent.CONFIG_DIR_NAME ?? ".pi");
@@ -647,7 +654,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 	const approvalConversationBySession = new Map<string, string>();
 	// 子代理运行时（ADR：多开 + 面板管理）：会话文件放在父会话旁边，工具白名单来自模板
 	const resolvedAgentDir = resolveAgentDir();
-	const subagentSettings = readSubagentSettings(resolvedAgentDir);
+	const resolvedSubagentAgentDir = options.subagentAgentDir ?? resolvedAgentDir;
+	const subagentSettings = readSubagentSettings(resolvedSubagentAgentDir);
 	const subagents = createPiSubagents({
 		agentDir: resolvedAgentDir,
 		sessionDir: options.sessionDir,
@@ -725,6 +733,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		const { DefaultResourceLoader, createAgentSession } = (await requirePiBundle()).codingAgent;
 		const readOnly = sessionFlags.readOnly === true;
 		const agentDir = resolveAgentDir();
+		const subagentAgentDir = options.subagentAgentDir ?? agentDir;
 		// 子会话要按父会话归档：会话文件名在 createAgentSession 之后才确定，所以用一个懒引用
 		const parentSessionPath = () => sessionManager.getSessionFile() ?? sessionPath;
 		const approvalConversationId = approvalConversationBySession.get(sessionId) ?? sessionId;
@@ -734,7 +743,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		const subagentReady =
 			!readOnly &&
 			sessionId !== PREWARM_ID &&
-			readSubagentSettings(agentDir).enabled;
+			readSubagentSettings(subagentAgentDir).enabled;
 		const commanderActive = subagentReady && Boolean(options.isCommanderSession?.(sessionId));
 		const botProfile =
 			!readOnly && sessionId !== PREWARM_ID
@@ -770,7 +779,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 			extensionFactories.push(
 				makeSubagentToolExtension({
 					port: subagents,
-					agentDir,
+					agentDir: subagentAgentDir,
 					conversationId: sessionId,
 					workspace,
 					parentSessionPath,
@@ -823,7 +832,7 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 
 		const subscriptions = new Set<() => void>();
 		// 指纹清单在会话级别用一个：指挥开关或按项目禁用岗位变化时，下一轮自动无损重开会话更新工具集
-		const resourceWatch = resourceWatchFor(workspace, agentDir, options.skillPaths ?? []);
+		const resourceWatch = resourceWatchFor(workspace, agentDir, subagentAgentDir, options.skillPaths ?? []);
 		const resourceExtra = () => {
 			const currentBot =
 				!readOnly && sessionId !== PREWARM_ID

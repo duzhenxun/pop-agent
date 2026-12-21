@@ -176,7 +176,7 @@ export function probeMetrics(
 }
 
 /**
- * 子代理策略：由宿主从 `~/.pi/agent/agents` 读出来给我们（引擎不碰磁盘上的模板文件）。
+ * 子代理策略：由宿主从 `~/.pop-agent/agents` 读出来给我们（引擎不碰磁盘上的模板文件）。
  *
  * 拿到的模板会以「`thread/start` 的按会话 config + developer instructions」的形式注入：
  * **不写**用户全局的 `~/.codex/config.toml`，所以 Codex Desktop / CLI 那边一点不受影响。

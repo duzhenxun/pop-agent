@@ -6,7 +6,7 @@
  *   - 宿主决定「面板上显示哪些、并发上限是多少、模板存在哪」；
  *   - 快照只带**当前会话**的运行记录（别的会话的子代理不该占这一帧的体积）。
  *
- * 模板与开关落 `~/.pi/agent/agents`（见 subagents/profile-store.ts）：
+ * 模板与开关落 `~/.pop-agent/agents`（见 subagents/profile-store.ts）：
  * 面板改完立刻对**新建的**子代理生效（已经在跑的不动）。
  */
 import type { SubagentProfileView, SubagentRunView, SubagentSettingsView } from "../protocol.js";

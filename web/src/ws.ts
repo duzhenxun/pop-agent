@@ -384,7 +384,7 @@ export function steerSubagent(runId: string, text: string): void {
 	send({ id: `req-${++seq}`, type: "steer_subagent", payload: { runId, text: clean } });
 }
 
-/** 存一个子代理 / 常驻 Bot 模板（落 `~/.pi/agent/agents/<id>.md`），返回服务端回包供表单判断成败 */
+/** 存一个子代理 / 常驻 Bot 模板（落 `~/.pop-agent/agents/<id>.md`），返回服务端回包供表单判断成败 */
 export function saveSubagentProfile(profile: SubagentProfileView): Promise<WsReply> {
 	return sendWithReply((id) => ({ id, type: "save_subagent_profile", payload: { profile } }));
 }

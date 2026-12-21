@@ -554,7 +554,7 @@ export type SubagentProfileView = {
 	/** 内置模板的英文描述（仅当描述还是内置原句时下发；界面用它 `t(description, descriptionEn)`） */
 	descriptionEn?: string;
 	systemPrompt: string;
-	/** 常驻 Bot 的独立性格 / 沟通姿态 / 原则（落盘在 `~/.pi/agent/agents/<id>/SOUL.md`） */
+	/** 常驻 Bot 的独立性格 / 沟通姿态 / 原则（落盘在 `~/.pop-agent/agents/<id>/SOUL.md`） */
 	soul?: string;
 	/** 几何核心轮廓 ID（如 circle / squircle / hexagon / diamond / shield / triangle / sigil） */
 	shape?: string;
@@ -885,7 +885,7 @@ export type SetEnabledModelsRequest = {
 };
 export type SetThinkingLevelRequest = { id: string; type: "set_thinking_level"; payload: { level: string } };
 
-/** 新建/覆盖一个子代理模板（写 `~/.pi/agent/agents/<id>.md`） */
+/** 新建/覆盖一个子代理模板（写 `~/.pop-agent/agents/<id>.md`） */
 export type SaveSubagentProfileRequest = {
 	id: string;
 	type: "save_subagent_profile";

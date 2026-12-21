@@ -24,6 +24,7 @@ import { clearLastSession, readLastView, resolveBootEngine, saveLastEngine, save
 import { createFileSettingsStore, readSettingsSync, resolveUiLanguage } from "./session/settings.js";
 import { createBotSessionsProvider, createPiSessionsProvider, piAgentDir } from "./session/pi-sessions-provider.js";
 import { findSubagentProfile } from "./subagents/profile-store.js";
+import { migrateLegacyAgentsDir } from "./subagents/migrate.js";
 import { createBotGroupStore } from "./bots/group-store.js";
 import { createExternalBotSessionStore } from "./bots/ext-session-store.js";
 import { enrichModelOptions } from "./util/model-specs.js";
@@ -443,8 +444,8 @@ const engineWiring = createEngineWiring({
 	// 技能目录：pi 只扫自己那份（~/.pi/agent/skills），我们的技能在 ~/.agents/skills。
 	// 不给它，`/skill:xxx` 就不会被展开成技能正文（模型只会收到字面文本）。
 	skillPaths: [defaultSkillsDir()],
-	// 子代理模板目录：pi 与 codex 共用同一份（codex 的 spawn 类型就是这些模板）
-	subagentAgentDir: piAgentDir(),
+	// Bot / 子代理模板目录：统一落工作台自己的 dataDir（~/.pop-agent/agents），与 Pi 配置目录隔离
+	subagentAgentDir: config.dataDir,
 	// 「下一步建议」要几条 = 设置里「想想」的那个数：pi / codex 建会话时现读（读的是盘上的
 	// settings.json，改了设置下一条会话就生效）；dsh 只能在启动时取一次（进程级 patch）
 	thinkCount: () => readSettingsSync(config.dataDir).thinkCount,
@@ -474,7 +475,7 @@ const engineWiring = createEngineWiring({
 	botProfileFor: (sessionId, explicitBotId) => {
 		const botId = explicitBotId || readSettingsSync(config.dataDir).botPrefs?.sessionBotMap[sessionId];
 		if (!botId) return null;
-		return findSubagentProfile(piAgentDir(), botId);
+		return findSubagentProfile(config.dataDir, botId);
 	},
 	onNotice: (text, level) => poolRef.current?.forClient().notify(text, level),
 	// 引擎子进程的 stderr / 诊断输出：正常运行时它是噪声（codex、dsh 都会吐），
@@ -756,8 +757,8 @@ const runtimePool = createRuntimePool({
 			turnTimeoutMs: config.turnTimeoutMs,
 			settings: sharedSettingsStore,
 			handoffStore,
-			// 子代理模板落 ~/.pi/agent/agents（pi 读的就是这套 md 模板）
-			subagentAgentDir: piAgentDir(),
+			// Bot / 子代理模板落 ~/.pop-agent/agents（与 settings.json / bot-groups 归拢在一起）
+			subagentAgentDir: config.dataDir,
 			uploadStore: {
 				read: (id) => uploadStore.read(id),
 				/** 路径必须跟实际落盘名一致（带原名的那份），不能再拿 `join(dir, id)` 自己拼 */
@@ -1670,6 +1671,8 @@ function printStartBanner(options: { cli: string; version: string; url: string }
 async function main(): Promise<void> {
 	// 旧数据目录（~/.pop-agent）自动搬到新目录：dev 直接跑本文件时也要搬
 	migrateLegacyDataDir({ dataDir: config.dataDir, log: (line) => logger.info(line) });
+	// 一次性单向拷贝迁移旧 ~/.pi/agent/agents → ~/.pop-agent/agents（保留原目录，绝不覆盖新配置）
+	migrateLegacyAgentsDir({ fromDir: piAgentDir(), toDir: config.dataDir, log: (line) => logger.info(line) });
 	const problems = [...envProblems, ...validateConfig(config, { home: homedir() })];
 	if (problems.length > 0) {
 		for (const problem of problems) logger.error(`启动自检失败：${problem}`);

@@ -87,7 +87,7 @@ export type ServerState = {
 	queued: { id: string; conversationId: string; text: string; mode: QueuedMode }[];
 	/** 子代理运行记录（按会话分组；面板只看当前会话那一份） */
 	subagentsByConversation: Record<string, SubagentRunView[]>;
-	/** 子代理模板（内置 + `~/.pi/agent/agents/*.md`）；空数组 = 当前引擎没有子代理 */
+	/** 子代理模板（内置 + `~/.pop-agent/agents/*.md`）；空数组 = 当前引擎没有子代理 */
 	subagentProfiles: SubagentProfileView[];
 	/** 子代理总开关与并发上限 */
 	subagentSettings: SubagentSettingsView;
