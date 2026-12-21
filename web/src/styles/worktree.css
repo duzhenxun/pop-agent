@@ -64,8 +64,9 @@
 
 /* ---- 浮层容器（复用 .proj-menu / ProjectMenuPopover） ---- */
 .wt-menu {
-	width: 316px;
-	max-width: min(340px, calc(100vw - 16px));
+	min-width: min(340px, calc(100vw - 24px));
+	width: max-content;
+	max-width: min(560px, calc(100vw - 24px));
 	max-height: min(62vh, 460px);
 	display: flex;
 	flex-direction: column;
@@ -84,9 +85,11 @@
 }
 
 .wt-menu-title-wrap {
+	flex: 1 1 auto;
 	display: flex;
 	align-items: baseline;
-	gap: 6px;
+	flex-wrap: wrap;
+	gap: 2px 6px;
 	min-width: 0;
 }
 
@@ -94,9 +97,10 @@
 	color: var(--text);
 	font-size: 12.5px;
 	font-weight: 600;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	line-height: 1.35;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-menu-sub {
@@ -284,6 +288,8 @@
 	color: var(--text-dim);
 	font-size: 11.5px;
 	line-height: 1.45;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-confirm-text b {
@@ -304,9 +310,9 @@
 }
 
 .wt-confirm-files li {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-confirm-check {
@@ -338,7 +344,7 @@
 
 .wt-row {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 2px;
 	border-radius: 7px;
 	padding-right: 2px;
@@ -394,7 +400,7 @@
 
 .wt-row-top {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 5px;
 	min-width: 0;
 }
@@ -405,9 +411,10 @@
 	color: var(--text);
 	font-size: 12.5px;
 	font-weight: 500;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	line-height: 1.35;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-row.is-active .wt-branch-name {
@@ -422,6 +429,7 @@
 
 .wt-kind-tag {
 	flex: none;
+	margin-top: 1px;
 	padding: 0 5px;
 	border-radius: 4px;
 	font-size: 10px;
@@ -450,11 +458,12 @@
 }
 
 .wt-folder-name {
-	max-width: 130px;
+	min-width: 0;
 	font-family: var(--mono);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	line-height: 1.35;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-pill {
@@ -482,11 +491,12 @@
 }
 
 .wt-pill-bot {
-	max-width: 110px;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	min-width: 0;
 	color: var(--accent);
 	background: color-mix(in srgb, var(--accent) 11%, transparent);
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
 }
 
 .wt-pill-prunable {
@@ -500,6 +510,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 1px;
+	margin-top: 3px;
 }
 
 .wt-act-btn {
