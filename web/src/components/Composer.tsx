@@ -355,9 +355,8 @@ export function Composer({
 	 * 贴着输入框比在底部状态栏更顺手，也不会跟状态栏那些「会话级 / 全局」的开关混在一起。
 	 */
 	const chipsHere = true;
-	// 「模板 / 想想 / 快捷指令」三块要不要显示：默认都显示，开关在设置 → 界面 → 对话窗口。
-	// 纯本机偏好（localStorage）：手机和桌面各一份，一边关掉不会带走另一边。
-	// 默认值交给 `composerItemDefault`（「快捷指令」默认关，其余默认开）
+	// 输入框上方那一排各项的显隐（设置 → 对话 → 对话窗口，纯本机偏好 localStorage）：
+	// 默认值交给 `composerItemDefault`（项目 / 分支 / Worktree / 指挥默认隐藏，其余默认开启）
 	const [showBlocks] = usePrefFlags(COMPOSER_TOGGLES, COMPOSER_ITEM_KEY, composerItemDefault);
 	/** 裸回车是发送还是换行（设置 → 界面 → 对话窗口；默认发送） */
 	const [enterSend] = useStoredBool(COMPOSER_ENTER_SEND_KEY, COMPOSER_ENTER_SEND_DEFAULT);
@@ -1715,13 +1714,21 @@ export function Composer({
 							ephemeral={newSession.ephemeral}
 							onChange={newSession.onWorkspaceChange}
 							onEphemeralChange={newSession.onEphemeralChange}
+							showProject={showBlocks.project}
+							showBranch={showBlocks.branch}
+							showWorktree={showBlocks.worktree}
 						/>
 					) : projectChips ? (
-						<ProjectBranchChips projectRoot={projectChips} />
+						<ProjectBranchChips
+							projectRoot={projectChips}
+							showProject={showBlocks.project}
+							showBranch={showBlocks.branch}
+							showWorktree={showBlocks.worktree}
+						/>
 					) : null}
 					{chipsHere && showBlocks.model ? <ModelChips surface={surface} part="model" /> : null}
 					{chipsHere && showBlocks.thinking ? <ModelChips surface={surface} part="thinking" /> : null}
-					{!tempChat ? (
+					{!tempChat && showBlocks.commander ? (
 						<CommanderChip
 							conversationId={conversationId}
 							newSessionWorkspace={newSession?.workspace ?? null}

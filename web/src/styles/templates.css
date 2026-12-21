@@ -591,6 +591,15 @@
 	color: var(--text);
 }
 
+/* 当前分支有未提交改动：在暗淡灰文字基调上轻微偏暖，保持克制 */
+.composer-topbar .new-scope-chip.new-scope-chip-dirty {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 45%, var(--text-faint));
+}
+
+.composer-topbar .new-scope-chip.new-scope-chip-dirty:hover {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 58%, var(--text));
+}
+
 .composer-topbar .quick-chip:hover:not(:disabled) {
 	background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
 	border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
@@ -628,7 +637,11 @@
 	flex: none;
 }
 
-.composer-topbar:not(:has(button, [role="button"], .tool-chip)) {
+.composer-topbar .new-session-scope:empty {
+	display: none;
+}
+
+.composer-topbar:not(:has(button, [role="button"], .tool-chip, .new-scope-chip, .wt-merge-bar)) {
 	display: none;
 }
 

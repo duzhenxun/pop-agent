@@ -76,8 +76,15 @@ export function GitBranchTag({ git }: { git: GitBranchControl }) {
 			<button
 				type="button"
 				ref={setAnchor}
-				className={`files-branch${open ? " files-branch-open" : ""}${flash ? " files-branch-flash" : ""}`}
-				title={t(`当前 git 分支：${name}（点开切换）`, `Current git branch: ${name} (click to switch)`)}
+				className={`files-branch${git.dirtyCount > 0 ? " files-branch-dirty" : ""}${open ? " files-branch-open" : ""}${flash ? " files-branch-flash" : ""}`}
+				title={
+					git.dirtyCount > 0
+						? t(
+								`当前 git 分支：${name}（${git.dirtyCount} 个文件有改动，点开切换）`,
+								`Current git branch: ${name} (${git.dirtyCount} uncommitted file(s), click to switch)`,
+							)
+						: t(`当前 git 分支：${name}（点开切换）`, `Current git branch: ${name} (click to switch)`)
+				}
 				aria-haspopup="menu"
 				aria-expanded={open}
 				onClick={() => {

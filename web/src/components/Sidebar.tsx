@@ -43,12 +43,15 @@ import { NewChatButton } from "./NewChatButton.tsx";
 import { SideToggle } from "./SideToggle.tsx";
 import { useBrandName } from "../use-brand-name.ts";
 import { tNow, useT } from "../use-language.ts";
+import { useStoredBool } from "../use-stored-bool.ts";
 import { useStoredNumber } from "../use-stored-number.ts";
 import {
 	SESSIONS_PER_PROJECT_DEFAULT,
 	SESSIONS_PER_PROJECT_KEY,
 	SESSIONS_PER_PROJECT_MAX,
 	SESSIONS_PER_PROJECT_MIN,
+	SIDEBAR_BOTS_DEFAULT,
+	SIDEBAR_BOTS_KEY,
 } from "../ui-prefs.ts";
 // 「跑完了、你还没看」的圆点（存 localStorage；判定在 App 里的 useUnseenFinishWatch）
 import { clearUnseen, clearUnseenMany } from "../session-unseen.ts";
@@ -184,6 +187,8 @@ function SidebarInner({
 		SESSIONS_PER_PROJECT_MIN,
 		SESSIONS_PER_PROJECT_MAX,
 	);
+	// 左侧栏 Bots 区块显隐：设置 → 界面 → 左侧栏可切换（默认显示）
+	const [showSidebarBots] = useStoredBool(SIDEBAR_BOTS_KEY, SIDEBAR_BOTS_DEFAULT);
 	// 跑完了、还没点开看过的会话（会话行 / 项目行上的小蓝点）
 	const unseen = useUnseenMarks();
 	// 项目偏好来自 settings.json（ADR-0028）：置顶 / 顺序 / 别名都是服务端事实源
@@ -1036,18 +1041,20 @@ function SidebarInner({
 					) : null}
 				</section>
 			) : null}
-			<SidebarBots
-				entries={botData.entries}
-				activeId={activeId}
-				onCreateBot={() => onCreateBot?.()}
-				onCreateGroup={onCreateGroup}
-				onEditBot={(profile) => onEditBot?.(profile)}
-				onEditGroup={onEditGroup}
-				onClearUnseen={(id) => clearUnseen(id)}
-				renderBotSession={(session, { botId, groupId, isPrimary }) =>
-					renderSession(session, { noDrag: true, botId, groupId, isBotPrimary: isPrimary })
-				}
-			/>
+			{showSidebarBots ? (
+				<SidebarBots
+					entries={botData.entries}
+					activeId={activeId}
+					onCreateBot={() => onCreateBot?.()}
+					onCreateGroup={onCreateGroup}
+					onEditBot={(profile) => onEditBot?.(profile)}
+					onEditGroup={onEditGroup}
+					onClearUnseen={(id) => clearUnseen(id)}
+					renderBotSession={(session, { botId, groupId, isPrimary }) =>
+						renderSession(session, { noDrag: true, botId, groupId, isBotPrimary: isPrimary })
+					}
+				/>
+			) : null}
 			<div className={`sidebar-head${selectedIds.length > 0 ? " sidebar-head-selecting" : ""}`}>
 				{/* 标题 = 整块的开关（跟下面「文件管理」一致）：点一下把这条列表整体收起，再点展开 */}
 				<button

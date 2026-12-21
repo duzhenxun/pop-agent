@@ -67,6 +67,14 @@ export function GitBranchMenu({
 					⟳
 				</button>
 			</div>
+			{!confirm && git.dirtyCount > 0 ? (
+				<div className="files-branch-dirty-note">
+					<span className="files-branch-dirty-dot" aria-hidden="true" />
+					<span>
+						{t(`${git.dirtyCount} 个文件有未提交改动`, `${git.dirtyCount} uncommitted file(s)`)}
+					</span>
+				</div>
+			) : null}
 			{confirm ? (
 				<div className="files-branch-confirm">
 					<div className="files-branch-confirm-text">
@@ -133,7 +141,6 @@ export function GitBranchMenu({
 								disabled={pending !== null}
 								onClick={() => void pick(name)}
 							>
-								<span className="files-branch-tick">{current ? "✓" : ""}</span>
 								<span className="files-branch-item-name">{name}</span>
 								{pending === name ? <span className="files-branch-pending">{t("切换中…")}</span> : null}
 							</button>

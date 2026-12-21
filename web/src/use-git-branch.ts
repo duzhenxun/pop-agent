@@ -22,6 +22,8 @@ type GitBranch = {
 	branch: string | null;
 	/** 本地分支名（最近提交的排前面）；不是仓库 / 没装 git 时是空数组 */
 	branches: string[];
+	/** 当前工作区未提交的改动文件数（0 = 干净） */
+	dirtyCount: number;
 	/** 列不出分支的原因（例如机器上没装 git）：界面照常显示当前分支，只禁用下拉 */
 	error?: string;
 };
@@ -29,10 +31,12 @@ type GitBranch = {
 /** 切分支的结果：`dirty` 有值 = 服务端没切，在等界面确认 */
 type CheckoutOutcome = { ok: true } | { ok: false; message: string; dirty?: { files: string[]; total: number } };
 
-const EMPTY: GitBranch = { isRepo: false, branch: null, branches: [] };
+const EMPTY: GitBranch = { isRepo: false, branch: null, branches: [], dirtyCount: 0 };
 
 /** 轮询间隔：HEAD 是一次 `fs.readFile`，3 秒一次可以忽略不计 */
 const POLL_MS = 3000;
+/** 未提交文件数轮询节流：避免 3 秒打一次 `git status` */
+const DIRTY_POLL_MS = 6000;
 
 /**
  * 一个 root 一份「分支源」：定时轮询 + 订阅者广播。
@@ -54,30 +58,59 @@ type Feed = {
 	listeners: Set<() => void>;
 	timer: ReturnType<typeof setInterval> | null;
 	inFlight: boolean;
+	dirtyInFlight: boolean;
+	dirtyAt: number;
 };
 
 const feeds = new Map<string, Feed>();
 
 const branchUrl = (root: string) => `/api/files/branch?root=${encodeURIComponent(root)}`;
+const statusUrl = (root: string) => `/api/files/git/status?root=${encodeURIComponent(root)}`;
+
+/** 查未提交改动文件数（共享 feed，节流 6 秒；强制刷新时传 force） */
+async function pollDirtyCount(root: string, feed: Feed, force = false): Promise<void> {
+	if (feed.dirtyInFlight) return;
+	if (!force && (document.hidden || Date.now() - feed.dirtyAt < DIRTY_POLL_MS)) return;
+	feed.dirtyInFlight = true;
+	feed.dirtyAt = Date.now();
+	try {
+		const response = await fetch(statusUrl(root));
+		if (!response.ok || feeds.get(root) !== feed) return;
+		const body = (await response.json()) as { isRepo?: unknown; entries?: Record<string, unknown> };
+		const nextCount =
+			body.isRepo === true && body.entries && typeof body.entries === "object" ? Object.keys(body.entries).length : 0;
+		if (nextCount === feed.state.dirtyCount) return;
+		feed.state = { ...feed.state, dirtyCount: nextCount };
+		for (const listener of feed.listeners) listener();
+	} catch {
+		// 静默忽略，下次轮询再试
+	} finally {
+		feed.dirtyInFlight = false;
+	}
+}
 
 /** 只读分支（便宜）：变了就更新 state 并打 changedAt，然后把所有订阅者叫醒 */
 async function pollBranch(root: string, feed: Feed): Promise<void> {
 	if (document.hidden || feed.inFlight) return;
 	feed.inFlight = true;
+	let branchChanged = false;
 	try {
 		const response = await fetch(branchUrl(root));
 		if (!response.ok) return;
 		const body = (await response.json()) as { isRepo?: unknown; branch?: unknown };
 		const isRepo = body.isRepo === true;
 		const branch = typeof body.branch === "string" ? body.branch : null;
-		if (isRepo === feed.state.isRepo && branch === feed.state.branch) return;
-		// `branches` 保留上一次的清单：轮询只负责「现在在哪个分支」，
-		// 清单要 spawn git，留给打开菜单时刷（见下面的 `refresh`）
-		feed.state = { ...feed.state, isRepo, branch };
-		// 第一次拿到值只是「基线」，不算切换（见`Feed.seen`的注释）
-		if (feed.seen) feed.changedAt = Date.now();
-		feed.seen = true;
-		for (const listener of feed.listeners) listener();
+		if (isRepo !== feed.state.isRepo || branch !== feed.state.branch) {
+			branchChanged = true;
+			// `branches` 保留上一次的清单：轮询只负责「现在在哪个分支」，
+			// 清单要 spawn git，留给打开菜单时刷（见下面的 `refresh`）
+			feed.state = { ...feed.state, isRepo, branch, dirtyCount: isRepo ? feed.state.dirtyCount : 0 };
+			// 第一次拿到值只是「基线」，不算切换（见`Feed.seen`的注释）
+			if (feed.seen) feed.changedAt = Date.now();
+			feed.seen = true;
+			for (const listener of feed.listeners) listener();
+		}
+		if (isRepo) void pollDirtyCount(root, feed, branchChanged);
 	} catch {
 		// 拿不到就当没变（服务端重启中之类）：下一次轮询还会再问
 	} finally {
@@ -89,7 +122,16 @@ async function pollBranch(root: string, feed: Feed): Promise<void> {
 function feedFor(root: string): Feed {
 	let feed = feeds.get(root);
 	if (feed) return feed;
-	feed = { state: EMPTY, changedAt: 0, seen: false, listeners: new Set(), timer: null, inFlight: false };
+	feed = {
+		state: EMPTY,
+		changedAt: 0,
+		seen: false,
+		listeners: new Set(),
+		timer: null,
+		inFlight: false,
+		dirtyInFlight: false,
+		dirtyAt: 0,
+	};
 	const created = feed;
 	feeds.set(root, created);
 	created.timer = setInterval(() => void pollBranch(root, created), POLL_MS);
@@ -103,7 +145,10 @@ function feedFor(root: string): Feed {
 if (typeof document !== "undefined") {
 	document.addEventListener("visibilitychange", () => {
 		if (document.hidden) return;
-		for (const [root, feed] of feeds) void pollBranch(root, feed);
+		for (const [root, feed] of feeds) {
+			void pollBranch(root, feed);
+			if (feed.state.isRepo) void pollDirtyCount(root, feed, true);
+		}
 	});
 }
 
@@ -121,16 +166,19 @@ async function loadBranches(root: string, feed: Feed): Promise<void> {
 		const response = await fetch(`/api/files/git?root=${encodeURIComponent(root)}`);
 		const body = (await response.json()) as Partial<GitBranch>;
 		if (feeds.get(root) !== feed) return; // 期间被释放了
+		const isRepo = body.isRepo === true;
 		feed.state = {
-			isRepo: body.isRepo === true,
+			isRepo,
 			branch: body.branch ?? null,
 			branches: Array.isArray(body.branches) ? body.branches : [],
+			dirtyCount: isRepo ? feed.state.dirtyCount : 0,
 			error: typeof body.error === "string" ? body.error : undefined,
 		};
 		// 这里**不**打`changedAt`：清单是「打开菜单 / 点刷新」要的，它回来得晚，
 		// 如果它也叫「变化」就会让标签多闪一下。变化与否交给轮询判断（它比的是上一次的值）。
 		feed.seen = true;
 		for (const listener of feed.listeners) listener();
+		if (isRepo) void pollDirtyCount(root, feed, true);
 	} catch {
 		// 拿不到就当不是仓库（不显示分支）
 	}
@@ -179,6 +227,7 @@ export function useGitBranch(root: string | null): GitBranch & {
 		if (entry === null || entry.root !== root) return;
 		void loadBranches(entry.root, entry.feed);
 		void pollBranch(entry.root, entry.feed);
+		void pollDirtyCount(entry.root, entry.feed, true);
 	}, [root]);
 
 	const checkout = useCallback(
@@ -221,9 +270,11 @@ export function useGitBranch(root: string | null): GitBranch & {
 						isRepo: body.isRepo === true,
 						branch: next,
 						branches: Array.isArray(body.branches) ? body.branches : [],
+						dirtyCount: feed.state.dirtyCount,
 						error: undefined,
 					};
 					for (const listener of feed.listeners) listener();
+					if (feed.state.isRepo) void pollDirtyCount(root, feed, true);
 				}
 				return { ok: true };
 			} catch {

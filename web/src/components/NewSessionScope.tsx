@@ -50,6 +50,9 @@ export function NewSessionScope({
 	ephemeral,
 	onChange,
 	onEphemeralChange,
+	showProject = true,
+	showBranch = true,
+	showWorktree = true,
 }: {
 	/**
 	 * 这条新会话要落在哪个项目（绝对路径）。
@@ -61,6 +64,9 @@ export function NewSessionScope({
 	ephemeral: boolean;
 	onChange: (cwd: string | null) => void;
 	onEphemeralChange: (ephemeral: boolean) => void;
+	showProject?: boolean;
+	showBranch?: boolean;
+	showWorktree?: boolean;
 }) {
 	const t = useT();
 	const snapshot = useAppSelector((state) => state.snapshot);
@@ -139,9 +145,17 @@ export function NewSessionScope({
 		row?.scrollIntoView({ block: "nearest" });
 	}, [activeIndex]);
 
+	const showProjectChip = !tempOnly && showProject;
+	const showEphemeralChip = ephemeral && canEphemeral;
+	const showBranchChip = !tempOnly && showBranch && git.isRepo && Boolean(git.branch);
+	const showWorktreeMenu = !tempOnly && showWorktree && Boolean(workspace);
+	if (!showProjectChip && !showEphemeralChip && !showBranchChip && !showWorktreeMenu) {
+		return null;
+	}
+
 	return (
 		<div className="new-session-scope">
-			{tempOnly ? null : (
+			{showProjectChip ? (
 				<button
 					type="button"
 					ref={setAnchor}
@@ -165,7 +179,7 @@ export function NewSessionScope({
 						<path d="m4.4 6.4 3.6 3.6 3.6-3.6" />
 					</svg>
 				</button>
-			)}
+			) : null}
 			{/*
 			 * 「临时（不保存）」开着时的提示胶囊：**点了就关**。
 			 * 为什么单独立一颗而不只靠下拉框里的✓：这一项一旦开了，丢内容的后果比选错项目重得多
@@ -194,26 +208,36 @@ export function NewSessionScope({
 			 * 留一颗「分支：无」既占地方又让人以为能点。
 			 * 临时会话时也不画：切分支是对项目做的写操作，跟「随手问一句就走」不是一回事。
 			 */}
-			{git.isRepo && git.branch && !tempOnly ? (
+			{showBranchChip ? (
 				<button
 					type="button"
 					ref={setBranchAnchor}
-					className="new-scope-chip"
-					title={t(`当前分支：${git.branch}（点一下切换）`, `Current branch: ${git.branch} (click to switch)`)}
+					className={`new-scope-chip${git.dirtyCount > 0 ? " new-scope-chip-dirty" : ""}`}
+					title={
+						git.dirtyCount > 0
+							? t(
+									`当前分支：${git.branch}（${git.dirtyCount} 个文件有改动，点一下切换）`,
+									`Current branch: ${git.branch} (${git.dirtyCount} uncommitted file(s), click to switch)`,
+								)
+							: t(`当前分支：${git.branch}（点一下切换）`, `Current branch: ${git.branch} (click to switch)`)
+					}
 					aria-haspopup="menu"
 					aria-expanded={branchOpen}
-					onClick={() => setBranchOpen((value) => !value)}
+					onClick={() => {
+						if (!branchOpen) git.refresh();
+						setBranchOpen((value) => !value);
+					}}
 				>
 					{/* 分支图标跟文件区那枚标签同一套线条（两个圆点 + 一条曲线），不另画一个 */}
 					<BranchIcon className="new-scope-icon new-scope-branch-icon" />
 					<span className="new-scope-label">{git.branch}</span>
 				</button>
 			) : null}
-			{workspace && !tempOnly ? (
+			{showWorktreeMenu && workspace ? (
 				<WorktreeMenu root={workspace} onSelectWorktree={(wtPath) => setNewSessionWorkspace(wtPath)} />
 			) : null}
 
-			{open && anchor ? (
+			{showProjectChip && open && anchor ? (
 				<ProjectMenuPopover
 					anchor={anchor}
 					className="proj-menu new-scope-menu"
@@ -370,7 +394,7 @@ export function NewSessionScope({
 				</ProjectMenuPopover>
 			) : null}
 
-			{branchOpen && branchAnchor ? (
+			{showBranchChip && branchOpen && branchAnchor ? (
 				<GitBranchMenu anchor={branchAnchor} git={git} align="center" onClose={() => setBranchOpen(false)} />
 			) : null}
 

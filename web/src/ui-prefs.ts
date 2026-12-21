@@ -230,18 +230,29 @@ export const APPBAR_TEMPCHAT_KEY = "pop-agent.appbar.tempchat";
 export const APPBAR_TEMPCHAT_DEFAULT = true;
 
 /**
- * 「对话窗口」输入框上方那一排三块：模板库按钮、想想按钮、快捷指令。
- * 跟顶栏同一套判据：勾上才显示，默认全勾（见设置里的「界面 → 对话窗口」）。
+ * 「对话窗口」输入框上方那一排：项目 / 分支 / Worktree / 模型 / 思考强度 / 指挥 / 提示词 / 想想 / 快捷指令。
+ * 跟顶栏同一套判据：勾上才显示（见设置里的「对话 → 对话窗口」）。
+ * 其中「模型 / 思考强度 / 提示词 / 想想 / 快捷指令」默认开启；「项目 / 分支 / Worktree / 指挥」默认隐藏（false）。
  *
  * 「快捷指令」原来是服务端设置（`quickPhrasesEnabled`，多设备一致），后来并进这张表：
  * 手机上想不想要那一行、桌面上想不想要，本来就是两回事 —— 而真正该多设备一致的是
  * **短语内容**本身，它仍然在服务端 settings 里。
  * 服务端那个字段留着只为老客户端兼容和一次性迁移（见 `use-quick-seed.ts`）。
  */
-export const COMPOSER_TOGGLES = ["model", "thinking", "templates", "think", "quick"] as const;
+export const COMPOSER_TOGGLES = [
+	"project",
+	"branch",
+	"worktree",
+	"model",
+	"thinking",
+	"commander",
+	"templates",
+	"think",
+	"quick",
+] as const;
 
-/** 对话输入区工具条的默认值：模型 / 思考强度 / 提示词 / 想想 / 快捷指令默认全部开启 */
-const COMPOSER_ITEM_DEFAULT_ON = new Set(["model", "thinking", "templates", "think", "quick"]);
+/** 对话输入区工具条的默认值：模型 / 思考强度 / 提示词 / 想想 / 快捷指令默认开启；项目 / 分支 / Worktree / 指挥默认隐藏 */
+const COMPOSER_ITEM_DEFAULT_ON = new Set<string>(["model", "thinking", "templates", "think", "quick"]);
 export const composerItemDefault = (item: ComposerToggle): boolean => COMPOSER_ITEM_DEFAULT_ON.has(item);
 export type ComposerToggle = (typeof COMPOSER_TOGGLES)[number];
 
@@ -263,8 +274,12 @@ export const COMPOSER_ENTER_SEND_DEFAULT = true;
 
 /** 勾选框上的名字（和输入框上方那颗按钮同一套叫法） */
 export const COMPOSER_ITEM_LABEL: Record<ComposerToggle, string> = {
+	project: "项目",
+	branch: "分支",
+	worktree: "Worktree",
 	model: "模型",
 	thinking: "思考强度",
+	commander: "指挥",
 	templates: "提示词",
 	think: "想想",
 	quick: "快捷指令（显示在输入框上方）",
@@ -272,8 +287,12 @@ export const COMPOSER_ITEM_LABEL: Record<ComposerToggle, string> = {
 
 /** 上面那张表的英文（`Prompts` 是提示词库那颗按钮的叫法，`Quick phrases` 同「快捷短语」） */
 export const COMPOSER_ITEM_LABEL_EN: Record<ComposerToggle, string> = {
+	project: "Project",
+	branch: "Branch",
+	worktree: "Worktree",
 	model: "Model",
 	thinking: "Thinking effort",
+	commander: "Commander",
 	templates: "Prompts",
 	think: "Think",
 	quick: "Quick commands (above the input)",
@@ -362,6 +381,10 @@ export const SESSIONS_PER_PROJECT_KEY = "pop-agent.sidebar.sessionsPerProject";
 export const SESSIONS_PER_PROJECT_DEFAULT = 10;
 export const SESSIONS_PER_PROJECT_MIN = 1;
 export const SESSIONS_PER_PROJECT_MAX = 50;
+
+/** 「左侧栏 Bots」：是否显示左侧栏 Bots 区块（默认显示；取消勾选只隐藏区块，不影响已创建的 Bot 与对话） */
+export const SIDEBAR_BOTS_KEY = "pop-agent.sidebar.showBots";
+export const SIDEBAR_BOTS_DEFAULT = true;
 
 /**
  * 对话里图片的**最大宽度**（px，0 = 原尺寸不额外收）。

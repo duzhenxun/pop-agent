@@ -52,6 +52,15 @@
 	color: var(--text);
 }
 
+/* 有未提交改动：只做柔和的暖色偏移，一眼能分辨但不喧宾夺主 */
+.new-scope-chip-dirty {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 48%, var(--text-dim));
+}
+
+.new-scope-chip-dirty:hover {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 60%, var(--text));
+}
+
 /* 分支被**别人**换掉了（终端 checkout / 智能体切的）：这颗胶囊闪一下再定住。
    跟文件区那枚 `.files-branch-flash` 一个意思（两个位置各闪各的，用户在哪看都能看到）。 */
 .new-scope-chip-flash {

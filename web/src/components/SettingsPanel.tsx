@@ -39,6 +39,8 @@ import {
 	SESSIONS_PER_PROJECT_KEY,
 	SESSIONS_PER_PROJECT_MAX,
 	SESSIONS_PER_PROJECT_MIN,
+	SIDEBAR_BOTS_DEFAULT,
+	SIDEBAR_BOTS_KEY,
 	CHAT_IMAGE_WIDTH_DEFAULT,
 	CHAT_IMAGE_WIDTH_KEY,
 	TERMINAL_FONT_KEY,
@@ -990,6 +992,7 @@ function SidebarSettings() {
 		SESSIONS_PER_PROJECT_MIN,
 		SESSIONS_PER_PROJECT_MAX,
 	);
+	const [showBots, setShowBots] = useStoredBool(SIDEBAR_BOTS_KEY, SIDEBAR_BOTS_DEFAULT);
 	return (
 		<div className="settings-panel">
 			<div className="settings-head">
@@ -1018,6 +1021,18 @@ function SidebarSettings() {
 				{t(
 					`默认 ${SESSIONS_PER_PROJECT_DEFAULT} 条，范围 ${SESSIONS_PER_PROJECT_MIN}–${SESSIONS_PER_PROJECT_MAX}。超出的折成一行「还有 N 个…」，点一下全展开。改完立刻生效，不用保存。`,
 					`Default ${SESSIONS_PER_PROJECT_DEFAULT}, range ${SESSIONS_PER_PROJECT_MIN}–${SESSIONS_PER_PROJECT_MAX}. The rest collapse into one “and N more…” row that expands on click. Applies immediately, nothing to save.`,
+				)}
+			</div>
+			<div className="settings-checks">
+				<label className="settings-toggle settings-check">
+					<input type="checkbox" checked={showBots} onChange={(event) => setShowBots(event.target.checked)} />
+					{t("左侧栏 Bots", "Sidebar Bots")}
+				</label>
+			</div>
+			<div className="settings-hint">
+				{t(
+					"取消勾选后隐藏左侧栏 Bots 区块，已创建的 Bot 与对话不受影响。",
+					"Hide the Bots section in the sidebar; existing bots and chats are kept.",
 				)}
 			</div>
 		</div>
@@ -1191,7 +1206,7 @@ function StatusbarSettings() {
 	);
 }
 
-/** 对话窗口：输入框上方那三块（提示词 / 想想 / 快捷指令）的显隐 —— 都是本机偏好 */
+/** 对话窗口：输入框上方那一排按钮（项目 / 分支 / Worktree / 模型 / 思考强度 / 指挥 / 提示词 / 想想 / 快捷指令）的显隐 —— 都是本机偏好 */
 function ComposerSettings() {
 	const t = useT();
 	const [visible, setVisible] = usePrefFlags(COMPOSER_TOGGLES, COMPOSER_ITEM_KEY, composerItemDefault);
@@ -1292,8 +1307,12 @@ function ComposerSettings() {
 	];
 	// 2026-11-23：「模型 / 思考强度」从状态栏并进这一组（它们已经挪到输入框上方了）
 	const icons: Record<ComposerToggle, string> = {
+		project: "📁",
+		branch: "⎇",
+		worktree: "🌿",
 		model: "▣",
 		thinking: "⚡",
+		commander: "🧭",
 		templates: "✏️",
 		think: "💡",
 		quick: "💬", // 跟「思考强度」的 ⚡ 区分开（那个表示档位，这个表示一句快捷话）
@@ -1321,8 +1340,8 @@ function ComposerSettings() {
 			</div>
 			<div className="settings-hint">
 				{t(
-					"这三块都只存本机 —— 手机、平板、桌面各一份，同一条设置在不同设备上可以不一样。快捷指令的短语内容在本页「快捷短语」里改（那份是多设备一致的），这里只管要不要在输入框上方显示。",
-					"These three are stored per device — phone, tablet and desktop can differ. The phrase text itself is edited under Quick phrases on this page (shared across devices); this only controls whether the row is shown.",
+					"这些选项都只存本机 —— 手机、平板、桌面各一份，同一条设置在不同设备上可以不一样。项目 / 分支 / Worktree / 指挥默认隐藏，需要时可随时勾选开启。快捷指令的短语内容在本页「快捷短语」里改（那份是多设备一致的），这里只管要不要在输入框上方显示。",
+					"These options are saved on this device only — phone, tablet and desktop can differ. Project / Branch / Worktree / Commander are hidden by default and can be enabled anytime. The phrase text itself is edited under Quick phrases on this page (shared across devices); this only controls whether the row is shown.",
 				)}
 			</div>
 

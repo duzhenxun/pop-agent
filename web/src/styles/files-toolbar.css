@@ -194,6 +194,38 @@
 	color: var(--text-faint);
 }
 
+/* 有未提交改动：轻微暖色偏移，保持克制 */
+.files-branch-dirty {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 48%, var(--text-dim));
+	border-color: color-mix(in srgb, var(--yellow, #d9a441) 28%, var(--border));
+}
+
+.files-branch-dirty svg {
+	color: color-mix(in srgb, var(--yellow, #d9a441) 48%, var(--text-faint));
+}
+
+/* 分支菜单里的未提交改动数量提示 */
+.files-branch-dirty-note {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0 2px 3px;
+	padding: 4px 8px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--yellow, #d9a441) 10%, transparent);
+	color: color-mix(in srgb, var(--yellow, #d9a441) 68%, var(--text-dim));
+	font-size: 11px;
+	line-height: 1.3;
+}
+
+.files-branch-dirty-dot {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--yellow, #d9a441) 78%, var(--text-dim));
+}
+
 /* 分支名是**别人**换掉的（终端里 checkout、智能体切的）：闪一下再定住。
    不闪的话，用户看到的就是「这行字自己变了」，会以为点错了或界面串了。
    用颜色脉冲而不是位移：它长在工具栏一行里，缩放会顶得旁边的下拉框也跳。 */
@@ -231,7 +263,9 @@
 
 /* ---- 分支菜单（点分支标签弹出的那个下拉）---- */
 .files-branch-menu {
-	width: 240px;
+	min-width: min(320px, calc(100vw - 24px));
+	width: max-content;
+	max-width: min(520px, calc(100vw - 24px));
 }
 
 .files-branch-menu-head {
@@ -278,28 +312,33 @@
 
 .files-branch-item {
 	font-size: 13px;
-	padding: 4px 8px 4px 4px;
-}
-
-/* 当前分支：核对记号占位对齐，名字亮一点 */
-.files-branch-tick {
-	flex: none;
-	width: 12px;
-	color: var(--accent);
-	font-size: 11px;
-	text-align: center;
+	padding: 5px 10px 5px 8px;
+	border-radius: 6px;
 }
 
 .files-branch-item-name {
 	flex: 1 1 auto;
 	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+	line-height: 1.35;
+}
+
+/* 当前分支：去掉对勾列，用柔和的高亮底色区分 */
+.files-branch-item-current {
+	background: color-mix(in srgb, var(--accent) 13%, transparent);
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.files-branch-item-current:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+	color: var(--accent);
 }
 
 .files-branch-item-current .files-branch-item-name {
-	color: var(--text);
+	color: inherit;
 }
 
 .files-branch-pending {

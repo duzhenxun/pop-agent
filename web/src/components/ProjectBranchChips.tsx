@@ -29,7 +29,17 @@ import { useT } from "../use-language.ts";
  * 新会话（还没建）时也不画：那一刻 `NewSessionScope` 已经在同一位置画了「项目 ▾ · 分支 ▾」，
  * 那是**可选的**（选完才建会话），跟这里「已定的项目」不是一回事，两颗并排会让人分不清哪个算数。
  */
-export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
+export function ProjectBranchChips({
+	projectRoot,
+	showProject = true,
+	showBranch = true,
+	showWorktree = true,
+}: {
+	projectRoot: string;
+	showProject?: boolean;
+	showBranch?: boolean;
+	showWorktree?: boolean;
+}) {
 	const t = useT();
 	const git = useGitBranch(projectRoot);
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -40,18 +50,27 @@ export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
 	return (
 		<>
 			{/* 项目：静态标签，不可点（见上面第 1 条）。tooltip 给完整路径，同名目录能分清 */}
-			<span className="new-scope-chip new-scope-chip-static" title={projectRoot}>
-				<span className="new-scope-icon new-scope-icon-folder" aria-hidden="true">
-					<FolderIcon open={false} />
+			{showProject ? (
+				<span className="new-scope-chip new-scope-chip-static" title={projectRoot}>
+					<span className="new-scope-icon new-scope-icon-folder" aria-hidden="true">
+						<FolderIcon open={false} />
+					</span>
+					<span className="new-scope-label">{name}</span>
 				</span>
-				<span className="new-scope-label">{name}</span>
-			</span>
-			{git.isRepo && git.branch ? (
+			) : null}
+			{showBranch && git.isRepo && git.branch ? (
 				<button
 					type="button"
 					ref={setAnchor}
-					className={`new-scope-chip${flash ? " new-scope-chip-flash" : ""}`}
-					title={t(`当前分支：${git.branch}（点一下切换）`, `Current branch: ${git.branch} (click to switch)`)}
+					className={`new-scope-chip${git.dirtyCount > 0 ? " new-scope-chip-dirty" : ""}${flash ? " new-scope-chip-flash" : ""}`}
+					title={
+						git.dirtyCount > 0
+							? t(
+									`当前分支：${git.branch}（${git.dirtyCount} 个文件有改动，点一下切换）`,
+									`Current branch: ${git.branch} (${git.dirtyCount} uncommitted file(s), click to switch)`,
+								)
+							: t(`当前分支：${git.branch}（点一下切换）`, `Current branch: ${git.branch} (click to switch)`)
+					}
 					aria-haspopup="menu"
 					aria-expanded={open}
 					onClick={() => {
@@ -64,10 +83,12 @@ export function ProjectBranchChips({ projectRoot }: { projectRoot: string }) {
 					<span className="new-scope-label">{git.branch}</span>
 				</button>
 			) : null}
-			{open && anchor ? (
+			{showBranch && open && anchor ? (
 				<GitBranchMenu anchor={anchor} git={git} align="center" onClose={() => setOpen(false)} />
 			) : null}
-			<WorktreeMenu root={projectRoot} onSelectWorktree={(wtPath) => startNewSession(wtPath)} />
+			{showWorktree ? (
+				<WorktreeMenu root={projectRoot} onSelectWorktree={(wtPath) => startNewSession(wtPath)} />
+			) : null}
 			<WorktreeMergeBar root={projectRoot} />
 		</>
 	);
