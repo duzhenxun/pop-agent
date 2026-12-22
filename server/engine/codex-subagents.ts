@@ -238,7 +238,7 @@ export function codexSubagentGuidance(input: {
 		})
 		.join("\n");
 	return [
-		"## Delegating to subagents (On-Demand Squad)",
+		"## Delegating to subagents (On-Demand Subagents)",
 		"You can delegate with the collaboration tools: `spawn_agent` (create a sub-agent thread),",
 		"`send_message` / `followup_task` (talk to it again), `wait_agent`, `interrupt_agent`, `list_agents`.",
 		"The user watches these runs in the workspace's Command Room and Agents panel and can stop them, so:",

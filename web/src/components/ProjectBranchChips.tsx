@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { basename } from "../path-utils.ts";
 import { startNewSession } from "../store.ts";
+import { requestOpenChangedFiles } from "../open-changed-files.ts";
 import { useGitBranch } from "../use-git-branch.ts";
 import { useFlash } from "../use-flash.ts";
 import { BranchIcon } from "./BranchIcon.tsx";
@@ -84,7 +85,13 @@ export function ProjectBranchChips({
 				</button>
 			) : null}
 			{showBranch && open && anchor ? (
-				<GitBranchMenu anchor={anchor} git={git} align="center" onClose={() => setOpen(false)} />
+				<GitBranchMenu
+					anchor={anchor}
+					git={git}
+					align="center"
+					onClose={() => setOpen(false)}
+					onViewChanges={() => requestOpenChangedFiles(projectRoot)}
+				/>
 			) : null}
 			{showWorktree ? (
 				<WorktreeMenu root={projectRoot} onSelectWorktree={(wtPath) => startNewSession(wtPath)} />

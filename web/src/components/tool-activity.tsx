@@ -506,8 +506,8 @@ export function describeTool(name: string, argsSummary: string, argsFull?: strin
 		const target = fields.description ? oneLine(fields.description, 60) : null;
 		return {
 			kind: "agent",
-			now: tNow("正在派出队员", "Starting a squad member"),
-			done: tNow("已派出队员", "Started a squad member"),
+			now: tNow("正在派出子代理", "Starting a subagent"),
+			done: tNow("已派出子代理", "Started a subagent"),
 			detail: target,
 			full: fields.description,
 		};

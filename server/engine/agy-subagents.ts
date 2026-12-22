@@ -158,6 +158,61 @@ function pickString(record: Record<string, unknown>, ...keys: string[]): string 
 	return "";
 }
 
+/**
+ * 还原 compact transcript 截断后遗留的 JSON 原始字符串片段（开头带 `"`、含字面量 `\n`/`\"` 甚至末尾 `<truncated ... bytes>`），
+ * 让结果正文恢复真实换行与 Markdown 结构。
+ */
+function unescapeTruncatedJsonString(raw: string): string {
+	const trimmed = raw.trim();
+	if (trimmed === "") return "";
+	if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+		try {
+			const parsed = JSON.parse(trimmed);
+			if (typeof parsed === "string") return parsed.trim();
+		} catch {
+			// 继续走下方容错反转义
+		}
+	}
+	const looksJsonFragment =
+		(trimmed.startsWith('"') && (trimmed.includes("\\n") || trimmed.includes("<truncated "))) ||
+		(!trimmed.includes("\n") && (trimmed.match(/\\n/g)?.length ?? 0) >= 2);
+	if (!looksJsonFragment) return trimmed;
+	let body = trimmed.startsWith('"') ? trimmed.slice(1) : trimmed;
+	if (body.endsWith('"') && !body.endsWith('\\"')) {
+		body = body.slice(0, -1);
+	}
+	let out = "";
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i]!;
+		if (ch === "\\" && i + 1 < body.length) {
+			const next = body[i + 1]!;
+			if (next === "n") {
+				out += "\n";
+				i += 1;
+				continue;
+			}
+			if (next === "r") {
+				if (body[i + 2] === "\\" && body[i + 3] === "n") i += 2;
+				out += "\n";
+				i += 1;
+				continue;
+			}
+			if (next === "t") {
+				out += "\t";
+				i += 1;
+				continue;
+			}
+			if (next === '"' || next === "\\" || next === "/") {
+				out += next;
+				i += 1;
+				continue;
+			}
+		}
+		out += ch;
+	}
+	return out.trim();
+}
+
 const UUID_EXACT_RE = /^[0-9a-f-]{36}$/i;
 const CHILD_ID_KEYS = new Set([
 	"conversationid",
@@ -380,7 +435,7 @@ export function inspectAgyChildTranscript(
 
 	const lastEntry = entries[entries.length - 1]!;
 	const effectiveLast = lastMeaningfulEntry ?? lastEntry;
-	const rawResult = sentMessageText || lastPlannerText;
+	const rawResult = unescapeTruncatedJsonString(sentMessageText || lastPlannerText);
 	const result = rawResult ? rawResult.slice(0, RESULT_CHARS) : undefined;
 
 	let status: SubagentStatus = "running";
@@ -529,7 +584,8 @@ export function createAgySubagents(options: {
 		tracked.receipt = receipt;
 		if (tracked.killRequested) return;
 		const hadCompleted = tracked.view.status === "completed" && tracked.settled;
-		const nextResult = tracked.view.result || (receipt.content ? receipt.content.slice(0, RESULT_CHARS) : undefined);
+		const receiptText = receipt.content ? unescapeTruncatedJsonString(receipt.content).slice(0, RESULT_CHARS) : undefined;
+		const nextResult = receiptText || tracked.view.result;
 		const nextEndedAt = tracked.view.endedAt ?? (receipt.receivedAt || now());
 		const nextView: SubagentRunView = {
 			...tracked.view,
@@ -613,10 +669,10 @@ export function createAgySubagents(options: {
 			finalStatus = snap.status;
 		}
 
-		const resultText =
-			snap.result ||
-			tracked.view.result ||
-			(tracked.receipt?.content ? tracked.receipt.content.slice(0, RESULT_CHARS) : undefined);
+		const receiptText = tracked.receipt?.content
+			? unescapeTruncatedJsonString(tracked.receipt.content).slice(0, RESULT_CHARS)
+			: undefined;
+		const resultText = receiptText || snap.result || tracked.view.result;
 
 		const endedAt =
 			finalStatus !== "running"
@@ -700,6 +756,7 @@ export function createAgySubagents(options: {
 		item: { typeName: string; role: string; prompt: string; startedAt?: number },
 		excludeIds: Set<string>,
 		liveBindOnly = false,
+		allowFailed = false,
 	): TrackedRun | null => {
 		const candidates: TrackedRun[] = [];
 		for (const id of order) {
@@ -708,7 +765,7 @@ export function createAgySubagents(options: {
 			if (!tracked) continue;
 			if (tracked.view.conversationId !== conversationId) continue;
 			if (tracked.childSessionId) continue;
-			if (tracked.view.status === "failed") continue;
+			if (!allowFailed && tracked.view.status === "failed") continue;
 			// 实时补绑时跳过明显早于当前卡片启动时间的历史轮次 invoke_subagent，防止跨轮误绑
 			if (liveBindOnly && item.startedAt && item.startedAt < tracked.view.startedAt - 60_000) continue;
 			candidates.push(tracked);
@@ -895,8 +952,8 @@ export function createAgySubagents(options: {
 					continue;
 				}
 
-				// 未提取到 childId：若存在未绑定的同会话 agy-call:*，标记 toolEndedAt 避免额外派生 agy-hist:* 重复卡
-				const orphan = findUnboundCallRun(conversationId, item, matchedRunIds, liveBindOnly);
+				// 未提取到 childId：若存在未绑定的同会话 agy-call:*（含已失败的调用），标记 toolEndedAt 避免额外派生 agy-hist:* 重复卡
+				const orphan = findUnboundCallRun(conversationId, item, matchedRunIds, liveBindOnly, true);
 				if (orphan) {
 					matchedRunIds.add(orphan.view.id);
 					orphan.toolEndedAt = orphan.toolEndedAt ?? at;
@@ -908,6 +965,12 @@ export function createAgySubagents(options: {
 				const id = `agy-hist:${conversationId}:${item.stepIndex}:${item.callIndex}`;
 				if (runs.has(id)) continue;
 				const label = resolveLabel(item.typeName, item.role);
+				const entryStatus = (entry.status ?? "").trim().toUpperCase();
+				const rawErrorField = typeof entry.error === "string" ? entry.error.trim() : "";
+				const rawContent = entry.content ?? "";
+				const contentErrorMatch = /Encountered error in step execution:\s*(.+)$/is.exec(rawContent);
+				const isErrorEntry = entryStatus === "ERROR" || rawErrorField !== "" || contentErrorMatch !== null;
+				const errorMessage = (rawErrorField || contentErrorMatch?.[1]?.trim() || rawContent.trim()).slice(0, 300);
 				const tracked: TrackedRun = {
 					view: {
 						id,
@@ -915,10 +978,11 @@ export function createAgySubagents(options: {
 						profile: item.typeName,
 						label,
 						description: item.role || label,
-						status: "completed",
+						status: isErrorEntry ? "failed" : "completed",
 						task: item.prompt,
 						startedAt: item.startedAt,
 						endedAt: at,
+						...(isErrorEntry ? { error: errorMessage || "启动子代理失败" } : {}),
 						...(item.model && item.model !== "inherit" ? { model: item.model } : {}),
 					},
 					lastMtimeMs: 0,

@@ -16,6 +16,7 @@ export type EngineProviderRecord = {
 	models: EngineProviderModel[];
 	active?: boolean;
 	useBuiltinCatalog?: boolean;
+	readOnly?: boolean;
 	source?: "native" | "profile";
 };
 
@@ -30,6 +31,43 @@ export type EngineProviderInput = {
 	models: EngineProviderModel[];
 	setAsDefault?: boolean;
 	defaultModelId?: string;
+	useBuiltinCatalog?: boolean;
+};
+
+export type EngineLoginOption = {
+	id: string;
+	command: string;
+	label: string;
+	labelEn?: string;
+	description?: string;
+	descriptionEn?: string;
+};
+
+export type EngineSubscriptionEntry = {
+	id: string;
+	name: string;
+	nameEn?: string;
+	command: string;
+	subscription: boolean;
+	connected: boolean;
+	providerId?: string;
+	description?: string;
+	descriptionEn?: string;
+};
+
+export type EngineBuiltinCatalogEntry = {
+	id: string;
+	name: string;
+	api: EngineProviderApi;
+	baseUrl: string;
+	apiKeyEnv?: string;
+	useBuiltinCatalog?: boolean;
+	needsExtraConfig?: boolean;
+	keyless?: boolean;
+	loginCommand?: string;
+	defaultModels?: EngineProviderModel[];
+	badge?: string;
+	badgeEn?: string;
 };
 
 export type EngineProviderConfigSummary = {
@@ -41,6 +79,9 @@ export type EngineProviderConfigSummary = {
 	loginCommand?: string;
 	loginLabel?: string;
 	loginLabelEn?: string;
+	loginOptions?: EngineLoginOption[];
+	subscriptions?: EngineSubscriptionEntry[];
+	builtinCatalog?: EngineBuiltinCatalogEntry[];
 	defaultModel: string | null;
 	needsReloadOnChange: boolean;
 	providers: EngineProviderRecord[];

@@ -1059,7 +1059,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 		},
 
 		version: piSdkVersion,
-		reloadModels: () => reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir()),
+		reloadModels: (reloadOptions?: { allowNetwork?: boolean }) =>
+			reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir(), reloadOptions),
 		/** 子代理：起子会话 / 停掉它 / 状态订阅（宿主投影进快照） */
 		subagents,
 
@@ -1078,8 +1079,8 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 					notify: (event: unknown) => interaction.notify(toAuthEvent(event)),
 					...(interaction.signal ? { signal: interaction.signal } : {}),
 				});
-				// 凭据已写进引擎的 auth.json：重载模型表，不然新 provider 的模型要等下次重启才出现
-				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir());
+				// 凭据已写进引擎的 auth.json：联网同步一次 pi 远端模型目录，最新模型立即生效
+				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir(), { allowNetwork: true });
 			},
 
 			async logout(providerId) {
@@ -1088,6 +1089,11 @@ export function createPiSdkEngine(options: PiSdkEngineOptions = {}): EnginePort 
 				if (!runtime) throw new Error("引擎还没拿到模型运行时");
 				await runtime.logout(providerId);
 				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir());
+			},
+
+			async refresh() {
+				await requirePiBundle();
+				await reloadModelRegistry(sessions, PREWARM_ID, warmUp, resolveAgentDir(), { allowNetwork: true });
 			},
 		},
 

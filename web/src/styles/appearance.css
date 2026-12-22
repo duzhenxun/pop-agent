@@ -391,12 +391,23 @@ html.is-tab-sort-dragging * {
 }
 
 .agent-install-term-modal {
-	width: min(640px, 92vw);
-	max-width: 92vw;
+	position: relative;
+	width: min(760px, 94vw);
+	max-width: calc(100vw - 24px);
+	max-height: calc(100vh - 24px);
 	padding: 14px 16px;
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
+	overflow: hidden;
+}
+
+.agent-install-term-modal.is-maximized {
+	width: calc(100vw - 24px) !important;
+	height: calc(100vh - 24px) !important;
+	max-width: calc(100vw - 24px) !important;
+	max-height: calc(100vh - 24px) !important;
+	transform: none !important;
 }
 
 .agent-install-term-modal.is-preview {
@@ -517,7 +528,8 @@ html.is-tab-sort-dragging * {
 
 /* 与底部终端同一套背景融合：容器、terminal-host 与 xterm-viewport 统一用 var(--bg)，无异色黑框 */
 .agent-install-term-box {
-	height: min(300px, 44vh);
+	flex: 1 1 auto;
+	height: min(460px, 60vh);
 	min-height: 200px;
 	display: flex;
 	flex-direction: column;
@@ -525,6 +537,11 @@ html.is-tab-sort-dragging * {
 	border: 1px solid var(--border);
 	overflow: hidden;
 	background: var(--bg);
+}
+
+.agent-install-term-modal.is-resized .agent-install-term-box,
+.agent-install-term-modal.is-maximized .agent-install-term-box {
+	height: auto;
 }
 
 .agent-install-term-box > * {

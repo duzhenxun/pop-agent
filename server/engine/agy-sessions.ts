@@ -52,6 +52,7 @@ export type AgyTranscriptEntry = {
 	source?: string;
 	type?: string;
 	status?: string;
+	error?: string;
 	created_at?: string;
 	content?: string;
 	thinking?: string;

@@ -156,6 +156,8 @@ export function Composer({
 		workspace: string | null;
 		/** 「临时会话（不保存）」：建会话时带 `ephemeral`，只活在内存里 */
 		ephemeral: boolean;
+		/** 用户在新会话界面显式选中的模型 */
+		model?: string | null;
 		/** 归属常驻 Bot（发首条消息时建到独立常驻 botEngine） */
 		botId?: string;
 		/** 归属多 Bot 群聊（发首条消息时建到独立共享群时间线） */
@@ -1214,6 +1216,7 @@ export function Composer({
 					!newSession.groupId &&
 					newSession.ephemeral &&
 					snapshot?.engineCapabilities.ephemeralChat === true,
+				...(newSession.model ? { model: newSession.model } : {}),
 				...(newSession.botId ? { botId: newSession.botId } : {}),
 				...(!newSession.botId && newSession.groupId ? { groupId: newSession.groupId } : {}),
 				...((newSession.botId || newSession.groupId) && newSession.setAsPrimary ? { setAsPrimary: true } : {}),
@@ -1304,7 +1307,7 @@ export function Composer({
 				}).then((outcome) => {
 					if (!outcome.ok) {
 						showToast({
-							text: outcome.message ?? t("启动小队委派失败", "Failed to start squad delegation"),
+							text: outcome.message ?? t("启动子代理委派失败", "Failed to start subagent delegation"),
 						});
 						return;
 					}

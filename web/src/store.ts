@@ -50,6 +50,8 @@ type AppState = {
 	newSession: {
 		workspace: string | null;
 		ephemeral: boolean;
+		/** 用户在新会话界面显式点选的模型（不修改旧会话，发首条消息时随 new_chat 传给服务端） */
+		model?: string | null;
 		botId?: string;
 		groupId?: string;
 		setAsPrimary?: boolean;
@@ -261,6 +263,13 @@ export function setNewSessionWorkspace(workspace: string | null): void {
 	const current = getAppState().newSession;
 	if (!current) return;
 	setAppState({ newSession: { ...current, workspace } });
+}
+
+/** 在新会话界面切换模型：只记在待建新会话草稿里，绝不发 set_model 误改上一条旧会话 */
+export function setNewSessionModel(model: string | null): void {
+	const current = getAppState().newSession;
+	if (!current) return;
+	setAppState({ newSession: { ...current, model } });
 }
 
 /**

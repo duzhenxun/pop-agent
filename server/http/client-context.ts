@@ -61,3 +61,9 @@ export function clientContextMiddleware(): RequestHandler {
 export function currentClientId(): string | undefined {
 	return storage.getStore();
 }
+
+/** 在指定 `clientId` 上下文内执行回调（用于 WS 请求等非 HTTP 路径复用按标签页路由） */
+export function runWithClientId<T>(clientId: string | undefined, fn: () => T): T {
+	if (!clientId) return fn();
+	return storage.run(clientId, fn);
+}

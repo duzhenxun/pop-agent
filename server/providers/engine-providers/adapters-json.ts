@@ -6,9 +6,11 @@ import {
 	envVarNameFor,
 	maskKey,
 	readJsonObject,
+	readJsonObjectStrict,
 	writeJsonAtomic,
 } from "./helpers.js";
 import { readFreehandChatGptAuth, readFreehandChatGptModels } from "../../engine/freehand-config.js";
+import { importNodeSqlite } from "../../util/sqlite.js";
 import type {
 	EngineProviderAdapter,
 	EngineProviderApi,
@@ -20,45 +22,157 @@ import type {
 } from "./types.js";
 
 // ---------------------------------------------------------------------------
-// 1. Opencode (`~/.config/opencode/opencode.jsonc` 或 `opencode.json`)
+// 1. Opencode (`~/.config/opencode/opencode.jsonc` / `opencode.json` + v2 `opencode.db`)
 // ---------------------------------------------------------------------------
+
+function opencodePkgToApi(pkg: string): EngineProviderApi {
+	const cleaned = pkg.replace(/^aisdk:/, "").trim().toLowerCase();
+	if (cleaned.includes("anthropic")) return "anthropic-messages";
+	if (cleaned === "@ai-sdk/openai" || cleaned.endsWith("/openai")) return "openai-responses";
+	return "openai-completions";
+}
+
+function apiToOpencodeNpm(input: EngineProviderInput): string {
+	if (input.useBuiltinCatalog && input.id === "google-vertex") return "@ai-sdk/google-vertex";
+	if (input.useBuiltinCatalog && input.id === "google") return "@ai-sdk/google";
+	if (input.api === "anthropic-messages") return "@ai-sdk/anthropic";
+	if (input.api === "openai-responses") return "@ai-sdk/openai";
+	return "@ai-sdk/openai-compatible";
+}
+
+async function readOpencodeDbCredentialIds(dbFile: string): Promise<{
+	hasCredentialTable: boolean;
+	creds: Array<{ id: string; label?: string; kind: "oauth" | "api" }>;
+}> {
+	if (!existsSync(dbFile)) return { hasCredentialTable: false, creds: [] };
+	try {
+		const { DatabaseSync } = await importNodeSqlite();
+		const db = new DatabaseSync(dbFile, { readOnly: true });
+		try {
+			try {
+				db.exec("PRAGMA busy_timeout = 500");
+			} catch {
+				// ignore
+			}
+			const creds: Array<{ id: string; label?: string; kind: "oauth" | "api" }> = [];
+			const seen = new Set<string>();
+			let hasCredentialTable = false;
+			try {
+				const rows = db
+					.prepare(
+						"SELECT integration_id, label, method_id, active, json_extract(value, '$.type') AS val_type FROM credential WHERE integration_id IS NOT NULL",
+					)
+					.all() as Array<{
+					integration_id?: unknown;
+					label?: unknown;
+					method_id?: unknown;
+					active?: unknown;
+					val_type?: unknown;
+				}>;
+				hasCredentialTable = true;
+				for (const row of rows) {
+					// Opencode v2 退出登录或停用凭据时把 active 置为 null/0，只展示 active = 1 的已激活凭据
+					if (row.active !== 1 && row.active !== true) continue;
+					const id = typeof row.integration_id === "string" ? row.integration_id.trim() : "";
+					if (!id || seen.has(id)) continue;
+					seen.add(id);
+					const label = typeof row.label === "string" && row.label.trim() !== "" ? row.label.trim() : undefined;
+					const method = typeof row.method_id === "string" ? row.method_id.toLowerCase() : "";
+					const valType = typeof row.val_type === "string" ? row.val_type.toLowerCase() : "";
+					creds.push({ id, label, kind: method.includes("oauth") || valType === "oauth" ? "oauth" : "api" });
+				}
+			} catch {
+				// table may not exist on v1 installs
+			}
+			try {
+				const stateRows = db
+					.prepare("SELECT active_account_id FROM account_state WHERE active_account_id IS NOT NULL LIMIT 1")
+					.all() as Array<{ active_account_id?: unknown }>;
+				if (stateRows.length > 0 && !seen.has("opencode")) {
+					creds.push({ id: "opencode", label: "OpenCode Console", kind: "oauth" });
+				}
+			} catch {
+				// ignore when account_state table does not exist
+			}
+			return { hasCredentialTable, creds };
+		} finally {
+			db.close();
+		}
+	} catch {
+		return { hasCredentialTable: false, creds: [] };
+	}
+}
 
 export function createOpencodeProviderAdapter(options: { home?: string } = {}): EngineProviderAdapter {
 	const home = options.home ?? homedir();
+	const resolveConfigDir = (): string => {
+		if (!options.home && process.env.XDG_CONFIG_HOME?.trim()) {
+			return join(process.env.XDG_CONFIG_HOME.trim(), "opencode");
+		}
+		return join(home, ".config", "opencode");
+	};
+	const resolveDataDir = (): string => {
+		if (!options.home && process.env.XDG_DATA_HOME?.trim()) {
+			return join(process.env.XDG_DATA_HOME.trim(), "opencode");
+		}
+		return join(home, ".local", "share", "opencode");
+	};
 	const resolveFile = (): string => {
-		const dir = join(home, ".config", "opencode");
+		const dir = resolveConfigDir();
 		const jsonc = join(dir, "opencode.jsonc");
 		if (existsSync(jsonc)) return jsonc;
 		const json = join(dir, "opencode.json");
 		if (existsSync(json)) return json;
 		return jsonc;
 	};
+	const isV2Doc = (doc: Record<string, unknown>): boolean =>
+		!doc.provider && Boolean(doc.providers && typeof doc.providers === "object" && !Array.isArray(doc.providers));
+	const readDefaultModelFromDoc = (doc: Record<string, unknown>): string | null => {
+		if (typeof doc.model === "string" && doc.model.trim() !== "") return doc.model.trim();
+		if (doc.model && typeof doc.model === "object" && !Array.isArray(doc.model)) {
+			const m = doc.model as { providerID?: unknown; model?: unknown };
+			if (typeof m.providerID === "string" && typeof m.model === "string" && m.providerID.trim() && m.model.trim()) {
+				return `${m.providerID.trim()}/${m.model.trim()}`;
+			}
+			if (typeof m.model === "string" && m.model.trim()) return m.model.trim();
+		}
+		return null;
+	};
 
 	return {
 		engine: "opencode",
 		editable: true,
 		configPath: () => displayPath(resolveFile()),
-		note: "直接读写 Opencode 原生配置中的 provider 与默认 model，保留原有 policies / mcp 等字段。",
-		noteEn: "Reads and writes Opencode's native provider & default model config while preserving policies/MCP.",
+		note: "直接读写 Opencode 原生配置（兼容 v1 provider 与 v2 providers 格式），并只读展示 auth.json / opencode.db 里的已登录凭据。",
+		noteEn: "Reads and writes Opencode native config (v1 & v2 formats) and shows read-only auth.json / opencode.db credentials.",
+		loginCommand: "opencode auth login",
+		loginLabel: "终端登录 Opencode",
+		loginLabelEn: "Login Opencode",
 		needsReloadOnChange: true,
 
 		async list() {
 			const file = resolveFile();
 			const doc = readJsonObject(file);
-			const defaultModel = typeof doc.model === "string" && doc.model.trim() !== "" ? doc.model.trim() : null;
+			const defaultModel = readDefaultModelFromDoc(doc);
 			const activeProv = defaultModel?.includes("/") ? defaultModel.split("/")[0] : null;
+			const v2 = isV2Doc(doc);
 			const provMap =
-				doc.provider && typeof doc.provider === "object" && !Array.isArray(doc.provider)
-					? (doc.provider as Record<string, unknown>)
+				(v2 ? doc.providers : doc.provider) &&
+				typeof (v2 ? doc.providers : doc.provider) === "object" &&
+				!Array.isArray(v2 ? doc.providers : doc.provider)
+					? ((v2 ? doc.providers : doc.provider) as Record<string, unknown>)
 					: {};
 
 			const providers: EngineProviderRecord[] = [];
+			const seenIds = new Set<string>();
 			for (const [id, entry] of Object.entries(provMap)) {
 				if (!entry || typeof entry !== "object") continue;
+				seenIds.add(id);
 				const rec = entry as Record<string, unknown>;
+				const rawOpts = v2 ? (rec.settings ?? rec.options) : (rec.options ?? rec.settings);
 				const opts =
-					rec.options && typeof rec.options === "object" && !Array.isArray(rec.options)
-						? (rec.options as Record<string, unknown>)
+					rawOpts && typeof rawOpts === "object" && !Array.isArray(rawOpts)
+						? (rawOpts as Record<string, unknown>)
 						: {};
 				const baseUrl =
 					typeof opts.baseURL === "string"
@@ -67,10 +181,13 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 							? opts.baseUrl
 							: "";
 				const apiKey = typeof opts.apiKey === "string" ? opts.apiKey : "";
-				const npmPkg = typeof rec.npm === "string" ? rec.npm : "";
-				const api: EngineProviderApi = npmPkg.includes("anthropic")
-					? "anthropic-messages"
-					: "openai-completions";
+				const pkgName =
+					typeof rec.npm === "string"
+						? rec.npm
+						: typeof rec.package === "string"
+							? rec.package
+							: "";
+				const api = opencodePkgToApi(pkgName);
 				const modelsObj =
 					rec.models && typeof rec.models === "object" && !Array.isArray(rec.models)
 						? (rec.models as Record<string, unknown>)
@@ -93,24 +210,75 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 					source: "native",
 				});
 			}
+
+			// 只读合并凭据（绝不返回密钥原文）：
+			// Opencode v2 已有 opencode.db credential 表时，以 opencode.db 中 active = 1 为准，不再回读旧版 v1 auth.json
+			// （否则用户在 v2 里退出登录后，遗留的 v1 auth.json 会把已退出服务商重新挂出来）。
+			const dataDir = resolveDataDir();
+			const dbResult = await readOpencodeDbCredentialIds(join(dataDir, "opencode.db"));
+			if (!dbResult.hasCredentialTable) {
+				const authFile = join(dataDir, "auth.json");
+				if (existsSync(authFile)) {
+					const authDoc = readJsonObject(authFile);
+					for (const [id, rawCred] of Object.entries(authDoc)) {
+						if (seenIds.has(id) || !rawCred || typeof rawCred !== "object") continue;
+						seenIds.add(id);
+						const cred = rawCred as { type?: unknown };
+						providers.push({
+							id,
+							name: id,
+							api: "openai-completions",
+							baseUrl: "",
+							hasKey: true,
+							keyHint: cred.type === "oauth" ? "OAuth (auth.json)" : "auth.json",
+							models: [],
+							active: activeProv === id,
+							readOnly: true,
+							source: "native",
+						});
+					}
+				}
+			}
+			for (const cred of dbResult.creds) {
+				if (seenIds.has(cred.id)) continue;
+				seenIds.add(cred.id);
+				providers.push({
+					id: cred.id,
+					name: cred.label ? `${cred.id} (${cred.label})` : cred.id,
+					api: "openai-completions",
+					baseUrl: "",
+					hasKey: true,
+					keyHint: cred.kind === "oauth" ? "OAuth (opencode.db)" : "opencode.db",
+					models: [],
+					active: activeProv === cred.id,
+					readOnly: true,
+					source: "native",
+				});
+			}
 			return { providers, defaultModel };
 		},
 
 		async upsert(input: EngineProviderInput) {
 			const file = resolveFile();
-			const doc = readJsonObject(file);
+			const doc = readJsonObjectStrict(file);
+			const v2 = isV2Doc(doc);
+			const provKey = v2 ? "providers" : "provider";
+			const rawProvMap = doc[provKey];
 			const provMap =
-				doc.provider && typeof doc.provider === "object" && !Array.isArray(doc.provider)
-					? ({ ...(doc.provider as Record<string, unknown>) } as Record<string, unknown>)
+				rawProvMap && typeof rawProvMap === "object" && !Array.isArray(rawProvMap)
+					? ({ ...(rawProvMap as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
 			const prevId = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
 			const prevEntry =
 				provMap[prevId] && typeof provMap[prevId] === "object"
 					? (provMap[prevId] as Record<string, unknown>)
 					: {};
+			const optsField = v2 ? "settings" : "options";
+			const pkgField = v2 ? "package" : "npm";
+			const prevOptsRaw = prevEntry[optsField] ?? prevEntry[v2 ? "options" : "settings"];
 			const prevOpts =
-				prevEntry.options && typeof prevEntry.options === "object"
-					? (prevEntry.options as Record<string, unknown>)
+				prevOptsRaw && typeof prevOptsRaw === "object"
+					? (prevOptsRaw as Record<string, unknown>)
 					: {};
 			const existingKey = typeof prevOpts.apiKey === "string" ? prevOpts.apiKey : undefined;
 			const apiKey = input.apiKey ?? existingKey;
@@ -139,66 +307,80 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 			}
 			if (apiKey) nextOpts.apiKey = apiKey;
 
-			const nativeNpm =
-				input.useBuiltinCatalog && input.id === "google-vertex"
-					? "@ai-sdk/google-vertex"
-					: input.useBuiltinCatalog && input.id === "google"
-						? "@ai-sdk/google"
-						: input.api === "anthropic-messages"
-							? "@ai-sdk/anthropic"
-							: "@ai-sdk/openai-compatible";
+			const nativeNpm = apiToOpencodeNpm(input);
+			const pkgValue = v2 ? `aisdk:${nativeNpm}` : nativeNpm;
 
 			provMap[input.id] = {
 				...prevEntry,
-				npm: nativeNpm,
+				[pkgField]: pkgValue,
 				name: input.name ?? input.id,
-				options: nextOpts,
+				[optsField]: nextOpts,
 				models: modelsObj,
 			};
 
-			const nextDoc: Record<string, unknown> = { ...doc, provider: provMap };
+			const nextDoc: Record<string, unknown> = { ...doc, [provKey]: provMap };
 			if (!nextDoc.$schema) nextDoc.$schema = "https://opencode.ai/config.json";
 			if (input.setAsDefault) {
 				const chosen = input.defaultModelId ?? input.models[0]?.id;
-				if (chosen) nextDoc.model = `${input.id}/${chosen}`;
+				if (chosen) {
+					nextDoc.model = v2 ? { providerID: input.id, model: chosen } : `${input.id}/${chosen}`;
+				}
 			}
-			writeJsonAtomic(file, nextDoc);
+			writeJsonAtomic(file, nextDoc, 0o600);
 		},
 
 		async remove(providerId: string) {
 			const file = resolveFile();
 			if (!existsSync(file)) return false;
-			const doc = readJsonObject(file);
+			const doc = readJsonObjectStrict(file);
+			const v2 = isV2Doc(doc);
+			const provKey = v2 ? "providers" : "provider";
+			const rawProvMap = doc[provKey];
 			const provMap =
-				doc.provider && typeof doc.provider === "object" && !Array.isArray(doc.provider)
-					? ({ ...(doc.provider as Record<string, unknown>) } as Record<string, unknown>)
+				rawProvMap && typeof rawProvMap === "object" && !Array.isArray(rawProvMap)
+					? ({ ...(rawProvMap as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
 			if (!(providerId in provMap)) return false;
 			delete provMap[providerId];
-			const nextDoc: Record<string, unknown> = { ...doc, provider: provMap };
-			if (typeof nextDoc.model === "string" && nextDoc.model.startsWith(`${providerId}/`)) {
+			const nextDoc: Record<string, unknown> = { ...doc, [provKey]: provMap };
+			const defModel = readDefaultModelFromDoc(nextDoc);
+			if (defModel && defModel.startsWith(`${providerId}/`)) {
 				delete nextDoc.model;
 			}
-			writeJsonAtomic(file, nextDoc);
+			writeJsonAtomic(file, nextDoc, 0o600);
 			return true;
 		},
 
 		async setDefaultModel(providerId: string, modelId: string) {
 			const file = resolveFile();
-			const doc = readJsonObject(file);
-			const nextDoc: Record<string, unknown> = {
-				...doc,
-				model: modelId.includes("/") ? modelId : `${providerId}/${modelId}`,
-			};
-			writeJsonAtomic(file, nextDoc);
+			const doc = readJsonObjectStrict(file);
+			const v2 = isV2Doc(doc);
+			const full = modelId.includes("/") ? modelId : `${providerId}/${modelId}`;
+			let nextModel: unknown = full;
+			if (v2) {
+				const slash = full.indexOf("/");
+				nextModel = slash > 0 ? { providerID: full.slice(0, slash), model: full.slice(slash + 1) } : { providerID: providerId, model: modelId };
+			}
+			writeJsonAtomic(file, { ...doc, model: nextModel }, 0o600);
 		},
 
 		async readSecretKey(providerId: string) {
 			const doc = readJsonObject(resolveFile());
-			const provMap = doc.provider && typeof doc.provider === "object" ? (doc.provider as Record<string, unknown>) : {};
+			const v2 = isV2Doc(doc);
+			const rawProvMap = v2 ? doc.providers : doc.provider;
+			const provMap = rawProvMap && typeof rawProvMap === "object" ? (rawProvMap as Record<string, unknown>) : {};
 			const entry = provMap[providerId] && typeof provMap[providerId] === "object" ? (provMap[providerId] as Record<string, unknown>) : {};
-			const opts = entry.options && typeof entry.options === "object" ? (entry.options as Record<string, unknown>) : {};
-			return typeof opts.apiKey === "string" && opts.apiKey.trim() !== "" ? opts.apiKey.trim() : undefined;
+			const rawOpts = v2 ? (entry.settings ?? entry.options) : (entry.options ?? entry.settings);
+			const opts = rawOpts && typeof rawOpts === "object" ? (rawOpts as Record<string, unknown>) : {};
+			if (typeof opts.apiKey === "string" && opts.apiKey.trim() !== "") return opts.apiKey.trim();
+			// 若只配在 auth.json，服务端内部可读用于拉模型/测速
+			const authDoc = readJsonObject(join(resolveDataDir(), "auth.json"));
+			const cred = authDoc[providerId];
+			if (cred && typeof cred === "object" && typeof (cred as { key?: unknown }).key === "string") {
+				const k = (cred as { key: string }).key.trim();
+				if (k) return k;
+			}
+			return undefined;
 		},
 
 		resolvePiImport(source: PiImportCandidate): PiImportPlan {
@@ -265,8 +447,24 @@ export function createOpencodeProviderAdapter(options: { home?: string } = {}): 
 // ---------------------------------------------------------------------------
 
 export function createClaudeProviderAdapter(options: { home?: string } = {}): EngineProviderAdapter {
-	const home = options.home ?? homedir();
-	const settingsFile = join(home, ".claude", "settings.json");
+	const claudeDir = options.home
+		? join(options.home, ".claude")
+		: process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");
+	const settingsFile = join(claudeDir, "settings.json");
+
+	const CLAUDE_MODEL_ENV_KEYS = [
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_CUSTOM_MODEL_OPTION",
+		"ANTHROPIC_CUSTOM_MODEL_OPTION_NAME",
+		"ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	] as const;
 
 	return {
 		engine: "claude",
@@ -298,9 +496,12 @@ export function createClaudeProviderAdapter(options: { home?: string } = {}): En
 					: typeof doc.model === "string" && doc.model.trim() !== ""
 						? doc.model.trim()
 						: null;
+			const hasCloudBackend = Boolean(
+				env.CLAUDE_CODE_USE_BEDROCK || env.CLAUDE_CODE_USE_VERTEX || env.CLAUDE_CODE_USE_FOUNDRY,
+			);
 
 			const providers: EngineProviderRecord[] = [];
-			if (currentUrl || currentToken) {
+			if (currentUrl || currentToken || currentModel || hasCloudBackend) {
 				const models: EngineProviderModel[] = [];
 				for (const key of [
 					"ANTHROPIC_MODEL",
@@ -330,59 +531,75 @@ export function createClaudeProviderAdapter(options: { home?: string } = {}): En
 		},
 
 		async upsert(input: EngineProviderInput) {
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
 			const env =
 				doc.env && typeof doc.env === "object" && !Array.isArray(doc.env)
 					? ({ ...(doc.env as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
-			const existingToken =
-				typeof env.ANTHROPIC_AUTH_TOKEN === "string"
-					? env.ANTHROPIC_AUTH_TOKEN
-					: typeof env.ANTHROPIC_API_KEY === "string"
-						? env.ANTHROPIC_API_KEY
-						: undefined;
-			const token = input.apiKey ?? existingToken;
 
-			env.ANTHROPIC_BASE_URL = input.baseUrl;
-			if (token) env.ANTHROPIC_AUTH_TOKEN = token;
+			if (input.baseUrl) env.ANTHROPIC_BASE_URL = input.baseUrl;
+			if (input.apiKey) {
+				// 避免 ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_API_KEY 并存冲突：沿用原有字段名，无则写 ANTHROPIC_AUTH_TOKEN
+				const hadApiKeyOnly =
+					typeof env.ANTHROPIC_API_KEY === "string" &&
+					env.ANTHROPIC_API_KEY.trim() !== "" &&
+					!(typeof env.ANTHROPIC_AUTH_TOKEN === "string" && env.ANTHROPIC_AUTH_TOKEN.trim() !== "");
+				if (hadApiKeyOnly) {
+					env.ANTHROPIC_API_KEY = input.apiKey;
+				} else {
+					env.ANTHROPIC_AUTH_TOKEN = input.apiKey;
+					delete env.ANTHROPIC_API_KEY;
+				}
+			}
 
 			const primary = input.defaultModelId ?? input.models[0]?.id;
-			if (primary) {
+			const shouldUpdateDefault = input.setAsDefault === true || !env.ANTHROPIC_MODEL;
+			if (primary && shouldUpdateDefault) {
 				env.ANTHROPIC_MODEL = primary;
-				env.ANTHROPIC_DEFAULT_SONNET_MODEL = primary;
 			}
-			if (input.models[1]?.id) env.ANTHROPIC_DEFAULT_OPUS_MODEL = input.models[1].id;
-			if (input.models[2]?.id) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = input.models[2].id;
+			// 不再把扁平化的 models[0/1/2] 硬塞进 SONNET/OPUS/HAIKU 槽位：原样保留用户既有槽位与子代理配置；
+			// 仅在新增一个不在任何既有槽位里的模型且 ANTHROPIC_CUSTOM_MODEL_OPTION 为空时补入自定义选项。
+			const existingSlots = new Set(
+				[
+					env.ANTHROPIC_MODEL,
+					env.ANTHROPIC_DEFAULT_OPUS_MODEL,
+					env.ANTHROPIC_DEFAULT_SONNET_MODEL,
+					env.ANTHROPIC_DEFAULT_HAIKU_MODEL,
+					env.ANTHROPIC_CUSTOM_MODEL_OPTION,
+				]
+					.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+					.map((v) => v.trim()),
+			);
+			const extraCustom = input.models.find((m) => !existingSlots.has(m.id));
+			if (extraCustom && !(typeof env.ANTHROPIC_CUSTOM_MODEL_OPTION === "string" && env.ANTHROPIC_CUSTOM_MODEL_OPTION.trim() !== "")) {
+				env.ANTHROPIC_CUSTOM_MODEL_OPTION = extraCustom.id;
+			}
 
-			writeJsonAtomic(settingsFile, { ...doc, env });
+			writeJsonAtomic(settingsFile, { ...doc, env }, 0o600);
 		},
 
 		async remove(_providerId: string) {
 			if (!existsSync(settingsFile)) return false;
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
 			const env =
 				doc.env && typeof doc.env === "object" && !Array.isArray(doc.env)
 					? ({ ...(doc.env as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
-			const had = Boolean(env.ANTHROPIC_BASE_URL || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY);
+			const had = CLAUDE_MODEL_ENV_KEYS.some((key) => env[key] !== undefined && env[key] !== "");
 			if (!had) return false;
-			delete env.ANTHROPIC_BASE_URL;
-			delete env.ANTHROPIC_AUTH_TOKEN;
-			delete env.ANTHROPIC_API_KEY;
-			delete env.ANTHROPIC_MODEL;
-			writeJsonAtomic(settingsFile, { ...doc, env });
+			for (const key of CLAUDE_MODEL_ENV_KEYS) delete env[key];
+			writeJsonAtomic(settingsFile, { ...doc, env }, 0o600);
 			return true;
 		},
 
 		async setDefaultModel(_providerId: string, modelId: string) {
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
 			const env =
 				doc.env && typeof doc.env === "object" && !Array.isArray(doc.env)
 					? ({ ...(doc.env as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
 			env.ANTHROPIC_MODEL = modelId;
-			env.ANTHROPIC_DEFAULT_SONNET_MODEL = modelId;
-			writeJsonAtomic(settingsFile, { ...doc, env });
+			writeJsonAtomic(settingsFile, { ...doc, env }, 0o600);
 		},
 
 		async readSecretKey() {
@@ -403,7 +620,34 @@ export function createClaudeProviderAdapter(options: { home?: string } = {}): En
 // 3. Qwen Code (`~/.qwen/settings.json` 的 modelProviders + providerProtocol)
 // ---------------------------------------------------------------------------
 
-const QWEN_BUILTIN_PROTOCOLS = new Set(["openai", "anthropic", "gemini", "qwen-oauth"]);
+const QWEN_BUILTIN_PROTOCOLS = new Set([
+	"openai",
+	"openai-responses",
+	"anthropic",
+	"gemini",
+	"vertex-ai",
+	"qwen-oauth",
+	"qwen-subscription",
+]);
+
+function qwenAuthTypeFor(providerId: string, protocolMap: Record<string, unknown>, api: EngineProviderApi): string {
+	if (QWEN_BUILTIN_PROTOCOLS.has(providerId)) return providerId;
+	const mapped = typeof protocolMap[providerId] === "string" ? protocolMap[providerId].trim() : "";
+	if (QWEN_BUILTIN_PROTOCOLS.has(mapped)) return mapped;
+	if (api === "anthropic-messages") return "anthropic";
+	if (api === "openai-responses") return "openai-responses";
+	return "openai";
+}
+
+function readQwenSettingsEnv(doc: Record<string, unknown>): Record<string, string> {
+	const raw = doc.env;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof v === "string" && v.trim() !== "") out[k] = v.trim();
+	}
+	return out;
+}
 
 export function createQwenProviderAdapter(options: { home?: string } = {}): EngineProviderAdapter {
 	const home = options.home ?? homedir();
@@ -413,8 +657,8 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 		engine: "qwen",
 		editable: true,
 		configPath: () => displayPath(settingsFile),
-		note: "直接读写 ~/.qwen/settings.json 的 modelProviders 与 providerProtocol，支持任意 OpenAI / Anthropic 兼容服务商。",
-		noteEn: "Reads and writes ~/.qwen/settings.json modelProviders & providerProtocol (OpenAI / Anthropic compatible).",
+		note: "直接读写 ~/.qwen/settings.json 的 modelProviders、providerProtocol 与 env，支持任意 OpenAI / Anthropic 兼容服务商。",
+		noteEn: "Reads and writes ~/.qwen/settings.json modelProviders, providerProtocol, and env (OpenAI / Anthropic compatible).",
 		loginCommand: "qwen",
 		loginLabel: "终端登录通义账号",
 		loginLabelEn: "Login Qwen CLI",
@@ -422,6 +666,7 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 
 		async list() {
 			const doc = readJsonObject(settingsFile);
+			const settingsEnv = readQwenSettingsEnv(doc);
 			const modelObj =
 				doc.model && typeof doc.model === "object" && !Array.isArray(doc.model)
 					? (doc.model as Record<string, unknown>)
@@ -449,14 +694,16 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 				if (entries.length === 0) continue;
 				const first = entries[0]!;
 				const baseUrl = typeof first.baseUrl === "string" ? first.baseUrl : "";
-				const apiKey = typeof first.apiKey === "string" ? first.apiKey : selectedType === id ? fallbackKey : "";
 				const envKey = typeof first.envKey === "string" && first.envKey.trim() !== "" ? first.envKey.trim() : undefined;
-				const proto = typeof protocolMap[id] === "string" ? protocolMap[id] : id;
+				const envVal = envKey ? (settingsEnv[envKey] ?? process.env[envKey] ?? "") : "";
+				const inlineKey = typeof first.apiKey === "string" ? first.apiKey : "";
+				const resolvedKey = envVal || inlineKey || (selectedType === id ? fallbackKey : "");
+				const proto = typeof protocolMap[id] === "string" ? protocolMap[id].trim() : id;
 				const wireApi = typeof first.wireApi === "string" ? first.wireApi : "";
 				const api: EngineProviderApi =
 					proto === "anthropic"
 						? "anthropic-messages"
-						: wireApi === "responses"
+						: proto === "openai-responses" || wireApi === "responses"
 							? "openai-responses"
 							: "openai-completions";
 				const models: EngineProviderModel[] = [];
@@ -466,15 +713,20 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 					const mname = typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : undefined;
 					models.push(mname && mname !== mid ? { id: mid, name: mname } : { id: mid });
 				}
+				const authType = qwenAuthTypeFor(id, protocolMap, api);
+				const hasDefaultModel = defaultModel !== null && models.some((m) => m.id === defaultModel);
+				const active =
+					selectedType === id ||
+					(hasDefaultModel && (!selectedType || selectedType === authType || !QWEN_BUILTIN_PROTOCOLS.has(selectedType)));
 				providers.push({
 					id,
 					api,
 					baseUrl,
-					hasKey: apiKey.trim() !== "" || Boolean(envKey && process.env[envKey]),
-					keyHint: maskKey(apiKey),
+					hasKey: resolvedKey.trim() !== "",
+					keyHint: maskKey(resolvedKey),
 					apiKeyEnv: envKey,
 					models,
-					active: selectedType === id || (defaultModel !== null && models.some((m) => m.id === defaultModel)),
+					active,
 					source: "native",
 				});
 			}
@@ -482,7 +734,7 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 		},
 
 		async upsert(input: EngineProviderInput) {
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
 			const mp =
 				doc.modelProviders && typeof doc.modelProviders === "object" && !Array.isArray(doc.modelProviders)
 					? ({ ...(doc.modelProviders as Record<string, unknown>) } as Record<string, unknown>)
@@ -491,36 +743,69 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 				doc.providerProtocol && typeof doc.providerProtocol === "object" && !Array.isArray(doc.providerProtocol)
 					? ({ ...(doc.providerProtocol as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
+			const envObj =
+				doc.env && typeof doc.env === "object" && !Array.isArray(doc.env)
+					? ({ ...(doc.env as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
 
 			const prevKey = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
 			const prevArr = Array.isArray(mp[prevKey]) ? (mp[prevKey] as Array<Record<string, unknown>>) : [];
-			const existingKey = typeof prevArr[0]?.apiKey === "string" ? prevArr[0].apiKey : undefined;
-			const apiKey = input.apiKey ?? existingKey;
+			const prevById = new Map<string, Record<string, unknown>>();
+			for (const entry of prevArr) {
+				if (typeof entry.id === "string" && entry.id.trim() !== "") prevById.set(entry.id.trim(), entry);
+			}
+			const firstPrevEnv = typeof prevArr[0]?.envKey === "string" && prevArr[0].envKey.trim() !== "" ? prevArr[0].envKey.trim() : "";
+			const envKey = input.apiKeyEnv || firstPrevEnv || envVarNameFor("qwen", input.id);
+			const existingInlineKey = typeof prevArr[0]?.apiKey === "string" ? prevArr[0].apiKey : undefined;
 
+			// 迁移重命名后的自动生成 envKey（保留旧密钥不丢）
 			if (input.previousId && input.previousId !== input.id) {
+				if (firstPrevEnv && firstPrevEnv !== envKey && !input.apiKey && typeof envObj[firstPrevEnv] === "string") {
+					envObj[envKey] = envObj[firstPrevEnv];
+					if (firstPrevEnv.startsWith("POP_AGENT_QWEN_")) delete envObj[firstPrevEnv];
+				}
 				delete mp[input.previousId];
 				delete protocolMap[input.previousId];
 			}
 
+			// Qwen 0.30.9 原生从 settings.json 的 env[model.envKey] 或 process.env[model.envKey] 读取密钥
+			if (input.apiKey) {
+				envObj[envKey] = input.apiKey;
+			} else if (existingInlineKey && !envObj[envKey]) {
+				envObj[envKey] = existingInlineKey;
+			}
+
 			const entries = input.models.map((m) => {
+				const prevModel = prevById.get(m.id);
 				const item: Record<string, unknown> = {
+					...(prevModel ?? {}),
 					id: m.id,
-					name: m.name ?? m.id,
+					name: m.name ?? (typeof prevModel?.name === "string" ? prevModel.name : m.id),
 					baseUrl: input.baseUrl,
+					envKey: typeof prevModel?.envKey === "string" && prevModel.envKey.trim() !== "" && !input.apiKeyEnv ? prevModel.envKey.trim() : envKey,
 				};
-				if (apiKey) item.apiKey = apiKey;
-				if (input.apiKeyEnv) item.envKey = input.apiKeyEnv;
-				if (input.api === "openai-responses") item.wireApi = "responses";
+				if (input.api === "openai-responses") {
+					item.wireApi = "responses";
+				} else if (prevModel?.wireApi === "responses") {
+					delete item.wireApi;
+				}
 				return item;
 			});
 			mp[input.id] = entries;
 
+			const effectiveApi: EngineProviderApi = input.api ?? "openai-completions";
 			if (!QWEN_BUILTIN_PROTOCOLS.has(input.id)) {
-				protocolMap[input.id] = input.api === "anthropic-messages" ? "anthropic" : "openai";
+				const rawProto = protocolMap[input.id];
+				const existingProto = typeof rawProto === "string" ? rawProto.trim() : "";
+				// 保留原生的 gemini / vertex-ai 等协议映射，仅在标准 OpenAI / Anthropic 间切换
+				if (existingProto !== "gemini" && existingProto !== "vertex-ai") {
+					protocolMap[input.id] = effectiveApi === "anthropic-messages" ? "anthropic" : "openai";
+				}
 			}
 
 			const nextDoc: Record<string, unknown> = { ...doc, modelProviders: mp };
 			if (Object.keys(protocolMap).length > 0) nextDoc.providerProtocol = protocolMap;
+			if (Object.keys(envObj).length > 0) nextDoc.env = envObj;
 
 			if (input.setAsDefault) {
 				const chosen = input.defaultModelId ?? input.models[0]?.id;
@@ -537,8 +822,11 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 					prevSec.auth && typeof prevSec.auth === "object" && !Array.isArray(prevSec.auth)
 						? ({ ...(prevSec.auth as Record<string, unknown>) } as Record<string, unknown>)
 						: {};
-				const nextAuth: Record<string, unknown> = { ...prevAuth, selectedType: input.id };
-				if (apiKey) nextAuth.apiKey = apiKey;
+				// 写入 Qwen 原生合法的 AuthType，绝不把自定义 providerId 塞进 selectedType
+				const validAuthType = qwenAuthTypeFor(input.id, protocolMap, effectiveApi);
+				const resolvedKey = (input.apiKey ?? (typeof envObj[envKey] === "string" ? envObj[envKey] : "") ?? "").trim();
+				const nextAuth: Record<string, unknown> = { ...prevAuth, selectedType: validAuthType };
+				if (resolvedKey) nextAuth.apiKey = resolvedKey;
 				nextDoc.security = { ...prevSec, auth: nextAuth };
 			}
 			writeJsonAtomic(settingsFile, nextDoc, 0o600);
@@ -546,25 +834,86 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 
 		async remove(providerId: string) {
 			if (!existsSync(settingsFile)) return false;
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
 			const mp =
 				doc.modelProviders && typeof doc.modelProviders === "object" && !Array.isArray(doc.modelProviders)
 					? ({ ...(doc.modelProviders as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
 			if (!(providerId in mp)) return false;
+
+			const removedEntries = Array.isArray(mp[providerId]) ? (mp[providerId] as Array<Record<string, unknown>>) : [];
+			const removedModelIds = new Set(
+				removedEntries.map((item) => (typeof item?.id === "string" ? item.id.trim() : "")).filter(Boolean),
+			);
+			const removedEnvKeys = new Set(
+				removedEntries.map((item) => (typeof item?.envKey === "string" ? item.envKey.trim() : "")).filter(Boolean),
+			);
 			delete mp[providerId];
+
 			const nextDoc: Record<string, unknown> = { ...doc, modelProviders: mp };
 			if (doc.providerProtocol && typeof doc.providerProtocol === "object" && !Array.isArray(doc.providerProtocol)) {
 				const protocolMap = { ...(doc.providerProtocol as Record<string, unknown>) };
 				delete protocolMap[providerId];
 				nextDoc.providerProtocol = protocolMap;
 			}
+
+			// 收集剩余 provider 仍在使用的模型 ID 和 envKey
+			const remainingModelIds = new Set<string>();
+			const remainingEnvKeys = new Set<string>();
+			for (const rawList of Object.values(mp)) {
+				if (!Array.isArray(rawList)) continue;
+				for (const item of rawList) {
+					if (!item || typeof item !== "object") continue;
+					const rec = item as Record<string, unknown>;
+					if (typeof rec.id === "string" && rec.id.trim() !== "") remainingModelIds.add(rec.id.trim());
+					if (typeof rec.envKey === "string" && rec.envKey.trim() !== "") remainingEnvKeys.add(rec.envKey.trim());
+				}
+			}
+
+			if (doc.env && typeof doc.env === "object" && !Array.isArray(doc.env)) {
+				const nextEnv = { ...(doc.env as Record<string, unknown>) };
+				for (const key of removedEnvKeys) {
+					if (key.startsWith("POP_AGENT_QWEN_") && !remainingEnvKeys.has(key)) {
+						delete nextEnv[key];
+					}
+				}
+				nextDoc.env = nextEnv;
+			}
+
+			const prevModel =
+				doc.model && typeof doc.model === "object" && !Array.isArray(doc.model)
+					? ({ ...(doc.model as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const currentModelName = typeof prevModel.name === "string" ? prevModel.name.trim() : "";
+			let clearedDefaultModel = false;
+			if (currentModelName && removedModelIds.has(currentModelName) && !remainingModelIds.has(currentModelName)) {
+				delete prevModel.name;
+				nextDoc.model = prevModel;
+				clearedDefaultModel = true;
+			}
+
+			const prevSec =
+				doc.security && typeof doc.security === "object" && !Array.isArray(doc.security)
+					? ({ ...(doc.security as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const prevAuth =
+				prevSec.auth && typeof prevSec.auth === "object" && !Array.isArray(prevSec.auth)
+					? ({ ...(prevSec.auth as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			if (prevAuth.selectedType === providerId || (clearedDefaultModel && Object.keys(mp).length === 0)) {
+				const nextAuth = { ...prevAuth };
+				delete nextAuth.selectedType;
+				delete nextAuth.apiKey;
+				nextDoc.security = { ...prevSec, auth: nextAuth };
+			}
+
 			writeJsonAtomic(settingsFile, nextDoc, 0o600);
 			return true;
 		},
 
 		async setDefaultModel(providerId: string, modelId: string) {
-			const doc = readJsonObject(settingsFile);
+			const doc = readJsonObjectStrict(settingsFile);
+			const settingsEnv = readQwenSettingsEnv(doc);
 			const prevModel =
 				doc.model && typeof doc.model === "object" && !Array.isArray(doc.model)
 					? ({ ...(doc.model as Record<string, unknown>) } as Record<string, unknown>)
@@ -577,14 +926,30 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 				prevSec.auth && typeof prevSec.auth === "object" && !Array.isArray(prevSec.auth)
 					? ({ ...(prevSec.auth as Record<string, unknown>) } as Record<string, unknown>)
 					: {};
+			const protocolMap =
+				doc.providerProtocol && typeof doc.providerProtocol === "object" && !Array.isArray(doc.providerProtocol)
+					? (doc.providerProtocol as Record<string, unknown>)
+					: {};
 			const mp =
 				doc.modelProviders && typeof doc.modelProviders === "object" && !Array.isArray(doc.modelProviders)
 					? (doc.modelProviders as Record<string, unknown>)
 					: {};
 			const provList = Array.isArray(mp[providerId]) ? (mp[providerId] as Array<Record<string, unknown>>) : [];
-			const apiKey = typeof provList[0]?.apiKey === "string" ? provList[0].apiKey : undefined;
-			const nextAuth: Record<string, unknown> = { ...prevAuth, selectedType: providerId };
-			if (apiKey) nextAuth.apiKey = apiKey;
+			const targetEntry = provList.find((item) => item?.id === modelId) ?? provList[0];
+			const envKey = typeof targetEntry?.envKey === "string" ? targetEntry.envKey.trim() : "";
+			const wireApi = typeof targetEntry?.wireApi === "string" ? targetEntry.wireApi : "";
+			const api: EngineProviderApi =
+				protocolMap[providerId] === "anthropic"
+					? "anthropic-messages"
+					: protocolMap[providerId] === "openai-responses" || wireApi === "responses"
+						? "openai-responses"
+						: "openai-completions";
+			const resolvedKey =
+				(envKey ? (settingsEnv[envKey] ?? process.env[envKey] ?? "") : "") ||
+				(typeof targetEntry?.apiKey === "string" ? targetEntry.apiKey : "");
+			const validAuthType = qwenAuthTypeFor(providerId, protocolMap, api);
+			const nextAuth: Record<string, unknown> = { ...prevAuth, selectedType: validAuthType };
+			if (resolvedKey) nextAuth.apiKey = resolvedKey;
 			writeJsonAtomic(
 				settingsFile,
 				{
@@ -598,179 +963,423 @@ export function createQwenProviderAdapter(options: { home?: string } = {}): Engi
 
 		async readSecretKey(providerId: string) {
 			const doc = readJsonObject(settingsFile);
+			const settingsEnv = readQwenSettingsEnv(doc);
 			const mp = doc.modelProviders && typeof doc.modelProviders === "object" ? (doc.modelProviders as Record<string, unknown>) : {};
 			const arr = Array.isArray(mp[providerId]) ? (mp[providerId] as Array<Record<string, unknown>>) : [];
+			const envKey = typeof arr[0]?.envKey === "string" ? arr[0].envKey.trim() : "";
+			if (envKey) {
+				const fromEnv = settingsEnv[envKey] ?? process.env[envKey];
+				if (fromEnv && fromEnv.trim() !== "") return fromEnv.trim();
+			}
 			const inline = typeof arr[0]?.apiKey === "string" ? arr[0].apiKey.trim() : "";
 			if (inline) return inline;
-			const envKey = typeof arr[0]?.envKey === "string" ? arr[0].envKey.trim() : "";
-			if (envKey && process.env[envKey]) return process.env[envKey];
 			const sec = doc.security && typeof doc.security === "object" ? (doc.security as Record<string, unknown>) : {};
 			const auth = sec.auth && typeof sec.auth === "object" ? (sec.auth as Record<string, unknown>) : {};
-			return typeof auth.apiKey === "string" && auth.apiKey.trim() !== "" ? auth.apiKey.trim() : undefined;
+			// 仅当 selectedType 明确指向当前 providerId 时才回退全局 security.auth.apiKey，避免拿串其他服务商的密钥
+			if (auth.selectedType === providerId && typeof auth.apiKey === "string" && auth.apiKey.trim() !== "") {
+				return auth.apiKey.trim();
+			}
+			return undefined;
 		},
 	};
 }
 
 // ---------------------------------------------------------------------------
-// 4. Cline（纯原生读写 `~/.cline/data/globalState.json` 与 `~/.cline/data/secrets.json`）
+// 4. Cline 3.x（纯原生读写 `~/.cline/data/settings/providers.json` 与 `models.json`）
 // ---------------------------------------------------------------------------
 
+function resolveClineSettingsFiles(home?: string): { providersFile: string; modelsFile: string } {
+	const explicit = !home ? process.env.CLINE_PROVIDER_SETTINGS_PATH?.trim() : "";
+	if (explicit) {
+		const dir = join(explicit, "..");
+		return { providersFile: explicit, modelsFile: join(dir, "models.json") };
+	}
+	const baseHome = home ?? homedir();
+	const settingsDir = join(baseHome, ".cline", "data", "settings");
+	return {
+		providersFile: join(settingsDir, "providers.json"),
+		modelsFile: join(settingsDir, "models.json"),
+	};
+}
+
+const VALID_CLINE_TOKEN_SOURCES = new Set(["manual", "oauth", "migration"]);
+
+function normalizeClineTokenSource(raw: unknown, hasAuth: boolean): "manual" | "oauth" | "migration" {
+	if (typeof raw === "string" && VALID_CLINE_TOKEN_SOURCES.has(raw)) {
+		return raw as "manual" | "oauth" | "migration";
+	}
+	return hasAuth ? "oauth" : "manual";
+}
+
+/** Cline 3.x 用 Zod 严格校验 providers.json，任一条目 tokenSource 非法都会导致整份文件被丢弃 */
+function sanitizeClineProvidersMap(provMap: Record<string, unknown>): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [id, rawEntry] of Object.entries(provMap)) {
+		if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+		const entry = { ...(rawEntry as Record<string, unknown>) };
+		const settings =
+			entry.settings && typeof entry.settings === "object" && !Array.isArray(entry.settings)
+				? (entry.settings as Record<string, unknown>)
+				: {};
+		entry.tokenSource = normalizeClineTokenSource(entry.tokenSource, Boolean(settings.auth));
+		if (typeof entry.updatedAt !== "string" || Number.isNaN(Date.parse(entry.updatedAt))) {
+			entry.updatedAt = new Date().toISOString();
+		}
+		out[id] = entry;
+	}
+	return out;
+}
+
+function clineProviderApiOf(
+	providerId: string,
+	providerMeta?: Record<string, unknown>,
+): EngineProviderApi {
+	const protocol = typeof providerMeta?.protocol === "string" ? providerMeta.protocol : "";
+	const client = typeof providerMeta?.client === "string" ? providerMeta.client : "";
+	if (protocol === "anthropic" || client === "anthropic" || providerId === "anthropic") {
+		return "anthropic-messages";
+	}
+	if (protocol === "openai-responses" || providerId === "openai-codex" || providerId === "openai-native") {
+		return "openai-responses";
+	}
+	return "openai-completions";
+}
+
+function clineProtocolForApi(api: EngineProviderApi | undefined): { protocol: string; client: string } {
+	if (api === "anthropic-messages") return { protocol: "anthropic", client: "anthropic" };
+	if (api === "openai-responses") return { protocol: "openai-responses", client: "openai" };
+	return { protocol: "openai-chat", client: "openai-compatible" };
+}
+
+function clineProviderDisplayName(providerId: string): string {
+	if (providerId === "openai-compatible") return "OpenAI Compatible";
+	if (providerId === "openai-codex") return "OpenAI Codex (OAuth)";
+	if (providerId === "openai-native") return "OpenAI";
+	if (providerId === "anthropic") return "Anthropic";
+	if (providerId === "openrouter") return "OpenRouter";
+	return providerId;
+}
+
 export function createClineProviderAdapter(options: { home?: string } = {}): EngineProviderAdapter {
-	const home = options.home ?? homedir();
-	const globalStateFile = join(home, ".cline", "data", "globalState.json");
-	const secretsFile = join(home, ".cline", "data", "secrets.json");
+	const files = () => resolveClineSettingsFiles(options.home);
 
 	return {
 		engine: "cline",
 		editable: true,
-		configPath: () => displayPath(globalStateFile),
-		note: "直接读写 Cline 原生配置（~/.cline/data/globalState.json 与 secrets.json），支持 OpenAI 兼容与 Anthropic 协议。",
-		noteEn: "Directly reads and writes ~/.cline/data/globalState.json & secrets.json (OpenAI compatible / Anthropic).",
+		configPath: () => displayPath(files().providersFile),
+		note: "直接读写 Cline 3.x 原生配置（~/.cline/data/settings/providers.json 与 models.json），保留 OAuth 订阅与所有其他服务商。",
+		noteEn: "Directly reads and writes Cline 3.x ~/.cline/data/settings/providers.json & models.json while preserving OAuth and other providers.",
 		loginCommand: "cline auth",
 		loginLabel: "终端配置 Cline 认证",
 		loginLabelEn: "Run cline auth",
 		needsReloadOnChange: true,
 
 		async list() {
-			const gs = readJsonObject(globalStateFile);
-			const sec = readJsonObject(secretsFile);
-			const activeProv = typeof gs.actModeApiProvider === "string" ? gs.actModeApiProvider : "";
+			const { providersFile, modelsFile } = files();
+			const doc = readJsonObject(providersFile);
+			const modelsDoc = readJsonObject(modelsFile);
+			const provMap =
+				doc.providers && typeof doc.providers === "object" && !Array.isArray(doc.providers)
+					? (doc.providers as Record<string, unknown>)
+					: {};
+			const modelsProvMap =
+				modelsDoc.providers && typeof modelsDoc.providers === "object" && !Array.isArray(modelsDoc.providers)
+					? (modelsDoc.providers as Record<string, unknown>)
+					: {};
+			const activeProv = typeof doc.lastUsedProvider === "string" ? doc.lastUsedProvider.trim() : "";
+
 			const providers: EngineProviderRecord[] = [];
+			for (const [id, rawEntry] of Object.entries(provMap)) {
+				if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+				const entry = rawEntry as { settings?: unknown };
+				const settings =
+					entry.settings && typeof entry.settings === "object" && !Array.isArray(entry.settings)
+						? (entry.settings as Record<string, unknown>)
+						: {};
+				const authObj =
+					settings.auth && typeof settings.auth === "object" && !Array.isArray(settings.auth)
+						? (settings.auth as Record<string, unknown>)
+						: null;
+				const hasOAuth = Boolean(
+					authObj &&
+						((typeof authObj.accessToken === "string" && authObj.accessToken.trim() !== "") ||
+							(typeof authObj.refreshToken === "string" && authObj.refreshToken.trim() !== "")),
+				);
+				const rawApiKey =
+					typeof settings.apiKey === "string"
+						? settings.apiKey
+						: typeof settings.openAiApiKey === "string"
+							? settings.openAiApiKey
+							: "";
+				const modelCatalogEntry =
+					modelsProvMap[id] && typeof modelsProvMap[id] === "object" && !Array.isArray(modelsProvMap[id])
+						? (modelsProvMap[id] as { provider?: Record<string, unknown>; models?: Record<string, unknown> })
+						: undefined;
+				const baseUrl =
+					typeof settings.baseUrl === "string" && settings.baseUrl.trim() !== ""
+						? settings.baseUrl.trim()
+						: typeof modelCatalogEntry?.provider?.baseUrl === "string"
+							? modelCatalogEntry.provider.baseUrl.trim()
+							: id === "anthropic"
+								? "https://api.anthropic.com"
+								: "";
 
-			const openAiUrl = typeof gs.openAiBaseUrl === "string" ? gs.openAiBaseUrl.trim() : "";
-			const openAiKey = typeof sec.openAiApiKey === "string" ? sec.openAiApiKey : "";
-			const openAiModel =
-				typeof gs.actModeOpenAiModelId === "string" && gs.actModeOpenAiModelId.trim() !== ""
-					? gs.actModeOpenAiModelId.trim()
-					: typeof gs.openAiModelId === "string" && gs.openAiModelId.trim() !== ""
-						? gs.openAiModelId.trim()
-						: "";
-			if (openAiUrl || openAiKey || openAiModel) {
+				const models: EngineProviderModel[] = [];
+				const seen = new Set<string>();
+				const pushModel = (mid: string, mname?: string) => {
+					const trimmed = mid.trim();
+					if (!trimmed || seen.has(trimmed)) return;
+					seen.add(trimmed);
+					const cleanName = mname?.trim();
+					models.push(cleanName && cleanName !== trimmed ? { id: trimmed, name: cleanName } : { id: trimmed });
+				};
+				if (modelCatalogEntry?.models && typeof modelCatalogEntry.models === "object") {
+					for (const [mid, mval] of Object.entries(modelCatalogEntry.models)) {
+						const mrec = mval && typeof mval === "object" ? (mval as Record<string, unknown>) : {};
+						pushModel(mid, typeof mrec.name === "string" ? mrec.name : undefined);
+					}
+				}
+				if (typeof settings.model === "string" && settings.model.trim() !== "") {
+					pushModel(settings.model);
+				}
+
+				const displayName =
+					typeof modelCatalogEntry?.provider?.name === "string" && modelCatalogEntry.provider.name.trim() !== ""
+						? modelCatalogEntry.provider.name.trim()
+						: clineProviderDisplayName(id);
 				providers.push({
-					id: "openai",
-					name: "OpenAI Compatible",
-					api: "openai-completions",
-					baseUrl: openAiUrl,
-					hasKey: openAiKey.trim() !== "",
-					keyHint: maskKey(openAiKey),
-					models: openAiModel ? [{ id: openAiModel }] : [],
-					active: activeProv === "openai" || (activeProv === "" && Boolean(openAiUrl)),
+					id,
+					name: displayName,
+					api: clineProviderApiOf(id, modelCatalogEntry?.provider),
+					baseUrl,
+					hasKey: hasOAuth || rawApiKey.trim() !== "",
+					keyHint: hasOAuth ? "OAuth" : maskKey(rawApiKey),
+					models,
+					active: activeProv === id,
+					...(hasOAuth ? { readOnly: true } : {}),
 					source: "native",
 				});
 			}
 
-			const anthropicUrl = typeof gs.anthropicBaseUrl === "string" ? gs.anthropicBaseUrl.trim() : "";
-			const anthropicKey = typeof sec.apiKey === "string" ? sec.apiKey : "";
-			const anthropicModel =
-				typeof gs.actModeApiModelId === "string" && gs.actModeApiModelId.trim() !== ""
-					? gs.actModeApiModelId.trim()
-					: "";
-			if (anthropicUrl || anthropicKey || (activeProv === "anthropic" && anthropicModel)) {
-				providers.push({
-					id: "anthropic",
-					name: "Anthropic",
-					api: "anthropic-messages",
-					baseUrl: anthropicUrl || "https://api.anthropic.com",
-					hasKey: anthropicKey.trim() !== "",
-					keyHint: maskKey(anthropicKey),
-					models: anthropicModel ? [{ id: anthropicModel }] : [],
-					active: activeProv === "anthropic",
-					source: "native",
-				});
-			}
-
-			const defaultModel =
-				activeProv === "anthropic" ? (anthropicModel || null) : (openAiModel || anthropicModel || null);
+			const activeEntry = activeProv ? (provMap[activeProv] as { settings?: Record<string, unknown> } | undefined) : undefined;
+			const activeModel =
+				typeof activeEntry?.settings?.model === "string" && activeEntry.settings.model.trim() !== ""
+					? activeEntry.settings.model.trim()
+					: null;
+			const defaultModel = activeProv && activeModel ? `${activeProv}/${activeModel}` : activeModel;
 			return { providers, defaultModel };
 		},
 
 		async upsert(input: EngineProviderInput) {
-			const gs = readJsonObject(globalStateFile);
-			const sec = readJsonObject(secretsFile);
-			const chosen = input.defaultModelId ?? input.models[0]?.id ?? "";
-			const isAnthropic = input.api === "anthropic-messages";
+			const { providersFile, modelsFile } = files();
+			const doc = readJsonObjectStrict(providersFile);
+			const modelsDoc = readJsonObjectStrict(modelsFile);
+			const provMap =
+				doc.providers && typeof doc.providers === "object" && !Array.isArray(doc.providers)
+					? ({ ...(doc.providers as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const modelsProvMap =
+				modelsDoc.providers && typeof modelsDoc.providers === "object" && !Array.isArray(modelsDoc.providers)
+					? ({ ...(modelsDoc.providers as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
 
-			if (isAnthropic) {
-				gs.anthropicBaseUrl = input.baseUrl;
-				if (chosen) {
-					gs.planModeApiModelId = chosen;
-					gs.actModeApiModelId = chosen;
-				}
-				if (input.apiKey) sec.apiKey = input.apiKey;
-				if (input.setAsDefault || !gs.actModeApiProvider) {
-					gs.planModeApiProvider = "anthropic";
-					gs.actModeApiProvider = "anthropic";
-				}
-			} else {
-				gs.openAiBaseUrl = input.baseUrl;
-				if (chosen) {
-					gs.openAiModelId = chosen;
-					gs.planModeOpenAiModelId = chosen;
-					gs.actModeOpenAiModelId = chosen;
-				}
-				if (input.apiKey) sec.openAiApiKey = input.apiKey;
-				if (input.setAsDefault || !gs.actModeApiProvider) {
-					gs.planModeApiProvider = "openai";
-					gs.actModeApiProvider = "openai";
-				}
+			const prevId = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
+			const targetId =
+				input.id === "openai" && !provMap.openai && input.api !== "anthropic-messages"
+					? "openai-compatible"
+					: input.id;
+			const existingEntry =
+				provMap[prevId] && typeof provMap[prevId] === "object" && !Array.isArray(provMap[prevId])
+					? ({ ...(provMap[prevId] as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const existingSettings =
+				existingEntry.settings && typeof existingEntry.settings === "object" && !Array.isArray(existingEntry.settings)
+					? ({ ...(existingEntry.settings as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+
+			const chosen = input.defaultModelId ?? input.models[0]?.id ?? "";
+			const nextSettings: Record<string, unknown> = {
+				...existingSettings,
+				provider: targetId,
+			};
+			if (input.baseUrl) nextSettings.baseUrl = input.baseUrl;
+			if (input.apiKey) nextSettings.apiKey = input.apiKey;
+			if (chosen && (input.setAsDefault === true || !nextSettings.model)) {
+				nextSettings.model = chosen;
 			}
-			writeJsonAtomic(globalStateFile, gs);
-			writeJsonAtomic(secretsFile, sec, 0o600);
+
+			if (input.previousId && input.previousId !== targetId) {
+				delete provMap[input.previousId];
+				if (doc.lastUsedProvider === input.previousId) doc.lastUsedProvider = targetId;
+			}
+
+			provMap[targetId] = {
+				...existingEntry,
+				settings: nextSettings,
+				updatedAt: new Date().toISOString(),
+				tokenSource: normalizeClineTokenSource(existingEntry.tokenSource, Boolean(existingSettings.auth)),
+			};
+
+			const nextDoc: Record<string, unknown> = {
+				version: typeof doc.version === "number" ? doc.version : 1,
+				...doc,
+				providers: sanitizeClineProvidersMap(provMap),
+			};
+			if (input.setAsDefault === true || !nextDoc.lastUsedProvider) {
+				nextDoc.lastUsedProvider = targetId;
+			}
+
+			// 同步全部模型清单到 ~/.cline/data/settings/models.json（保留已有模型元数据）
+			const prevModelsEntry =
+				modelsProvMap[prevId] && typeof modelsProvMap[prevId] === "object" && !Array.isArray(modelsProvMap[prevId])
+					? (modelsProvMap[prevId] as { provider?: Record<string, unknown>; models?: Record<string, unknown> })
+					: undefined;
+			const prevModelsMap =
+				prevModelsEntry?.models && typeof prevModelsEntry.models === "object" ? prevModelsEntry.models : {};
+			const nextModelsMap: Record<string, unknown> = {};
+			for (const m of input.models) {
+				const existingMeta =
+					prevModelsMap[m.id] && typeof prevModelsMap[m.id] === "object"
+						? ({ ...(prevModelsMap[m.id] as Record<string, unknown>) } as Record<string, unknown>)
+						: {};
+				nextModelsMap[m.id] = {
+					...existingMeta,
+					id: m.id,
+					name: m.name ?? (typeof existingMeta.name === "string" ? existingMeta.name : m.id),
+				};
+			}
+			if (input.previousId && input.previousId !== targetId) {
+				delete modelsProvMap[input.previousId];
+			}
+			if (Object.keys(nextModelsMap).length > 0) {
+				const proto = clineProtocolForApi(input.api);
+				modelsProvMap[targetId] = {
+					provider: {
+						...prevModelsEntry?.provider,
+						name: input.name?.trim() || (typeof prevModelsEntry?.provider?.name === "string" ? prevModelsEntry.provider.name : clineProviderDisplayName(targetId)),
+						...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
+						...(chosen ? { defaultModelId: chosen } : {}),
+						protocol: proto.protocol,
+						client: proto.client,
+					},
+					models: nextModelsMap,
+				};
+			}
+			const nextModelsDoc: Record<string, unknown> = {
+				version: typeof modelsDoc.version === "number" ? modelsDoc.version : 1,
+				...modelsDoc,
+				providers: modelsProvMap,
+			};
+
+			writeJsonAtomic(providersFile, nextDoc, 0o600);
+			if (Object.keys(nextModelsMap).length > 0 || existsSync(modelsFile)) {
+				writeJsonAtomic(modelsFile, nextModelsDoc, 0o600);
+			}
 		},
 
 		async remove(providerId: string) {
-			if (!existsSync(globalStateFile) && !existsSync(secretsFile)) return false;
-			const gs = readJsonObject(globalStateFile);
-			const sec = readJsonObject(secretsFile);
-			if (providerId === "anthropic") {
-				const had = Boolean(gs.anthropicBaseUrl || sec.apiKey || gs.actModeApiModelId);
-				if (!had) return false;
-				delete gs.anthropicBaseUrl;
-				delete gs.planModeApiModelId;
-				delete gs.actModeApiModelId;
-				delete sec.apiKey;
-				if (gs.actModeApiProvider === "anthropic") {
-					delete gs.actModeApiProvider;
-					delete gs.planModeApiProvider;
+			const { providersFile, modelsFile } = files();
+			if (!existsSync(providersFile)) return false;
+			const doc = readJsonObjectStrict(providersFile);
+			const provMap =
+				doc.providers && typeof doc.providers === "object" && !Array.isArray(doc.providers)
+					? ({ ...(doc.providers as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			if (!(providerId in provMap)) return false;
+			delete provMap[providerId];
+
+			const nextDoc: Record<string, unknown> = { ...doc, providers: sanitizeClineProvidersMap(provMap) };
+			if (nextDoc.lastUsedProvider === providerId) {
+				const nextId = Object.keys(provMap)[0];
+				if (nextId) nextDoc.lastUsedProvider = nextId;
+				else delete nextDoc.lastUsedProvider;
+			}
+			if (nextDoc.modes && typeof nextDoc.modes === "object" && !Array.isArray(nextDoc.modes)) {
+				const nextModes = { ...(nextDoc.modes as Record<string, unknown>) };
+				for (const modeKey of ["plan", "act"]) {
+					const modeVal = nextModes[modeKey];
+					if (modeVal && typeof modeVal === "object" && (modeVal as { provider?: unknown }).provider === providerId) {
+						delete nextModes[modeKey];
+					}
 				}
-			} else {
-				const had = Boolean(gs.openAiBaseUrl || sec.openAiApiKey || gs.openAiModelId || gs.actModeOpenAiModelId);
-				if (!had) return false;
-				delete gs.openAiBaseUrl;
-				delete gs.openAiModelId;
-				delete gs.planModeOpenAiModelId;
-				delete gs.actModeOpenAiModelId;
-				delete sec.openAiApiKey;
-				if (gs.actModeApiProvider === "openai") {
-					delete gs.actModeApiProvider;
-					delete gs.planModeApiProvider;
+				nextDoc.modes = nextModes;
+			}
+			writeJsonAtomic(providersFile, nextDoc, 0o600);
+
+			if (existsSync(modelsFile)) {
+				const modelsDoc = readJsonObjectStrict(modelsFile);
+				if (modelsDoc.providers && typeof modelsDoc.providers === "object" && !Array.isArray(modelsDoc.providers)) {
+					const modelsProvMap = { ...(modelsDoc.providers as Record<string, unknown>) };
+					if (providerId in modelsProvMap) {
+						delete modelsProvMap[providerId];
+						writeJsonAtomic(modelsFile, { ...modelsDoc, providers: modelsProvMap }, 0o600);
+					}
 				}
 			}
-			writeJsonAtomic(globalStateFile, gs);
-			writeJsonAtomic(secretsFile, sec, 0o600);
 			return true;
 		},
 
 		async setDefaultModel(providerId: string, modelId: string) {
-			const gs = readJsonObject(globalStateFile);
-			if (providerId === "anthropic") {
-				gs.planModeApiProvider = "anthropic";
-				gs.actModeApiProvider = "anthropic";
-				gs.planModeApiModelId = modelId;
-				gs.actModeApiModelId = modelId;
-			} else {
-				gs.planModeApiProvider = "openai";
-				gs.actModeApiProvider = "openai";
-				gs.openAiModelId = modelId;
-				gs.planModeOpenAiModelId = modelId;
-				gs.actModeOpenAiModelId = modelId;
+			const { providersFile } = files();
+			const doc = readJsonObjectStrict(providersFile);
+			const provMap =
+				doc.providers && typeof doc.providers === "object" && !Array.isArray(doc.providers)
+					? ({ ...(doc.providers as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const entry =
+				provMap[providerId] && typeof provMap[providerId] === "object" && !Array.isArray(provMap[providerId])
+					? ({ ...(provMap[providerId] as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const settings =
+				entry.settings && typeof entry.settings === "object" && !Array.isArray(entry.settings)
+					? ({ ...(entry.settings as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			settings.provider = providerId;
+			settings.model = modelId;
+			provMap[providerId] = {
+				...entry,
+				settings,
+				updatedAt: new Date().toISOString(),
+				tokenSource: normalizeClineTokenSource(entry.tokenSource, Boolean(settings.auth)),
+			};
+			writeJsonAtomic(
+				providersFile,
+				{
+					version: typeof doc.version === "number" ? doc.version : 1,
+					...doc,
+					lastUsedProvider: providerId,
+					providers: sanitizeClineProvidersMap(provMap),
+				},
+				0o600,
+			);
+		},
+
+		extraEnv() {
+			const doc = readJsonObject(files().providersFile);
+			const provMap = doc.providers && typeof doc.providers === "object" ? (doc.providers as Record<string, unknown>) : {};
+			const activeId = typeof doc.lastUsedProvider === "string" && doc.lastUsedProvider.trim() ? doc.lastUsedProvider.trim() : "";
+			if (!activeId || !(activeId in provMap)) return {};
+			const entry = provMap[activeId];
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
+			const settings = (entry as { settings?: Record<string, unknown> }).settings;
+			if (!settings || typeof settings !== "object") return {};
+			const env: Record<string, string> = { CLINE_PROVIDER: activeId };
+			if (typeof settings.model === "string" && settings.model.trim() !== "") {
+				env.CLINE_MODEL = settings.model.trim();
 			}
-			writeJsonAtomic(globalStateFile, gs);
+			// OAuth 服务商（如 openai-codex / cline）走 Cline 原生 tryRestoreAuth，不强传 CLINE_API_KEY；
+			// API Key 服务商必须透传 CLINE_API_KEY，否则 cline --acp 的 isSessionReady() 会拒建会话
+			if (!settings.auth && typeof settings.apiKey === "string" && settings.apiKey.trim() !== "") {
+				env.CLINE_API_KEY = settings.apiKey.trim();
+			}
+			return env;
 		},
 
 		async readSecretKey(providerId: string) {
-			const sec = readJsonObject(secretsFile);
-			const raw = providerId === "anthropic" ? sec.apiKey : sec.openAiApiKey;
+			const doc = readJsonObject(files().providersFile);
+			const provMap = doc.providers && typeof doc.providers === "object" ? (doc.providers as Record<string, unknown>) : {};
+			const entry = provMap[providerId] && typeof provMap[providerId] === "object" ? (provMap[providerId] as { settings?: Record<string, unknown> }) : undefined;
+			const raw = entry?.settings?.apiKey ?? entry?.settings?.openAiApiKey;
 			return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
 		},
 	};
@@ -830,14 +1439,25 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 		active: boolean,
 	): EngineProviderRecord => {
 		const fhProv = typeof cfg.provider === "string" && cfg.provider.trim() ? cfg.provider.trim() : "openai-responses";
+		const authMode = typeof cfg.auth === "string" ? cfg.auth.trim() : "";
+		const isCopilot = fhProv === "copilot" || id === "copilot";
+		const isVertex = authMode === "google";
+		const isKeylessLocal = authMode === "none";
+		const isChatGpt = id === "chatgpt" || authMode === "chatgpt";
 		const api = freehandProviderToApi(fhProv);
 		const baseUrl =
-			typeof cfg.api_base === "string" && cfg.api_base.trim() ? cfg.api_base.trim() : freehandDefaultBaseUrl(fhProv);
-		const keyEnv =
-			typeof cfg.api_key_env === "string" && cfg.api_key_env.trim()
+			typeof cfg.api_base === "string" && cfg.api_base.trim()
+				? cfg.api_base.trim()
+				: isCopilot || isVertex
+					? ""
+					: freehandDefaultBaseUrl(fhProv);
+		const usesApiKey = !isCopilot && !isVertex && !isKeylessLocal && !isChatGpt;
+		const keyEnv = usesApiKey
+			? typeof cfg.api_key_env === "string" && cfg.api_key_env.trim()
 				? cfg.api_key_env.trim()
-				: freehandDefaultKeyEnv(fhProv, id);
-		const savedKey = apiKeys[keyEnv] ?? process.env[keyEnv] ?? "";
+				: freehandDefaultKeyEnv(fhProv, id)
+			: undefined;
+		const savedKey = keyEnv ? (apiKeys[keyEnv] ?? process.env[keyEnv] ?? "") : "";
 		const modelId = typeof cfg.model === "string" && cfg.model.trim() ? cfg.model.trim() : "";
 		const models: EngineProviderModel[] = [];
 		const seen = new Set<string>();
@@ -857,9 +1477,15 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 			name: name && name.trim() ? name.trim() : id,
 			api,
 			baseUrl,
-			hasKey: savedKey.trim() !== "",
-			keyHint: maskKey(savedKey),
-			apiKeyEnv: keyEnv,
+			hasKey: isCopilot || isVertex || isKeylessLocal ? true : savedKey.trim() !== "",
+			keyHint: isCopilot
+				? "GitHub Copilot"
+				: isVertex
+					? "Vertex (gcloud)"
+					: isKeylessLocal
+						? "免密钥本地"
+						: maskKey(savedKey),
+			...(keyEnv ? { apiKeyEnv: keyEnv } : {}),
 			models,
 			active,
 			source: "native",
@@ -914,12 +1540,15 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 							rec.hasKey = true;
 							rec.keyHint = chatgpt.email ? `ChatGPT · ${chatgpt.email}` : "ChatGPT OAuth";
 						}
+						rec.readOnly = true;
 						providers.push(rec);
 						continue;
 					}
-					providers.push(
-						buildRecord(id, typeof entry.name === "string" ? entry.name : id, cfg, entry.models, apiKeys, id === activeId),
-					);
+					const rec = buildRecord(id, typeof entry.name === "string" ? entry.name : id, cfg, entry.models, apiKeys, id === activeId);
+					if (cfg.provider === "copilot" || cfg.auth === "google") {
+						rec.readOnly = true;
+					}
+					providers.push(rec);
 				}
 			} else if (doc.provider || doc.api_base || doc.model || doc.api_key_env || Object.keys(apiKeys).length > 0) {
 				const fhProv = typeof doc.provider === "string" && doc.provider.trim() ? doc.provider.trim() : "openai-responses";
@@ -941,6 +1570,7 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 					keyHint: "ChatGPT OAuth",
 					models: chatgptModels,
 					active: isChatGptActive,
+					readOnly: true,
 					source: "native",
 				});
 			}
@@ -950,31 +1580,57 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 		},
 
 		async upsert(input: EngineProviderInput) {
-			const doc = readJsonObject(configFile);
-			const fhProv = apiToFreehandProvider(input.api);
-			const keyEnv = input.apiKeyEnv?.trim() || freehandDefaultKeyEnv(fhProv, input.id);
+			const doc = readJsonObjectStrict(configFile);
 			const chosen = input.defaultModelId ?? input.models[0]?.id ?? "";
 
 			const connections =
 				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
 					? { ...(doc.connections as Record<string, unknown>) }
 					: {};
+			const prevKey = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
+			const prevEntry =
+				connections[prevKey] && typeof connections[prevKey] === "object" && !Array.isArray(connections[prevKey])
+					? ({ ...(connections[prevKey] as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+			const prevCfg =
+				prevEntry.config && typeof prevEntry.config === "object" && !Array.isArray(prevEntry.config)
+					? ({ ...(prevEntry.config as Record<string, unknown>) } as Record<string, unknown>)
+					: {};
+
 			if (input.previousId && input.previousId !== input.id) {
 				delete connections[input.previousId];
 				if (doc.active_connection === input.previousId) doc.active_connection = input.id;
 			}
 
+			const prevAuth = typeof prevCfg.auth === "string" ? prevCfg.auth.trim() : "";
+			const prevProvider = typeof prevCfg.provider === "string" ? prevCfg.provider.trim() : "";
+			const preserveSpecialAuth =
+				prevAuth === "chatgpt" || prevAuth === "google" || prevAuth === "none" || prevProvider === "copilot";
+			const fhProv = preserveSpecialAuth ? (prevProvider || apiToFreehandProvider(input.api)) : apiToFreehandProvider(input.api);
+			const keyEnv = input.apiKeyEnv?.trim() || (typeof prevCfg.api_key_env === "string" && prevCfg.api_key_env.trim() ? prevCfg.api_key_env.trim() : freehandDefaultKeyEnv(fhProv, input.id));
+
 			const modelIds = [...new Set(input.models.map((m) => m.id.trim()).filter(Boolean))];
 			if (chosen && !modelIds.includes(chosen)) modelIds.unshift(chosen);
+
+			// 保留既有连接扩展字段（reasoning_effort / gateway / request_extra / context_window 等），
+			// 对 chatgpt / copilot / vertex(google) / ollama(none) 绝不覆写为 auth: "api_key"
 			const connConfig: Record<string, unknown> = {
+				...prevCfg,
 				provider: fhProv,
-				api_base: input.baseUrl,
-				api_key_env: keyEnv,
-				auth: "api_key",
+				...(preserveSpecialAuth
+					? {
+							...(prevAuth === "none" && input.baseUrl ? { api_base: input.baseUrl } : {}),
+						}
+					: {
+							api_base: input.baseUrl,
+							api_key_env: keyEnv,
+							auth: "api_key",
+						}),
 				...(chosen ? { model: chosen } : {}),
 			};
 			connections[input.id] = {
-				name: input.name?.trim() || input.id,
+				...prevEntry,
+				name: input.name?.trim() || (typeof prevEntry.name === "string" && prevEntry.name.trim() ? prevEntry.name.trim() : input.id),
 				...(modelIds.length > 0 ? { models: modelIds } : {}),
 				config: connConfig,
 			};
@@ -988,10 +1644,10 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 				doc.active_connection = input.id;
 				syncTopLevel(doc, connConfig);
 			}
-			writeJsonAtomic(configFile, doc);
+			writeJsonAtomic(configFile, doc, 0o600);
 
-			if (input.apiKey) {
-				const auth = readJsonObject(authFile);
+			if (input.apiKey && !preserveSpecialAuth) {
+				const auth = readJsonObjectStrict(authFile);
 				const apiKeys =
 					auth.api_keys && typeof auth.api_keys === "object" && !Array.isArray(auth.api_keys)
 						? { ...(auth.api_keys as Record<string, unknown>) }
@@ -1004,7 +1660,7 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 
 		async remove(providerId: string) {
 			if (!existsSync(configFile)) return false;
-			const doc = readJsonObject(configFile);
+			const doc = readJsonObjectStrict(configFile);
 			const connections =
 				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
 					? { ...(doc.connections as Record<string, unknown>) }
@@ -1027,15 +1683,17 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 						syncTopLevel(doc, {});
 					}
 				}
-				writeJsonAtomic(configFile, doc);
+				writeJsonAtomic(configFile, doc, 0o600);
+				// 与 FreeHand 原生语义一致：绝不删除共享的标准环境变量 Key（如 OPENAI_API_KEY / OPENROUTER_API_KEY），
+				// 仅清理 PopAgent 自己生成的且无其他连接引用的 POP_AGENT_FREEHAND_* 私有 key
 				const stillUsed =
 					removedEnv !== "" &&
 					Object.values(connections).some((entry) => {
 						const cfg = (entry as { config?: Record<string, unknown> } | undefined)?.config;
 						return typeof cfg?.api_key_env === "string" && cfg.api_key_env.trim() === removedEnv;
 					});
-				if (removedEnv && !stillUsed && existsSync(authFile)) {
-					const auth = readJsonObject(authFile);
+				if (removedEnv.startsWith("POP_AGENT_FREEHAND_") && !stillUsed && existsSync(authFile)) {
+					const auth = readJsonObjectStrict(authFile);
 					if (auth.api_keys && typeof auth.api_keys === "object" && !Array.isArray(auth.api_keys)) {
 						const nextKeys = { ...(auth.api_keys as Record<string, unknown>) };
 						if (removedEnv in nextKeys) {
@@ -1050,31 +1708,35 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 			const hadFlat = Boolean(doc.provider || doc.api_base || doc.model || doc.api_key_env);
 			if (!hadFlat) return false;
 			syncTopLevel(doc, {});
-			writeJsonAtomic(configFile, doc);
+			writeJsonAtomic(configFile, doc, 0o600);
 			return true;
 		},
 
 		async setDefaultModel(providerId: string, modelId: string) {
-			const doc = readJsonObject(configFile);
+			const doc = readJsonObjectStrict(configFile);
 			const connections =
 				doc.connections && typeof doc.connections === "object" && !Array.isArray(doc.connections)
 					? { ...(doc.connections as Record<string, unknown>) }
 					: null;
 			if (connections && providerId in connections) {
-				const entry = connections[providerId] as { name?: string; models?: unknown; config?: Record<string, unknown> };
+				const entry = connections[providerId] as Record<string, unknown>;
 				const existingModels = Array.isArray(entry?.models)
 					? entry.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
 					: [];
 				const nextModels = existingModels.includes(modelId) ? existingModels : [...existingModels, modelId];
-				const nextCfg: Record<string, unknown> = { ...entry?.config, model: modelId };
-				connections[providerId] = { name: entry?.name || providerId, models: nextModels, config: nextCfg };
+				const existingCfg =
+					entry?.config && typeof entry.config === "object" && !Array.isArray(entry.config)
+						? (entry.config as Record<string, unknown>)
+						: {};
+				const nextCfg: Record<string, unknown> = { ...existingCfg, model: modelId };
+				connections[providerId] = { ...entry, name: typeof entry?.name === "string" && entry.name ? entry.name : providerId, models: nextModels, config: nextCfg };
 				doc.connections = connections;
 				doc.active_connection = providerId;
 				syncTopLevel(doc, nextCfg);
 			} else {
 				doc.model = modelId;
 			}
-			writeJsonAtomic(configFile, doc);
+			writeJsonAtomic(configFile, doc, 0o600);
 		},
 
 		async readSecretKey(providerId: string) {
@@ -1086,7 +1748,11 @@ export function createFreehandProviderAdapter(options: { home?: string; freehand
 					: null;
 			const entry = connections?.[providerId] as { config?: Record<string, unknown> } | undefined;
 			const cfg = entry?.config ?? doc;
+			const authMode = typeof cfg.auth === "string" ? cfg.auth.trim() : "";
 			const fhProv = typeof cfg.provider === "string" ? cfg.provider : "openai-responses";
+			if (authMode === "chatgpt" || authMode === "google" || authMode === "none" || fhProv === "copilot" || providerId === "chatgpt" || providerId === "copilot") {
+				return undefined;
+			}
 			const keyEnv =
 				typeof cfg.api_key_env === "string" && cfg.api_key_env.trim()
 					? cfg.api_key_env.trim()

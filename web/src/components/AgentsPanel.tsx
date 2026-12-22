@@ -89,8 +89,8 @@ export function AgentsPanel() {
 					<label
 						className="agents-toggle"
 						title={t(
-							"关掉之后小队委派工具不再暴露给模型（已存角色保留）",
-							"When off, squad delegation tools are hidden from the model (saved roles are kept)",
+							"关掉之后子代理委派工具不再暴露给模型（已存角色保留）",
+							"When off, subagent delegation tools are hidden from the model (saved roles are kept)",
 						)}
 					>
 						<input
@@ -98,13 +98,13 @@ export function AgentsPanel() {
 							checked={settings.enabled}
 							onChange={(event) => setSubagentSettings({ enabled: event.target.checked })}
 						/>
-						{t("启用小队协作", "Enable Squad")}
+						{t("启用子代理", "Enable Subagents")}
 					</label>
 					<label
 						className="agents-toggle"
 						title={t(
-							"关闭时每次新任务纯按需动态组队，不自动注入下方已存角色；开启后总指挥可复用勾选了「允许小队委派」的已存角色",
-							"When off, every new task builds a pure on-demand squad without auto-injecting saved roles; when on, the orchestrator may reuse saved roles allowed in squad",
+							"关闭时每次新任务纯按需创建子代理，不自动注入下方已存角色；开启后总指挥可复用勾选了「允许作为子代理委派」的已存角色",
+							"When off, every new task spawns ad-hoc subagents without auto-injecting saved roles; when on, the orchestrator may reuse saved roles allowed as subagents",
 						)}
 					>
 						<input
@@ -116,7 +116,7 @@ export function AgentsPanel() {
 					</label>
 					<label
 						className="agents-toggle agents-toggle-concurrency"
-						title={t("最多同时运行几个小队队员，超出的排队", "Max squad members running at once; the rest queue")}
+						title={t("最多同时运行几个子代理，超出的排队", "Max subagents running at once; the rest queue")}
 					>
 						{t("默认同时开", "Run at most")}
 						<select
@@ -137,24 +137,24 @@ export function AgentsPanel() {
 				<div className="agents-banner">
 					{snapshot?.engine === "pi" || snapshot?.engine === undefined
 						? t(
-								"当前服务还没有小队协作能力：更新后请重启一次服务（pop restart），面板里的已存角色不受影响。",
-								"This service cannot run squads yet: restart it after updating (pop restart). Saved roles in this panel are unaffected.",
+								"当前服务还没有子代理能力：更新后请重启一次服务（pop restart），面板里的已存角色不受影响。",
+								"This service cannot run subagents yet: restart it after updating (pop restart). Saved roles in this panel are unaffected.",
 							)
 						: t(
-								`当前引擎（${snapshot?.engine}）不支持小队协作：切到 pi 原生引擎即可；角色可以先在这里配置。`,
-								`The current engine (${snapshot?.engine}) cannot run squads: switch to the native pi engine. Roles can still be configured here.`,
+								`当前引擎（${snapshot?.engine}）不支持子代理：切到 pi 原生引擎即可；角色可以先在这里配置。`,
+								`The current engine (${snapshot?.engine}) cannot run subagents: switch to the native pi engine. Roles can still be configured here.`,
 							)}
 				</div>
 			) : whitelist === false ? (
 				<div className="agents-banner">
 					{snapshot?.engine === "agy"
 						? t(
-								"Antigravity 的小队通过原生 define_subagent / invoke_subagent 运行：默认按当前需求纯动态组队；开启上方「允许复用已存角色」后，已启用的角色名称、说明与系统指令会自动注入新会话，工具勾选映射为只读或允许写入（EnableWriteTools），运行进度实时显示在对话下方。",
-								"Antigravity runs squads natively via define_subagent / invoke_subagent: tasks assemble a pure on-demand squad by default; when “Reuse saved roles” is enabled above, enabled saved roles are injected into new sessions with read-only vs write access (EnableWriteTools), and live progress appears below the conversation.",
+								"Antigravity 的子代理通过原生 define_subagent / invoke_subagent 运行：默认按当前需求纯动态创建子代理；开启上方「允许复用已存角色」后，已启用的角色名称、说明与系统指令会自动注入新会话，工具勾选映射为只读或允许写入（EnableWriteTools），运行进度实时显示在对话下方。",
+								"Antigravity runs subagents natively via define_subagent / invoke_subagent: tasks spawn ad-hoc subagents by default; when “Reuse saved roles” is enabled above, enabled saved roles are injected into new sessions with read-only vs write access (EnableWriteTools), and live progress appears below the conversation.",
 							)
 						: t(
-								`当前引擎（${snapshot?.engine}）的小队队员由引擎自身发起，隔离依赖引擎沙箱与审批（非逐工具白名单）。默认纯按需动态组队；开启上方「允许复用已存角色」后，已启用的角色「名称 + 说明 + 系统指令」才会注入新会话，运行进度实时显示在对话下方。`,
-								`On ${snapshot?.engine}, squad members are spawned by the engine itself and isolated by sandbox + approvals rather than per-tool ticks. Tasks assemble a pure on-demand squad by default; saved roles are injected only when “Reuse saved roles” is enabled above.`,
+								`当前引擎（${snapshot?.engine}）的子代理由引擎自身发起，隔离依赖引擎沙箱与审批（非逐工具白名单）。默认纯按需创建子代理；开启上方「允许复用已存角色」后，已启用的角色「名称 + 说明 + 系统指令」才会注入新会话，运行进度实时显示在对话下方。`,
+								`On ${snapshot?.engine}, subagents are spawned by the engine itself and isolated by sandbox + approvals rather than per-tool ticks. Tasks spawn ad-hoc subagents by default; saved roles are injected only when “Reuse saved roles” is enabled above.`,
 							)}
 				</div>
 			) : null}
@@ -187,7 +187,7 @@ export function AgentsPanel() {
 					</div>
 					{profiles.length === 0 ? (
 						<div className="agents-empty">
-							<p>{t("当前无已存角色（默认按需动态组队）", "No saved roles (on-demand squad active)")}</p>
+							<p>{t("当前无已存角色（默认按需创建子代理）", "No saved roles (on-demand subagents active)")}</p>
 							<p className="agents-hint">
 								{t(
 									"无需预先配置：总指挥会根据你的实际需求（调研、策划、分析、写作、开发等）现场临时生成角色。若有高频复用的专属角色，点「+ 新建」或从指挥室一键「存为角色」。",
@@ -271,8 +271,8 @@ export function AgentsPanel() {
 							<p>
 								{profiles.length === 0
 									? t(
-											"默认已启用「按需动态组队」：不需要固定角色就能并行派单。",
-											"On-demand dynamic squad is active by default — no fixed roles required.",
+											"默认已启用「按需创建子代理」：不需要固定角色就能并行派单。",
+											"On-demand subagents are active by default — no fixed roles required.",
 										)
 									: t(
 											"左边点一个已存角色就能改它的指令、工具白名单与模型。",
@@ -282,8 +282,8 @@ export function AgentsPanel() {
 							<p className="agents-hint">
 								{whitelist === false
 									? t(
-											"临时生成的角色会自动按「只读调研 / 读写执行」隔离权限；小队队员运行卡片直接显示在对话下方与指挥室拓扑图中。",
-											"Dynamic roles are scoped by read-only vs execute capability tiers; live squad member cards appear below the conversation and in the Command Room.",
+											"临时生成的角色会自动按「只读调研 / 读写执行」隔离权限；子代理运行卡片直接显示在对话下方与指挥室拓扑图中。",
+											"Dynamic roles are scoped by read-only vs execute capability tiers; live subagent cards appear below the conversation and in the Command Room.",
 										)
 									: t(
 											"临时角色底层按「只读调研 / 读写执行」自动分配工具白名单；如果你想固定某个常用角色的人设、模型或精细工具权限，点左边「+ 新建」存为已存角色即可。",

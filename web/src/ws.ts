@@ -56,7 +56,7 @@ const BASE_BACKOFF_MS = 500;
 const CLIENT_KEY = "pop-agent-client";
 const ENGINE_KEY = "pop-agent-engine";
 
-function clientId(): string {
+export function clientId(): string {
 	let value = sessionStorage.getItem(CLIENT_KEY);
 	if (!value) {
 		value = newId();
@@ -480,8 +480,8 @@ export function createSessionAndSend(
 	attachments?: AttachmentRef[],
 	mode?: SendMode,
 	workspace?: string,
-	/** `ephemeral` = 「临时会话（不保存）」；`botId` = 常驻 Bot；`groupId` = 多 Bot 群聊 */
-	options?: { ephemeral?: boolean; botId?: string; groupId?: string; setAsPrimary?: boolean },
+	/** `ephemeral` = 「临时会话（不保存）」；`model` = 新会话页显式选中的模型；`botId` = 常驻 Bot；`groupId` = 多 Bot 群聊 */
+	options?: { ephemeral?: boolean; model?: string; botId?: string; groupId?: string; setAsPrimary?: boolean },
 ): void {
 	pendingAfterNewChat = { text, attachments, mode };
 	newChat(workspace, options);
@@ -532,10 +532,17 @@ export function deleteBotGroup(groupId: string): void {
 	});
 }
 
-/** 新建会话；传 workspace = 在这个项目下新建；传 botId / groupId = 走独立常驻 Bot / 群聊通道 */
+/** 新建会话；传 workspace = 在这个项目下新建；传 model = 显式使用该模型；传 botId / groupId = 走独立常驻 Bot / 群聊通道 */
 export function newChat(
 	workspace?: string,
-	options?: { ephemeral?: boolean; commander?: boolean; botId?: string; groupId?: string; setAsPrimary?: boolean },
+	options?: {
+		ephemeral?: boolean;
+		model?: string;
+		commander?: boolean;
+		botId?: string;
+		groupId?: string;
+		setAsPrimary?: boolean;
+	},
 ): void {
 	// 光标先抢进输入框：必须在点击的**同一个任务**里做，iOS 才会弹键盘
 	// （等快照回来再 focus，光标进去了但键盘不出来 —— 手机上像没反应）
@@ -568,6 +575,7 @@ export function newChat(
 	const commander = isBotOrGroup ? false : (options?.commander ?? consumeNewChatCommander());
 	const payload = {
 		...(workspace ? { workspace } : {}),
+		...(options?.model ? { model: options.model } : {}),
 		...(options?.ephemeral && !isBotOrGroup ? { ephemeral: true } : {}),
 		...(commander ? { commander: true } : {}),
 		...(options?.botId ? { botId: options.botId } : {}),

@@ -5,11 +5,13 @@ import {
 	displayPath,
 	envVarNameFor,
 	maskKey,
+	mergeTomlSection,
 	normalizeApi,
 	parseSimpleToml,
 	readJsonObject,
 	readYamlTopScalars,
 	removeTomlSection,
+	removeTomlTopKey,
 	removeYamlTopScalar,
 	upsertTomlSection,
 	upsertTomlTopKey,
@@ -39,6 +41,42 @@ export function createCodexProviderAdapter(options: {
 	const codexDir = options.codexHome?.trim() || process.env.CODEX_HOME?.trim() || join(home, ".codex");
 	const configFile = join(codexDir, "config.toml");
 
+	const resolveCatalogPath = (rawPath: string | undefined): string | null => {
+		const trimmed = (rawPath ?? "").trim();
+		if (!trimmed) return null;
+		if (trimmed === "~") return home;
+		if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return join(home, trimmed.slice(2));
+		return trimmed;
+	};
+
+	const readCatalogModels = (rawPath: string | undefined): EngineProviderModel[] => {
+		const full = resolveCatalogPath(rawPath);
+		if (!full || !existsSync(full)) return [];
+		const doc = readJsonObject(full);
+		if (!Array.isArray(doc.models)) return [];
+		const out: EngineProviderModel[] = [];
+		const seen = new Set<string>();
+		for (const item of doc.models) {
+			if (!item || typeof item !== "object") continue;
+			const rec = item as Record<string, unknown>;
+			if (rec.visibility === "hide") continue;
+			const slug =
+				typeof rec.slug === "string" && rec.slug.trim() !== ""
+					? rec.slug.trim()
+					: typeof rec.id === "string" && rec.id.trim() !== ""
+						? rec.id.trim()
+						: "";
+			if (!slug || seen.has(slug)) continue;
+			seen.add(slug);
+			const displayName =
+				typeof rec.display_name === "string" && rec.display_name.trim() !== ""
+					? rec.display_name.trim()
+					: undefined;
+			out.push(displayName && displayName !== slug ? { id: slug, name: displayName } : { id: slug });
+		}
+		return out;
+	};
+
 	return {
 		engine: "codex",
 		editable: true,
@@ -55,6 +93,7 @@ export function createCodexProviderAdapter(options: {
 			const parsed = parseSimpleToml(text);
 			const activeProv = parsed.top.model_provider ?? null;
 			const activeModel = parsed.top.model ?? null;
+			const catalogModels = readCatalogModels(parsed.top.model_catalog_json);
 
 			const providers: EngineProviderRecord[] = [];
 			for (const sec of parsed.sections) {
@@ -65,7 +104,15 @@ export function createCodexProviderAdapter(options: {
 				const bearer = sec.values.experimental_bearer_token ?? "";
 				const resolvedKey = bearer || (envKey ? process.env[envKey] ?? "" : "");
 				const wire = sec.values.wire_api ?? "responses";
-				const models: EngineProviderModel[] = activeProv === id && activeModel ? [{ id: activeModel }] : [];
+				const models: EngineProviderModel[] = [];
+				if (activeProv === id) {
+					if (catalogModels.length > 0) {
+						models.push(...catalogModels);
+					}
+					if (activeModel && !models.some((m) => m.id === activeModel)) {
+						models.unshift({ id: activeModel });
+					}
+				}
 				providers.push({
 					id,
 					name: sec.values.name || undefined,
@@ -92,33 +139,45 @@ export function createCodexProviderAdapter(options: {
 			);
 			const existingBearer = prevSec?.values.experimental_bearer_token;
 			const existingEnvKey = prevSec?.values.env_key;
+			const renaming = Boolean(input.previousId && input.previousId !== input.id);
 
-			if (input.previousId && input.previousId !== input.id) {
-				text = removeTomlSection(text, ["model_providers", input.previousId]);
-			}
-
-			const wireApi = input.api === "openai-completions" ? "chat" : "responses";
-			const entries: Array<[string, string | number | boolean]> = [
+			// codex-cli 0.178+ 已移除 wire_api = "chat"，一律写原生支持的 "responses"
+			const updates: Array<[string, string | number | boolean | null]> = [
 				["name", input.name ?? input.id],
 				["base_url", input.baseUrl],
-				["wire_api", wireApi],
+				["wire_api", "responses"],
 			];
-			// 优先直接写入 Codex 原生支持的 `experimental_bearer_token`；若用户显式指定环境变量则写 `env_key`
-			const bearer = input.apiKey ?? (!input.apiKeyEnv ? existingBearer : undefined);
+
 			if (input.apiKeyEnv && !input.apiKey) {
-				entries.push(["env_key", input.apiKeyEnv]);
-			} else if (bearer) {
-				entries.push(["experimental_bearer_token", bearer]);
-			} else if (existingEnvKey) {
-				entries.push(["env_key", existingEnvKey]);
+				updates.push(["env_key", input.apiKeyEnv]);
+				updates.push(["experimental_bearer_token", null]);
+			} else if (input.apiKey) {
+				updates.push(["experimental_bearer_token", input.apiKey]);
+				updates.push(["env_key", null]);
+			} else if (renaming) {
+				if (existingBearer) updates.push(["experimental_bearer_token", existingBearer]);
+				else if (existingEnvKey) updates.push(["env_key", existingEnvKey]);
 			}
 
-			text = upsertTomlSection(text, ["model_providers", input.id], entries);
+			if (renaming) {
+				// 迁移旧段上的全部其他字段（如 http_headers / query_params / requires_openai_auth / model_catalog_url）
+				if (prevSec) {
+					const carried = new Set(updates.map(([k]) => k));
+					for (const [k, v] of Object.entries(prevSec.values)) {
+						if (!carried.has(k)) updates.push([k, v]);
+					}
+				}
+				text = removeTomlSection(text, ["model_providers", input.previousId!], { includeChildren: true });
+			}
+
+			text = mergeTomlSection(text, ["model_providers", input.id], updates);
 
 			if (input.setAsDefault) {
 				text = upsertTomlTopKey(text, "model_provider", input.id);
 				const chosen = input.defaultModelId ?? input.models[0]?.id;
 				if (chosen) text = upsertTomlTopKey(text, "model", chosen);
+			} else if (renaming && parsed.top.model_provider === input.previousId) {
+				text = upsertTomlTopKey(text, "model_provider", input.id);
 			}
 			writeTextAtomic(configFile, text, 0o600);
 		},
@@ -126,8 +185,13 @@ export function createCodexProviderAdapter(options: {
 		async remove(providerId: string) {
 			if (!existsSync(configFile)) return false;
 			const orig = readFileSync(configFile, "utf8");
-			const next = removeTomlSection(orig, ["model_providers", providerId]);
+			const parsed = parseSimpleToml(orig);
+			let next = removeTomlSection(orig, ["model_providers", providerId], { includeChildren: true });
 			if (next === orig) return false;
+			if (parsed.top.model_provider === providerId) {
+				next = removeTomlTopKey(next, "model_provider");
+				next = removeTomlTopKey(next, "model");
+			}
 			writeTextAtomic(configFile, next, 0o600);
 			return true;
 		},
@@ -188,8 +252,16 @@ export function createKimiProviderAdapter(options: { home?: string } = {}): Engi
 				if (!provId) continue;
 				if (defaultModel === alias) activeProviderId = provId;
 				const list = modelsByProvider.get(provId) ?? [];
-				list.push(alias !== modelId ? { id: modelId, name: alias } : { id: modelId });
+				const isSynthesizedAlias = alias === `${provId}/${modelId}`;
+				list.push(!isSynthesizedAlias && alias !== modelId ? { id: modelId, name: alias } : { id: modelId });
 				modelsByProvider.set(provId, list);
+			}
+
+			const oauthProviders = new Set<string>();
+			for (const sec of parsed.sections) {
+				if (sec.path.length === 3 && sec.path[0] === "providers" && sec.path[2] === "oauth") {
+					oauthProviders.add(sec.path[1]!);
+				}
 			}
 
 			const providers: EngineProviderRecord[] = [];
@@ -205,12 +277,13 @@ export function createKimiProviderAdapter(options: { home?: string } = {}): Engi
 							: "openai-completions";
 				const apiKey = sec.values.api_key ?? "";
 				const envKey = sec.values.api_key_env || undefined;
+				const hasOAuth = oauthProviders.has(id);
 				providers.push({
 					id,
 					api,
 					baseUrl: sec.values.base_url ?? "",
-					hasKey: apiKey.trim() !== "" || Boolean(envKey && process.env[envKey]),
-					keyHint: maskKey(apiKey),
+					hasKey: hasOAuth || apiKey.trim() !== "" || Boolean(envKey && process.env[envKey]),
+					keyHint: hasOAuth ? "OAuth" : maskKey(apiKey),
 					apiKeyEnv: envKey,
 					models: modelsByProvider.get(id) ?? [],
 					active: activeProviderId === id,
@@ -225,17 +298,20 @@ export function createKimiProviderAdapter(options: { home?: string } = {}): Engi
 			let text = existsSync(configFile) ? readFileSync(configFile, "utf8") : "";
 			const parsed = parseSimpleToml(text);
 			const prevId = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
+			const renaming = Boolean(input.previousId && input.previousId !== input.id);
 			const prevProv = parsed.sections.find((s) => s.path.length === 2 && s.path[0] === "providers" && s.path[1] === prevId);
 			const existingKey = prevProv?.values.api_key;
-			const apiKey = input.apiKey ?? existingKey;
+			const existingEnvKey = prevProv?.values.api_key_env;
 
+			// 索引已有 [models.*]（保留用户自定义 alias、max_context_size、capabilities 等字段）
+			const existingModels = new Map<string, { alias: string; values: Record<string, string> }>();
+			const oldModelSections: Array<{ alias: string; path: string[]; modelId: string }> = [];
 			for (const sec of parsed.sections) {
-				if (sec.path.length === 2 && sec.path[0] === "models" && sec.values.provider === prevId) {
-					text = removeTomlSection(text, sec.path);
-				}
-			}
-			if (input.previousId && input.previousId !== input.id) {
-				text = removeTomlSection(text, ["providers", input.previousId]);
+				if (sec.path.length !== 2 || sec.path[0] !== "models" || sec.values.provider !== prevId) continue;
+				const alias = sec.path[1]!;
+				const mid = sec.values.model ?? alias;
+				existingModels.set(mid, { alias, values: sec.values });
+				oldModelSections.push({ alias, path: sec.path, modelId: mid });
 			}
 
 			const kimiType =
@@ -244,29 +320,74 @@ export function createKimiProviderAdapter(options: { home?: string } = {}): Engi
 					: input.api === "openai-responses"
 						? "openai_responses"
 						: "openai";
-			const provEntries: Array<[string, string | number | boolean]> = [
+			const provUpdates: Array<[string, string | number | boolean | null]> = [
 				["type", kimiType],
 				["base_url", input.baseUrl],
 			];
 			if (input.apiKeyEnv && !input.apiKey) {
-				provEntries.push(["api_key_env", input.apiKeyEnv]);
-			} else if (apiKey) {
-				provEntries.push(["api_key", apiKey]);
+				provUpdates.push(["api_key_env", input.apiKeyEnv]);
+				provUpdates.push(["api_key", null]);
+			} else if (input.apiKey) {
+				provUpdates.push(["api_key", input.apiKey]);
+				provUpdates.push(["api_key_env", null]);
+			} else if (renaming) {
+				if (existingEnvKey) provUpdates.push(["api_key_env", existingEnvKey]);
+				else if (existingKey) provUpdates.push(["api_key", existingKey]);
 			}
-			text = upsertTomlSection(text, ["providers", input.id], provEntries);
+
+			if (renaming) {
+				if (prevProv) {
+					const handled = new Set(provUpdates.map(([k]) => k));
+					for (const [k, v] of Object.entries(prevProv.values)) {
+						if (!handled.has(k)) provUpdates.push([k, v]);
+					}
+				}
+				text = removeTomlSection(text, ["providers", input.previousId!], { includeChildren: true });
+			}
+			text = mergeTomlSection(text, ["providers", input.id], provUpdates);
+
+			const desiredModelIds = new Set(input.models.map((m) => m.id));
+			const aliasMap = new Map<string, string>();
+			for (const old of oldModelSections) {
+				if (!desiredModelIds.has(old.modelId)) {
+					text = removeTomlSection(text, old.path, { includeChildren: true });
+				}
+			}
 
 			for (const m of input.models) {
-				const alias = `${input.id}/${m.id}`;
-				text = upsertTomlSection(text, ["models", alias], [
+				const prev = existingModels.get(m.id);
+				const prevWasDefaultAlias = prev && prev.alias === `${prevId}/${m.id}`;
+				const targetAlias = prev && !prevWasDefaultAlias ? prev.alias : `${input.id}/${m.id}`;
+				aliasMap.set(m.id, targetAlias);
+
+				if (prev && prev.alias !== targetAlias) {
+					text = removeTomlSection(text, ["models", prev.alias], { includeChildren: true });
+				}
+				const modelUpdates: Array<[string, string | number | boolean | null]> = [
 					["provider", input.id],
 					["model", m.id],
-					["max_context_size", 131072],
-				]);
+				];
+				if (!prev || prev.alias !== targetAlias) {
+					const carriedMax = prev?.values.max_context_size ? Number(prev.values.max_context_size) : 131072;
+					modelUpdates.push(["max_context_size", Number.isFinite(carriedMax) && carriedMax > 0 ? carriedMax : 131072]);
+					if (prev) {
+						const handled = new Set(modelUpdates.map(([k]) => k));
+						for (const [k, v] of Object.entries(prev.values)) {
+							if (!handled.has(k)) modelUpdates.push([k, v]);
+						}
+					}
+				}
+				text = mergeTomlSection(text, ["models", targetAlias], modelUpdates);
 			}
 
 			if (input.setAsDefault) {
 				const chosen = input.defaultModelId ?? input.models[0]?.id;
-				if (chosen) text = upsertTomlTopKey(text, "default_model", `${input.id}/${chosen}`);
+				if (chosen) {
+					text = upsertTomlTopKey(text, "default_model", aliasMap.get(chosen) ?? `${input.id}/${chosen}`);
+				}
+			} else if (renaming && parsed.top.default_model?.startsWith(`${input.previousId}/`)) {
+				const suffix = parsed.top.default_model.slice(input.previousId!.length + 1);
+				text = upsertTomlTopKey(text, "default_model", aliasMap.get(suffix) ?? `${input.id}/${suffix}`);
 			}
 			writeTextAtomic(configFile, text, 0o600);
 		},
@@ -275,13 +396,21 @@ export function createKimiProviderAdapter(options: { home?: string } = {}): Engi
 			if (!existsSync(configFile)) return false;
 			const orig = readFileSync(configFile, "utf8");
 			const parsed = parseSimpleToml(orig);
-			let next = removeTomlSection(orig, ["providers", providerId]);
+			const removedAliases = new Set<string>();
+			let next = removeTomlSection(orig, ["providers", providerId], { includeChildren: true });
 			for (const sec of parsed.sections) {
 				if (sec.path.length === 2 && sec.path[0] === "models" && sec.values.provider === providerId) {
-					next = removeTomlSection(next, sec.path);
+					removedAliases.add(sec.path[1]!);
+					next = removeTomlSection(next, sec.path, { includeChildren: true });
 				}
 			}
 			if (next === orig) return false;
+			if (
+				parsed.top.default_model &&
+				(removedAliases.has(parsed.top.default_model) || parsed.top.default_model.startsWith(`${providerId}/`))
+			) {
+				next = removeTomlTopKey(next, "default_model");
+			}
 			writeTextAtomic(configFile, next, 0o600);
 			return true;
 		},
@@ -319,6 +448,24 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 	const secretsFile = join(gooseDir, "secrets.yaml");
 	const customDir = join(gooseDir, "custom_providers");
 
+	const findCustomProviderFile = (providerId: string): string | null => {
+		if (!existsSync(customDir)) return null;
+		const exact = join(customDir, `${providerId}.json`);
+		if (existsSync(exact)) return exact;
+		for (const name of readdirSync(customDir).sort()) {
+			if (!name.endsWith(".json")) continue;
+			const full = join(customDir, name);
+			const doc = readJsonObject(full);
+			if (typeof doc.name === "string" && doc.name.trim() === providerId) return full;
+		}
+		return null;
+	};
+
+	const gooseEngineToApi = (engineKind: unknown): EngineProviderApi => {
+		if (typeof engineKind === "string" && engineKind.includes("anthropic")) return "anthropic-messages";
+		return "openai-completions";
+	};
+
 	return {
 		engine: "goose",
 		editable: true,
@@ -352,7 +499,6 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 					const baseUrl = typeof doc.base_url === "string" ? doc.base_url : "";
 					const envKey = typeof doc.api_key_env === "string" ? doc.api_key_env : undefined;
 					const resolvedKey = envKey ? sec[envKey] ?? process.env[envKey] ?? "" : "";
-					const engineKind = typeof doc.engine === "string" ? doc.engine : "openai";
 					const rawModels = Array.isArray(doc.models) ? doc.models : [];
 					const models: EngineProviderModel[] = [];
 					for (const m of rawModels) {
@@ -364,7 +510,7 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 					providers.push({
 						id,
 						name: typeof doc.display_name === "string" ? doc.display_name : undefined,
-						api: engineKind === "anthropic" ? "anthropic-messages" : "openai-completions",
+						api: gooseEngineToApi(doc.engine),
 						baseUrl,
 						hasKey: resolvedKey.trim() !== "",
 						keyHint: maskKey(resolvedKey),
@@ -384,15 +530,20 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 			mkdirSync(customDir, { recursive: true });
 			let secText = existsSync(secretsFile) ? readFileSync(secretsFile, "utf8") : "";
 			const sec = readYamlTopScalars(secText);
-			const envKey = input.apiKeyEnv || envVarNameFor("goose", input.id);
+			const prevId = input.previousId && input.previousId !== input.id ? input.previousId : input.id;
+			const prevFile = findCustomProviderFile(prevId);
+			const prevDoc = prevFile ? readJsonObject(prevFile) : {};
+			const prevEnv = typeof prevDoc.api_key_env === "string" && prevDoc.api_key_env.trim() ? prevDoc.api_key_env.trim() : envVarNameFor("goose", prevId);
+			const envKey = input.apiKeyEnv || (prevFile ? prevEnv : envVarNameFor("goose", input.id));
 
 			if (input.previousId && input.previousId !== input.id) {
-				rmSync(join(customDir, `${input.previousId}.json`), { force: true });
-				const prevEnv = envVarNameFor("goose", input.previousId);
-				if (!input.apiKey && sec[prevEnv]) {
+				if (prevFile) rmSync(prevFile, { force: true });
+				if (!input.apiKey && sec[prevEnv] && prevEnv !== envKey) {
 					secText = upsertYamlTopScalar(secText, envKey, sec[prevEnv]!);
 				}
-				secText = removeYamlTopScalar(secText, prevEnv);
+				if (prevEnv.startsWith("POP_AGENT_GOOSE_") && prevEnv !== envKey) {
+					secText = removeYamlTopScalar(secText, prevEnv);
+				}
 			}
 
 			if (input.apiKey) {
@@ -400,17 +551,48 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 			}
 			if (secText.trim() !== "") writeTextAtomic(secretsFile, secText, 0o600);
 
-			const providerDoc = {
+			// 保留已有 DeclarativeProviderConfig 高级字段与每个模型的 context_limit/cost/reasoning 等元数据
+			const prevModelsByName = new Map<string, Record<string, unknown>>();
+			if (Array.isArray(prevDoc.models)) {
+				for (const entry of prevDoc.models) {
+					if (entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string") {
+						prevModelsByName.set((entry as { name: string }).name.trim(), entry as Record<string, unknown>);
+					}
+				}
+			}
+			const prevEngine = typeof prevDoc.engine === "string" ? prevDoc.engine : "";
+			const keepPrevEngine =
+				(input.api === "anthropic-messages" && prevEngine.includes("anthropic")) ||
+				(input.api !== "anthropic-messages" &&
+					(prevEngine === "openai_compatible" || prevEngine === "ollama" || prevEngine === "ollama_compatible"));
+			const nextEngine = keepPrevEngine
+				? prevEngine
+				: input.api === "anthropic-messages"
+					? "anthropic"
+					: "openai";
+
+			const targetFile =
+				prevFile && (!input.previousId || input.previousId === input.id)
+					? prevFile
+					: join(customDir, `${input.id}.json`);
+			const providerDoc: Record<string, unknown> = {
+				...prevDoc,
 				name: input.id,
-				engine: input.api === "anthropic-messages" ? "anthropic" : "openai",
-				display_name: input.name ?? input.id,
-				description: `Configured via PopAgent (${input.id})`,
+				engine: nextEngine,
+				display_name: input.name ?? (typeof prevDoc.display_name === "string" ? prevDoc.display_name : input.id),
+				description: typeof prevDoc.description === "string" && prevDoc.description.trim() ? prevDoc.description : `Configured via PopAgent (${input.id})`,
 				api_key_env: envKey,
 				base_url: input.baseUrl,
-				models: input.models.map((m) => ({ name: m.id, context_limit: 128000 })),
-				supports_streaming: true,
+				models: input.models.map((m) => {
+					const existing = prevModelsByName.get(m.id);
+					return {
+						...(existing ?? { context_limit: 128000 }),
+						name: m.id,
+					};
+				}),
+				supports_streaming: typeof prevDoc.supports_streaming === "boolean" ? prevDoc.supports_streaming : true,
 			};
-			writeJsonAtomic(join(customDir, `${input.id}.json`), providerDoc);
+			writeJsonAtomic(targetFile, providerDoc);
 
 			if (input.setAsDefault) {
 				let cfgText = existsSync(configFile) ? readFileSync(configFile, "utf8") : "";
@@ -422,14 +604,23 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 		},
 
 		async remove(providerId: string) {
-			const file = join(customDir, `${providerId}.json`);
-			if (!existsSync(file)) return false;
+			const file = findCustomProviderFile(providerId);
+			if (!file) return false;
 			const doc = readJsonObject(file);
-			const envKey = typeof doc.api_key_env === "string" ? doc.api_key_env : envVarNameFor("goose", providerId);
+			const envKey = typeof doc.api_key_env === "string" ? doc.api_key_env.trim() : "";
 			rmSync(file, { force: true });
-			if (existsSync(secretsFile)) {
+			if (envKey.startsWith("POP_AGENT_GOOSE_") && existsSync(secretsFile)) {
 				const secText = removeYamlTopScalar(readFileSync(secretsFile, "utf8"), envKey);
 				writeTextAtomic(secretsFile, secText, 0o600);
+			}
+			if (existsSync(configFile)) {
+				const origCfg = readFileSync(configFile, "utf8");
+				const cfg = readYamlTopScalars(origCfg);
+				if (cfg.GOOSE_PROVIDER === providerId) {
+					let nextCfg = removeYamlTopScalar(origCfg, "GOOSE_PROVIDER");
+					nextCfg = removeYamlTopScalar(nextCfg, "GOOSE_MODEL");
+					writeTextAtomic(configFile, nextCfg);
+				}
 			}
 			return true;
 		},
@@ -442,8 +633,8 @@ export function createGooseProviderAdapter(options: { home?: string } = {}): Eng
 		},
 
 		async readSecretKey(providerId: string) {
-			const file = join(customDir, `${providerId}.json`);
-			if (!existsSync(file)) return undefined;
+			const file = findCustomProviderFile(providerId);
+			if (!file) return undefined;
 			const doc = readJsonObject(file);
 			const envKey = typeof doc.api_key_env === "string" ? doc.api_key_env.trim() : "";
 			if (!envKey) return undefined;
@@ -483,6 +674,7 @@ export const DSH_BUILTIN_CATALOG_PROVIDERS = new Set([
 	"moonshotai-cn",
 	"nvidia",
 	"openai",
+	"openai-codex",
 	"opencode",
 	"opencode-go",
 	"openrouter",
@@ -501,15 +693,22 @@ export const DSH_BUILTIN_CATALOG_PROVIDERS = new Set([
 	"zai-coding-cn",
 ]);
 
+type StoredDshModel = EngineProviderModel & {
+	/** 保留未在基础表单里呈现的模型级扩展行（contextWindow / maxTokens / input / reasoningEfforts / compat 等） */
+	extraLines?: string[];
+};
+
 type StoredDshProvider = {
 	id: string;
 	name?: string;
 	api: EngineProviderApi;
 	baseUrl: string;
 	apiKeyEnv: string;
-	models: EngineProviderModel[];
-	/** true = cordis.patch.yml 中省略 api/baseURL，复用 dsh 内置 pi-ai 目录提供者 */
+	models: StoredDshModel[];
+	/** true = cordis.patch.yml 中省略 api，复用 dsh 内置 pi-ai 目录提供者 */
 	useBuiltinCatalog?: boolean;
+	/** 保留未在基础表单里呈现的服务商级扩展行（modelOverrides / headers / compat / retryPolicy 等） */
+	extraLines?: string[];
 };
 
 function unquoteYamlScalar(raw: string): string {
@@ -543,10 +742,38 @@ function readDshCredentialRefs(filePath: string): Record<string, string> {
 		}
 		if (line.trim() === "" || line.trim().startsWith("#")) continue;
 		if (!line.startsWith(" ") && !line.startsWith("\t")) break;
-		const m = /^\s+([A-Za-z0-9_.-]+|"[^"]+")\s*:\s*(.+)$/.exec(line);
+		const m = /^\s+([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:\s*(.+)$/.exec(line);
 		if (m) refs[unquoteYamlScalar(m[1]!)] = unquoteYamlScalar(m[2]!);
 	}
 	return refs;
+}
+
+/** 只读扫描 `~/.dsh/.credentials.yaml` 的 `records:` 顶级键名（绝不返回 token 原文） */
+function readDshCredentialRecordKeys(filePath: string): string[] {
+	if (!existsSync(filePath)) return [];
+	const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+	const keys: string[] = [];
+	let inRecords = false;
+	let recIndent = -1;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (!inRecords) {
+			if (/^records:\s*(\{\})?$/.test(trimmed) && !line.startsWith(" ")) {
+				if (trimmed.endsWith("{}")) return [];
+				inRecords = true;
+				recIndent = 0;
+			}
+			continue;
+		}
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const indent = line.length - line.trimStart().length;
+		if (indent <= recIndent) break;
+		if (indent === 2) {
+			const m = /^\s+([A-Za-z0-9_./-]+|"[^"]+"|'[^']+')\s*:/.exec(line);
+			if (m) keys.push(unquoteYamlScalar(m[1]!));
+		}
+	}
+	return keys;
 }
 
 /** 无损更新 `~/.dsh/.credentials.yaml` 的 `refs:` 区块（保留 `version` 与 `records:` 原样不动） */
@@ -626,7 +853,8 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 	let provIndent = -1;
 	let curProv: (StoredDshProvider & { _hasApi?: boolean }) | null = null;
 	let inModels = false;
-	let curModel: EngineProviderModel | null = null;
+	let curModel: StoredDshModel | null = null;
+	let inUnknownProvKey = false;
 
 	const flushModel = () => {
 		if (curProv && curModel) {
@@ -676,6 +904,7 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 				models: [],
 			};
 			inModels = false;
+			inUnknownProvKey = false;
 			continue;
 		}
 
@@ -684,6 +913,7 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 		if (indent === provIndent + 4) {
 			flushModel();
 			inModels = false;
+			inUnknownProvKey = false;
 			const kv = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(trimmed);
 			if (!kv) continue;
 			const k = kv[1]!;
@@ -695,6 +925,16 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 			} else if (k === "baseURL" || k === "baseUrl") curProv.baseUrl = v;
 			else if (k === "apiKeyEnv") curProv.apiKeyEnv = v;
 			else if (k === "models") inModels = true;
+			else {
+				// 保留 modelOverrides / headers / compat / defaultContextWindow / retryPolicy 等原生字段
+				curProv.extraLines = [...(curProv.extraLines ?? []), line];
+				inUnknownProvKey = true;
+			}
+			continue;
+		}
+
+		if (inUnknownProvKey && indent > provIndent + 4) {
+			curProv.extraLines = [...(curProv.extraLines ?? []), line];
 			continue;
 		}
 
@@ -715,11 +955,37 @@ function parseDshLlmPiAiBlock(blockText: string): StoredDshProvider[] {
 			if (subKv && curModel) {
 				if (subKv[1] === "id") curModel.id = unquoteYamlScalar(subKv[2]!);
 				else if (subKv[1] === "name") curModel.name = unquoteYamlScalar(subKv[2]!);
+				else curModel.extraLines = [...(curModel.extraLines ?? []), line];
+			} else if (curModel) {
+				curModel.extraLines = [...(curModel.extraLines ?? []), line];
 			}
 		}
 	}
 	flushProv();
 	return out;
+}
+
+function parseDshDefaultModelExtras(blockText: string): string[] {
+	const extras: string[] = [];
+	let inConfig = false;
+	let configIndent = -1;
+	for (const line of blockText.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const indent = line.length - line.trimStart().length;
+		if (!inConfig) {
+			if (/^config:\s*$/.test(trimmed)) {
+				inConfig = true;
+				configIndent = indent;
+			}
+			continue;
+		}
+		if (indent <= configIndent) break;
+		if (indent === configIndent + 2 && /^(provider|model):\s*/.test(trimmed)) continue;
+		// 原样保留 reasoningEffort 等其他 config 字段
+		extras.push(line);
+	}
+	return extras;
 }
 
 export function parseDshDefaultModelBlock(blockText: string): string | null {
@@ -761,31 +1027,40 @@ function renderDshLlmPiAiBlock(providers: StoredDshProvider[]): string {
 		lines.push(`      ${JSON.stringify(p.id)}:`);
 		if (p.name && p.name !== p.id) lines.push(`        displayName: ${JSON.stringify(p.name)}`);
 		if (p.useBuiltinCatalog) {
-			// dsh 内置 pi-ai 目录服务商：不覆写 api 与 baseURL，让 dsh 走 reuseCatalogProvider 启用原生协议与内置模型表
+			// dsh 内置 pi-ai 目录服务商：仅省略 api，让 dsh 走 reuseCatalogProvider 启用原生协议；
+			// baseURL / apiKeyEnv / models 若用户配置了局部覆写则照常保留
+			if (p.baseUrl) lines.push(`        baseURL: ${JSON.stringify(p.baseUrl)}`);
 			if (p.apiKeyEnv) lines.push(`        apiKeyEnv: ${JSON.stringify(p.apiKeyEnv)}`);
 		} else {
 			lines.push(`        api: ${JSON.stringify(p.api)}`);
 			if (p.baseUrl) lines.push(`        baseURL: ${JSON.stringify(p.baseUrl)}`);
 			if (p.apiKeyEnv) lines.push(`        apiKeyEnv: ${JSON.stringify(p.apiKeyEnv)}`);
 		}
-		if (!p.useBuiltinCatalog && p.models.length > 0) {
+		if (p.extraLines && p.extraLines.length > 0) {
+			lines.push(...p.extraLines);
+		}
+		if (p.models.length > 0) {
 			lines.push("        models:");
 			for (const m of p.models) {
 				lines.push(`          - id: ${JSON.stringify(m.id)}`);
 				if (m.name && m.name !== m.id) lines.push(`            name: ${JSON.stringify(m.name)}`);
+				if (m.extraLines && m.extraLines.length > 0) {
+					lines.push(...m.extraLines);
+				}
 			}
 		}
 	}
 	return lines.join("\n");
 }
 
-function renderDshDefaultModelBlock(provider: string, model: string): string {
+function renderDshDefaultModelBlock(provider: string, model: string, extraLines: string[] = []): string {
 	return [
 		"- id: agent-default-model",
 		'  name: "@deepseek-ai/dsh-agent-default-model"',
 		"  config:",
 		`    provider: ${JSON.stringify(provider)}`,
 		`    model: ${JSON.stringify(model)}`,
+		...extraLines,
 	].join("\n");
 }
 
@@ -836,24 +1111,82 @@ export function createDshProviderAdapter(options: {
 		async list() {
 			const { providers: list, defaultModel } = readCordis();
 			const refs = readDshCredentialRefs(credentialsFile);
+			const recordKeys = readDshCredentialRecordKeys(credentialsFile);
 			const activeProv = defaultModel?.includes("/") ? defaultModel.split("/")[0] : null;
 
 			const providers: EngineProviderRecord[] = list.map((p) => {
 				const resolvedKey = p.apiKeyEnv ? (refs[p.apiKeyEnv] ?? process.env[p.apiKeyEnv] ?? "") : "";
+				const hasOAuth = recordKeys.includes(`llm-pi-ai/${p.id}`);
 				return {
 					id: p.id,
 					name: p.name,
 					api: p.api,
 					baseUrl: p.baseUrl,
-					hasKey: resolvedKey.trim() !== "",
-					keyHint: maskKey(resolvedKey),
+					hasKey: hasOAuth || resolvedKey.trim() !== "",
+					keyHint: hasOAuth && !resolvedKey ? "OAuth" : maskKey(resolvedKey),
 					apiKeyEnv: p.apiKeyEnv || undefined,
-					models: p.models,
+					models: p.models.map(({ id, name }) => (name && name !== id ? { id, name } : { id })),
 					active: activeProv === p.id,
 					...(p.useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
 					source: "native",
 				};
 			});
+
+			const seenIds = new Set(providers.map((p) => p.id));
+			// 展示 dsh 原生账号与官方 API 路由（只读元数据，绝不返回 token）
+			if (recordKeys.some((k) => k.startsWith("deepseek-account-platform/")) && !seenIds.has("deepseek-account")) {
+				seenIds.add("deepseek-account");
+				providers.push({
+					id: "deepseek-account",
+					name: "DeepSeek 账号",
+					api: "openai-completions",
+					baseUrl: "",
+					hasKey: true,
+					keyHint: "DeepSeek Account",
+					models: [],
+					active: activeProv === "deepseek-account",
+					useBuiltinCatalog: true,
+					readOnly: true,
+					source: "native",
+				});
+			}
+			const officialKey = refs.DEEPSEEK_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
+			if (officialKey.trim() !== "" && !seenIds.has("deepseek-official")) {
+				seenIds.add("deepseek-official");
+				providers.push({
+					id: "deepseek-official",
+					name: "DeepSeek Official (DEEPSEEK_API_KEY)",
+					api: "openai-completions",
+					baseUrl: "",
+					hasKey: true,
+					keyHint: maskKey(officialKey),
+					apiKeyEnv: "DEEPSEEK_API_KEY",
+					models: [],
+					active: activeProv === "deepseek-official",
+					useBuiltinCatalog: true,
+					readOnly: true,
+					source: "native",
+				});
+			}
+			for (const rk of recordKeys) {
+				if (!rk.startsWith("llm-pi-ai/")) continue;
+				const pid = rk.slice("llm-pi-ai/".length).trim();
+				if (!pid || seenIds.has(pid)) continue;
+				seenIds.add(pid);
+				providers.push({
+					id: pid,
+					name: pid,
+					api: "openai-completions",
+					baseUrl: "",
+					hasKey: true,
+					keyHint: "OAuth (dsh)",
+					models: [],
+					active: activeProv === pid,
+					useBuiltinCatalog: DSH_BUILTIN_CATALOG_PROVIDERS.has(pid),
+					readOnly: true,
+					source: "native",
+				});
+			}
 
 			return { providers, defaultModel };
 		},
@@ -926,14 +1259,26 @@ export function createDshProviderAdapter(options: {
 					existing?.useBuiltinCatalog === true &&
 					DSH_BUILTIN_CATALOG_PROVIDERS.has(input.id));
 
+			const prevModelById = new Map((existing?.models ?? []).map((m) => [m.id, m]));
+			const mergedModels: StoredDshModel[] = input.models.map((m) => {
+				const prev = prevModelById.get(m.id);
+				return {
+					id: m.id,
+					...(m.name ? { name: m.name } : prev?.name ? { name: prev.name } : {}),
+					...(prev?.extraLines?.length ? { extraLines: prev.extraLines } : {}),
+				};
+			});
+			const sanitizedBaseUrl = /\{[^}]+\}/.test(input.baseUrl) ? "" : input.baseUrl;
+
 			const nextItem: StoredDshProvider = {
 				id: input.id,
 				name: input.name,
-				api: input.api ?? "openai-completions",
-				baseUrl: useBuiltinCatalog ? "" : input.baseUrl,
+				api: input.api ?? existing?.api ?? "openai-completions",
+				baseUrl: useBuiltinCatalog ? sanitizedBaseUrl : input.baseUrl,
 				apiKeyEnv,
-				models: useBuiltinCatalog ? [] : input.models,
+				models: useBuiltinCatalog && mergedModels.length === 0 ? [] : mergedModels,
 				...(useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
+				...(existing?.extraLines?.length ? { extraLines: existing.extraLines } : {}),
 			};
 			const nextProviders = list.filter((p) => p.id !== prevKey && p.id !== input.id);
 			nextProviders.push(nextItem);
@@ -944,8 +1289,10 @@ export function createDshProviderAdapter(options: {
 			if (input.setAsDefault) {
 				const chosen = input.defaultModelId ?? input.models[0]?.id;
 				if (chosen) {
+					const existingDef = blocks.find((b) => b.id === "agent-default-model");
+					const defExtras = existingDef ? parseDshDefaultModelExtras(existingDef.raw) : [];
 					const withoutDef = nextBlocks.filter((b) => b.id !== "agent-default-model");
-					withoutDef.push({ id: "agent-default-model", raw: renderDshDefaultModelBlock(input.id, chosen) });
+					withoutDef.push({ id: "agent-default-model", raw: renderDshDefaultModelBlock(input.id, chosen, defExtras) });
 					writeCordisPatchBlocks(patchFile, withoutDef);
 					return;
 				}
@@ -967,7 +1314,7 @@ export function createDshProviderAdapter(options: {
 				nextBlocks = nextBlocks.filter((b) => b.id !== "agent-default-model");
 			}
 			writeCordisPatchBlocks(patchFile, nextBlocks);
-			if (target.apiKeyEnv) {
+			if (target.apiKeyEnv?.startsWith("POP_AGENT_DSH_")) {
 				writeDshCredentialRef(credentialsFile, target.apiKeyEnv, null);
 			}
 			return true;
@@ -975,8 +1322,10 @@ export function createDshProviderAdapter(options: {
 
 		async setDefaultModel(providerId: string, modelId: string) {
 			const { blocks } = readCordis();
+			const existingDef = blocks.find((b) => b.id === "agent-default-model");
+			const defExtras = existingDef ? parseDshDefaultModelExtras(existingDef.raw) : [];
 			const nextBlocks = blocks.filter((b) => b.id !== "agent-default-model");
-			nextBlocks.push({ id: "agent-default-model", raw: renderDshDefaultModelBlock(providerId, modelId) });
+			nextBlocks.push({ id: "agent-default-model", raw: renderDshDefaultModelBlock(providerId, modelId, defExtras) });
 			writeCordisPatchBlocks(patchFile, nextBlocks);
 		},
 

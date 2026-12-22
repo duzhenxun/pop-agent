@@ -58,9 +58,8 @@ export function readFreehandChatGptAuth(authFile: string): FreehandChatGptAuth {
 	const acct = active && accounts ? (accounts[active] as Record<string, unknown> | undefined) : undefined;
 	if (!acct || typeof acct !== "object") return { signedIn: false, email: null };
 	const refresh = typeof acct.refresh_token === "string" && acct.refresh_token.trim() !== "";
-	// FreeHand `plan_usage` 必须为真（或未显式为 false）才允许用 ChatGPT 订阅额度
-	const planUsage = acct.plan_usage !== false;
-	if (!refresh || !planUsage) return { signedIn: false, email: null };
+	// FreeHand `has_login()` 要求 `refresh_token` 与 `plan_usage` 均为真
+	if (!refresh || !acct.plan_usage) return { signedIn: false, email: null };
 	const email = typeof acct.email === "string" && acct.email.trim() ? acct.email.trim() : active;
 	return { signedIn: true, email };
 }
@@ -80,7 +79,7 @@ export function readFreehandChatGptModels(modelsFile: string): string[] {
 	if (rawModels && typeof rawModels === "object" && !Array.isArray(rawModels)) {
 		for (const [slug, meta] of Object.entries(rawModels as Record<string, unknown>)) {
 			const rec = meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
-			if (rec.visibility === "hide") continue;
+			if (rec.visibility !== undefined && rec.visibility !== "list") continue;
 			if (/^(gpt-|o[1-9]|codex-)/i.test(slug)) push(slug);
 		}
 	}

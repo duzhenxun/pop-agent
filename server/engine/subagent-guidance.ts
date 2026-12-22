@@ -13,7 +13,7 @@ export function subagentGuidance(lang: "zh" | "en" = "zh"): string {
 			? "- Role naming (English UI): Invent concise English specialist `role` names matching the user's domain (e.g. `Researcher`, `Planner`, `Data Analyst`, `UI Refiner`, `Reviewer`) and optional `instructions`, or reuse any user-pinned template."
 			: "- 角色起名规范（中文界面）：所有动态创建的子代理角色名（`role`）必须使用简洁中文岗位名，严格控制在 **2–4 字纯职能短称呼**（如「竞品调研」「代码审查」「安全复核」「前端微调」「方案策划」「数据分析」「质量审校」），严禁把具体业务名/模块名拼进 `role`（具体任务写在 `description` 中），禁止使用英文 slug 或英文职位名；可附带 `instructions`，或按 ID 复用常驻模板。";
 	return [
-		"## Delegating to subagents (On-Demand Squad)",
+		"## Delegating to subagents (On-Demand Subagents)",
 		"You have an `Agent` tool that spawns isolated subagent sessions with task-appropriate permissions",
 		"(`execute` grants full workspace + command/script/file tools; `readonly` is limited to file/grep inspection without commands).",
 		"Subagents may be granted any permissions their task needs: prefer `execute` whenever a role needs shell commands, scripts, tests, or file edits — even for research, review, or audit roles (enforce no-edit discipline in `instructions`/`prompt` when files should not change) — and only pick `readonly` when certain no command execution is required.",

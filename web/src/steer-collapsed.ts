@@ -69,14 +69,22 @@ export function toggleExpanded(ids: Iterable<string>, id: string): Set<string> {
 	return next;
 }
 
-/** 读整份状态（坏值当空 = 全部收起，正是默认行为） */
+/** 读整份状态（坏值或隐私模式读不到当空 = 全部收起，正是默认行为） */
 export function readExpanded(store: KeyValueStore): Set<string> {
-	return new Set(parseExpanded(store.getItem(KEY)));
+	try {
+		return new Set(parseExpanded(store.getItem(KEY)));
+	} catch {
+		return new Set();
+	}
 }
 
 /** 写整份状态（空集合时写空数组，而不是删键：删键要靠 removeItem，会让实现多一个方法） */
 export function writeExpanded(store: KeyValueStore, ids: Iterable<string>): void {
-	store.setItem(KEY, serializeExpanded(ids));
+	try {
+		store.setItem(KEY, serializeExpanded(ids));
+	} catch {
+		// 隐私模式或存储配额满时忽略，不影响页面交互
+	}
 }
 
 /**

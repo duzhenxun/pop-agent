@@ -12,6 +12,7 @@ import type { ProviderView } from "../protocol.js";
 import { maskKey, type ModelSpec, type ProviderInput } from "./validate.js";
 import {
 	addCatalogModels,
+	isPiRemoteCatalogCacheEntry,
 	removeFromCatalog,
 	adoptRename,
 	writeCatalogModelPatch,
@@ -247,6 +248,7 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 			 */
 			/** 引擎目录里真有这个 provider → 即使配置写在 models.json 里，也算「官方内置」 */
 			const officialSet = new Set(builtin.filter((item) => item.official === true).map((item) => item.provider));
+			const builtinByProvider = new Map(builtin.map((item) => [item.provider, item]));
 			const builtinSpecs = new Map<string, Map<string, { api?: string; baseUrl?: string }>>();
 			for (const item of builtin) {
 				const byId = new Map<string, { api?: string; baseUrl?: string }>();
@@ -270,54 +272,75 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 				};
 			};
 			/**
-			 * pi 的 provider 目录（models.json）：nexita / deepseek-office 这类就写在这里。
-			 * **必须在拼 custom 之前读**：同一个 provider 可能同时出现在两个文件里
-			 * （models-store.json 是历史位置、models.json 是 pi 自己的目录），
-			 * 而 custom 分支以前只从 auth.json 找凭证 —— 于是「配置写在 models.json 里、
-			 * key 也存在 models.json 里」的那个 provider 被判成「没有 key」，
-			 * 面板的「只列能用的」就把它藏了（用户看到的：加了两个、只出现一个）。
+			 * 官方内置 provider 的模型清单以引擎运行时（pi 的 ModelRuntime）为唯一真源：
+			 *   - `models.json` 里若存在同名模型（例如用户改过价格/上下文，或历史迁移留下的旧快照），
+			 *     只按 id 补充额外展示规格，绝不遮盖引擎新同步的模型（如 gpt-6.3-astra / deepseek-v4-pro），
+			 *     也不把引擎已移除的旧模型硬塞回来。
+			 */
+			const resolveProviderModels = (provider: string, fallbackList: ModelDefinition[]): ModelDefinition[] => {
+				const runtimeItem = builtinByProvider.get(provider);
+				if (officialSet.has(provider) && runtimeItem && runtimeItem.models.length > 0) {
+					const extrasById = new Map(fallbackList.map((model) => [model.id, model]));
+					return runtimeItem.models.map((model) => {
+						const extra = extrasById.get(model.id);
+						const merged: ModelDefinition = {
+							...extra,
+							id: model.id,
+							name: extra?.name || model.name || model.id,
+							...(model.api ? { api: model.api } : {}),
+							...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+						};
+						return withSpecs(provider, merged);
+					});
+				}
+				return fallbackList.map((model) => withSpecs(provider, model));
+			};
+			/**
+			 * pi 的 provider 目录（models.json）：nexita / lmstudio 这类自定义服务商写在这里。
+			 * `models-store.json` 里带 `etag` / `checkedAt` 的条目属于 pi 自己的远端目录缓存，
+			 * 不归工作台当作自定义条目来覆盖引擎运行时。
 			 */
 			const catalog = await readJson<ModelsCatalog>(catalogPath, {});
 			const catalogKeyOf = (provider: string) => catalog.providers?.[provider]?.apiKey;
-			/**
-			 * 同一个 provider 两个文件都有时，模型取**并集**（按 id 去重，models-store 的条目优先）。
-			 *
-			 * 以前只认 models-store.json：`openai-codex`（ChatGPT Plus/Pro）在那里是空数组，
-			 * 用户导入的 gpt-5.6-luna / gpt-6-luna 等写在 models.json 里 → 整份被丢掉，
-			 * 订阅那一行下面什么都没有（deepseek-office 因为只在 models.json，所以一直是好的）。
-			 */
 			const catalogModelsOf = (provider: string): ModelDefinition[] => catalog.providers?.[provider]?.models ?? [];
-			const custom = Object.entries(models).map(([provider, entry]) => {
+			const legacyCustomEntries = Object.entries(models).filter(([, entry]) => !isPiRemoteCatalogCacheEntry(entry));
+			const legacyCustomIds = new Set(legacyCustomEntries.map(([provider]) => provider));
+			const custom = legacyCustomEntries.map(([provider, entry]) => {
 				const own = Array.isArray(entry.models) ? entry.models : [];
 				const seenIds = new Set(own.map((model) => model.id));
-				const list = [...own, ...catalogModelsOf(provider).filter((model) => !seenIds.has(model.id))];
+				const fallbackList = [...own, ...catalogModelsOf(provider).filter((model) => !seenIds.has(model.id))];
+				const list = resolveProviderModels(provider, fallbackList);
 				const headers = list.find((model) => model.headers)?.headers;
+				const runtimeItem = builtinByProvider.get(provider);
 				return {
 					provider,
-					source: "custom" as const,
-					baseUrl: list.find((model) => typeof model.baseUrl === "string")?.baseUrl ?? "",
-					api: list.find((model) => typeof model.api === "string")?.api ?? "",
+					source: (officialSet.has(provider) ? "builtin" : "custom") as "builtin" | "custom",
+					...(officialSet.has(provider) ? { official: true } : {}),
+					baseUrl: list.find((model) => typeof model.baseUrl === "string")?.baseUrl ?? runtimeItem?.baseUrl ?? "",
+					api: list.find((model) => typeof model.api === "string")?.api ?? runtimeItem?.api ?? "",
 					// catalogKey 作为兜底：auth.json 没记这个 provider 时，models.json 里的
 					// apiKey 同样是「配好了、能用」，不能因为存在两个文件里就当没有
 					...credentialFields(auth[provider], catalogKeyOf(provider), options.now()),
 					...(headers ? { headerNames: Object.keys(headers) } : {}),
-					models: list.map((model) => specView(withSpecs(provider, model))),
+					models: list.map((model) => specView(model)),
 				};
 			});
-			// 目录里**没被 models-store.json 覆盖**的 provider（上面那个 catalog 已经读好了）
+			// 目录里**没被历史自定义条目覆盖**的 provider
 			const fromCatalog: ProviderView[] = Object.entries(catalog.providers ?? {})
-				.filter(([provider]) => !models[provider])
+				.filter(([provider]) => !legacyCustomIds.has(provider))
 				.map(([provider, entry]) => {
 					const headers = entry.headers ?? entry.models?.find((model) => model.headers)?.headers;
+					const runtimeItem = builtinByProvider.get(provider);
+					const list = resolveProviderModels(provider, entry.models ?? []);
 					return {
 						provider,
 						source: "builtin" as const,
 						...(officialSet.has(provider) ? { official: true } : {}),
-						baseUrl: entry.baseUrl ?? "",
-						api: entry.api ?? "",
+						baseUrl: entry.baseUrl ?? runtimeItem?.baseUrl ?? "",
+						api: entry.api ?? runtimeItem?.api ?? "",
 						...credentialFields(auth[provider], entry.apiKey, options.now()),
 						...(headers ? { headerNames: Object.keys(headers) } : {}),
-						models: (entry.models ?? []).map((model) => specView(withSpecs(provider, model))),
+						models: list.map((model) => specView(model)),
 					};
 				});
 			// 引擎报上来的内置 provider：补上目录里没有的（例如插件注册的）
@@ -385,7 +408,7 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 			 * `writeCatalogModelPatch` 在目录里没这个 provider 时返回 false，不影响老路径。
 			 */
 			const patchedCatalog = await writeCatalogModelPatch(options.agentDir, provider, modelId, null);
-			const entry = models[provider];
+			const entry = models[provider] && !isPiRemoteCatalogCacheEntry(models[provider]) ? models[provider] : undefined;
 			if (!entry) {
 				// 只存在于 models.json 里（目录型 provider）：上面那一步已经处理完
 				return patchedCatalog ? { ok: true } : { ok: false, error: `没有这个 provider：${provider}` };
@@ -424,16 +447,18 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 			 * 改的也得是 models.json，否则 models-store 里找不到 → 「这个 provider 下没有模型」。
 			 * 例：ChatGPT Plus/Pro（openai-codex）导入的 gpt-5.6-luna。
 			 */
-			const inStore = (models[provider]?.models ?? []).some((model) => model.id === spec.id);
+			const legacyEntry =
+				models[provider] && !isPiRemoteCatalogCacheEntry(models[provider]) ? models[provider] : undefined;
+			const inStore = (legacyEntry?.models ?? []).some((model) => model.id === spec.id);
 			const inCatalogModels = (
 				(await readJson<ModelsCatalog>(catalogPath, {})).providers?.[provider]?.models ?? []
 			).some((model) => model.id === spec.id);
 			// 目录里的 provider（nexita 之类）：直接改 pi 的 models.json，不另建覆盖条目
-			if ((!models[provider] && (await inCatalog(provider))) || (!inStore && inCatalogModels)) {
+			if ((!legacyEntry && (await inCatalog(provider))) || (!inStore && inCatalogModels)) {
 				await writeCatalogModelPatch(options.agentDir, provider, spec.id, spec);
 				return { ok: true };
 			}
-			const entry = models[provider] ?? materialize(provider, seed);
+			const entry = legacyEntry ?? materialize(provider, seed);
 			if (!entry) return { ok: false, error: `没有这个 provider：${provider}` };
 			const list = Array.isArray(entry.models) ? entry.models : [];
 			const index = list.findIndex((model) => model.id === spec.id);
@@ -447,7 +472,15 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 				input: spec.imageInput ? ["text", "image"] : ["text"],
 				...(spec.contextWindow !== null ? { contextWindow: spec.contextWindow } : {}),
 				...(spec.maxTokens !== null ? { maxTokens: spec.maxTokens } : {}),
-				...(spec.cost ? { cost: spec.cost } : {}),
+				...(spec.cost
+					? {
+							// 保留 pi 原生 cost.imageOutput / cost.tiers 等未出现在基础表单里的扩展字段
+							cost:
+								current.cost && typeof current.cost === "object"
+									? { ...(current.cost as Record<string, unknown>), ...spec.cost }
+									: spec.cost,
+						}
+					: {}),
 				...(spec.costSchedule && spec.costSchedule.length > 0 ? { costSchedule: spec.costSchedule } : {}),
 			};
 			if (spec.contextWindow === null) delete next.contextWindow;
@@ -464,7 +497,7 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 
 		async addModels(provider, ids) {
 			const models = await readJson<ModelsStore>(modelsPath, {});
-			const entry = models[provider];
+			const entry = models[provider] && !isPiRemoteCatalogCacheEntry(models[provider]) ? models[provider] : undefined;
 			const list = Array.isArray(entry?.models) ? entry.models : [];
 			const template = list.find((model) => typeof model.api === "string" && typeof model.baseUrl === "string");
 			/**
@@ -506,7 +539,7 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 			const models = await readJson<ModelsStore>(modelsPath, {});
 			const auth = await readJson<AuthStore>(authPath, {});
 			let removed = false;
-			if (provider in models) {
+			if (provider in models && !isPiRemoteCatalogCacheEntry(models[provider])) {
 				delete models[provider];
 				removed = true;
 			}
@@ -530,9 +563,12 @@ export function createProviderStore(options: { agentDir: string; now: () => numb
 				readJson<ModelsStore>(modelsPath, {}),
 				readJson<AuthStore>(authPath, {}),
 			]);
-			// 新 provider 一律写 pi 的目录（models.json）—— 只有写这里，pi 的 CLI 才看得到；
-			// models-store.json 是历史遗留位置，仅对已存在的条目继续沿用
-			if (!models[input.provider]) {
+			// 新 provider 与 pi 内置服务商一律写 models.json / auth.json（绝不改写 pi 的远端目录缓存 models-store.json）
+			const legacyExisting =
+				models[input.provider] && !isPiRemoteCatalogCacheEntry(models[input.provider])
+					? models[input.provider]
+					: undefined;
+			if (!legacyExisting) {
 				// 新增必须能拿到凭证：api key，或者已经用订阅登录过（OAuth 凭据在 auth.json 里）
 				const existingKey =
 					auth[input.provider]?.key ?? (await readCatalog(options.agentDir)).providers?.[input.provider]?.apiKey;

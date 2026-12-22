@@ -32,8 +32,63 @@ function stripAnsi(text: string): string {
 }
 
 type DragOffset = { x: number; y: number };
+type DialogSize = { width: number; height: number };
+type ResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+const RESIZE_AXES: Record<ResizeDir, { x: -1 | 0 | 1; y: -1 | 0 | 1; cursor: string }> = {
+	n: { x: 0, y: -1, cursor: "ns-resize" },
+	s: { x: 0, y: 1, cursor: "ns-resize" },
+	e: { x: 1, y: 0, cursor: "ew-resize" },
+	w: { x: -1, y: 0, cursor: "ew-resize" },
+	ne: { x: 1, y: -1, cursor: "nesw-resize" },
+	nw: { x: -1, y: -1, cursor: "nwse-resize" },
+	se: { x: 1, y: 1, cursor: "nwse-resize" },
+	sw: { x: -1, y: 1, cursor: "nesw-resize" },
+};
 
 const DOCK_OFFSET_STORAGE_KEY = "pop-agent:agent-install-dock-offset";
+const TERM_SIZE_STORAGE_KEY = "pop-agent:agent-install-term-size:v1";
+
+function readStoredSize(storageKey: string): DialogSize | null {
+	try {
+		const raw = localStorage.getItem(storageKey);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown };
+		if (
+			typeof parsed.width === "number" &&
+			Number.isFinite(parsed.width) &&
+			typeof parsed.height === "number" &&
+			Number.isFinite(parsed.height)
+		) {
+			return { width: Math.round(parsed.width), height: Math.round(parsed.height) };
+		}
+	} catch {
+		// ignore
+	}
+	return null;
+}
+
+function saveStoredSize(storageKey: string, size: DialogSize | null): void {
+	try {
+		if (!size) localStorage.removeItem(storageKey);
+		else localStorage.setItem(storageKey, JSON.stringify({ width: Math.round(size.width), height: Math.round(size.height) }));
+	} catch {
+		// ignore
+	}
+}
+
+function clampTermSize(size: DialogSize): DialogSize {
+	const vw = typeof window === "undefined" ? 1280 : window.innerWidth;
+	const vh = typeof window === "undefined" ? 800 : window.innerHeight;
+	const maxW = Math.max(320, vw - 24);
+	const maxH = Math.max(260, vh - 24);
+	const minW = Math.min(420, maxW);
+	const minH = Math.min(320, maxH);
+	return {
+		width: Math.round(Math.min(maxW, Math.max(minW, size.width))),
+		height: Math.round(Math.min(maxH, Math.max(minH, size.height))),
+	};
+}
 
 function readStoredOffset(storageKey?: string): DragOffset {
 	if (!storageKey) return { x: 0, y: 0 };
@@ -184,12 +239,28 @@ function useDraggableOffset(
 		}
 	}, [options.storageKey]);
 
+	const applyOffset = useCallback(
+		(next: DragOffset) => {
+			offsetRef.current = next;
+			setOffset(next);
+			if (options.storageKey) {
+				try {
+					localStorage.setItem(options.storageKey, JSON.stringify(next));
+				} catch {
+					// ignore
+				}
+			}
+		},
+		[options.storageKey],
+	);
+
 	return {
 		offset,
 		dragging,
 		startDrag,
 		onClickCapture,
 		reset,
+		applyOffset,
 		style:
 			offset.x !== 0 || offset.y !== 0
 				? ({ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` } as React.CSSProperties)
@@ -435,6 +506,146 @@ function AgentInstallTerminalWindow({
 	const queuedCount = allItems.filter((x) => x.status === "queued").length;
 	const modalRef = useRef<HTMLDivElement>(null);
 	const drag = useDraggableOffset(modalRef, { clampDeps: `${minimized}-${allItems.length}` });
+	const [maximized, setMaximized] = useState(false);
+	const [customSize, setCustomSize] = useState<DialogSize | null>(() => {
+		const saved = readStoredSize(TERM_SIZE_STORAGE_KEY);
+		return saved ? clampTermSize(saved) : null;
+	});
+	const latestSizeRef = useRef<DialogSize | null>(customSize);
+	latestSizeRef.current = customSize;
+	const latestOffsetRef = useRef<DragOffset>(drag.offset);
+	latestOffsetRef.current = drag.offset;
+	const resizeStateRef = useRef<{
+		pointerId: number;
+		dir: ResizeDir;
+		startX: number;
+		startY: number;
+		originW: number;
+		originH: number;
+		originX: number;
+		originY: number;
+		minW: number;
+		minH: number;
+		maxW: number;
+		maxH: number;
+	} | null>(null);
+
+	// 视口变化时自动夹紧已保存的尺寸，避免窗口变小后弹窗溢出屏幕
+	useEffect(() => {
+		if (maximized) return;
+		const clampCurrentSize = () => {
+			const cur = latestSizeRef.current;
+			if (!cur) return;
+			const next = clampTermSize(cur);
+			if (next.width !== cur.width || next.height !== cur.height) {
+				latestSizeRef.current = next;
+				setCustomSize(next);
+			}
+		};
+		clampCurrentSize();
+		window.addEventListener("resize", clampCurrentSize);
+		return () => window.removeEventListener("resize", clampCurrentSize);
+	}, [maximized]);
+
+	const resetLayout = useCallback(() => {
+		setMaximized(false);
+		setCustomSize(null);
+		latestSizeRef.current = null;
+		saveStoredSize(TERM_SIZE_STORAGE_KEY, null);
+		drag.reset();
+	}, [drag]);
+
+	const startResize = useCallback(
+		(dir: ResizeDir) => (event: ReactPointerEvent<HTMLDivElement>) => {
+			if (maximized) return;
+			if (event.pointerType === "mouse" && event.button !== 0) return;
+			const el = modalRef.current;
+			if (!el) return;
+			const rect = el.getBoundingClientRect();
+			const maxW = Math.max(320, window.innerWidth - 24);
+			const maxH = Math.max(260, window.innerHeight - 24);
+			const minW = Math.min(420, maxW);
+			const minH = Math.min(320, maxH);
+			resizeStateRef.current = {
+				pointerId: event.pointerId,
+				dir,
+				startX: event.clientX,
+				startY: event.clientY,
+				originW: rect.width,
+				originH: rect.height,
+				originX: latestOffsetRef.current.x,
+				originY: latestOffsetRef.current.y,
+				minW,
+				minH,
+				maxW,
+				maxH,
+			};
+			try {
+				event.currentTarget.setPointerCapture(event.pointerId);
+			} catch {
+				// ignore
+			}
+			document.body.style.userSelect = "none";
+			document.documentElement.style.cursor = RESIZE_AXES[dir].cursor;
+			event.preventDefault();
+			event.stopPropagation();
+		},
+		[maximized],
+	);
+
+	useEffect(() => {
+		const onMove = (event: PointerEvent) => {
+			const resize = resizeStateRef.current;
+			if (!resize || event.pointerId !== resize.pointerId) return;
+			const axis = RESIZE_AXES[resize.dir];
+			const rawDw = axis.x * (event.clientX - resize.startX);
+			const rawDh = axis.y * (event.clientY - resize.startY);
+			const nextW =
+				axis.x === 0
+					? Math.round(resize.originW)
+					: Math.round(Math.min(resize.maxW, Math.max(resize.minW, resize.originW + rawDw)));
+			const nextH =
+				axis.y === 0
+					? Math.round(resize.originH)
+					: Math.round(Math.min(resize.maxH, Math.max(resize.minH, resize.originH + rawDh)));
+			const actualDw = nextW - resize.originW;
+			const actualDh = nextH - resize.originH;
+			// 居中 flex 布局下补偿一半宽高差，保持未拖动对侧边/角固定不动
+			const nextOffset: DragOffset = {
+				x: Math.round(resize.originX + (axis.x * actualDw) / 2),
+				y: Math.round(resize.originY + (axis.y * actualDh) / 2),
+			};
+			const nextSize: DialogSize = { width: nextW, height: nextH };
+			latestSizeRef.current = nextSize;
+			setCustomSize(nextSize);
+			drag.applyOffset(nextOffset);
+		};
+		const onUp = (event: PointerEvent) => {
+			const resize = resizeStateRef.current;
+			if (!resize || event.pointerId !== resize.pointerId) return;
+			if (latestSizeRef.current) saveStoredSize(TERM_SIZE_STORAGE_KEY, latestSizeRef.current);
+			resizeStateRef.current = null;
+			document.body.style.userSelect = "";
+			document.documentElement.style.cursor = "";
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+		return () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			document.body.style.userSelect = "";
+			document.documentElement.style.cursor = "";
+		};
+	}, [drag.applyOffset]);
+
+	const modalStyle: React.CSSProperties | undefined = maximized
+		? undefined
+		: {
+				...(customSize ? { width: `${customSize.width}px`, height: `${customSize.height}px` } : {}),
+				...(drag.style ?? {}),
+			};
 
 	// 切换到队列下一项时重置输出缓冲与提示
 	useEffect(() => {
@@ -523,15 +734,24 @@ function AgentInstallTerminalWindow({
 		>
 			<div
 				ref={modalRef}
-				className={`modal agent-install-term-modal${drag.dragging ? " is-dragging" : ""}`}
-				style={drag.style}
+				className={`modal agent-install-term-modal${drag.dragging ? " is-dragging" : ""}${maximized ? " is-maximized" : ""}${customSize ? " is-resized" : ""}`}
+				style={modalStyle}
 				onClickCapture={drag.onClickCapture}
 			>
 				<div
-					className="agent-install-term-head is-draggable"
-					title={t("按住拖动窗口，双击复位", "Drag to move, double-click to reset")}
-					onPointerDown={(event) => drag.startDrag(event)}
-					onDoubleClick={drag.reset}
+					className={`agent-install-term-head${maximized ? "" : " is-draggable"}`}
+					title={
+						maximized
+							? t("双击还原窗口大小", "Double-click to restore window")
+							: t("按住拖动窗口，双击放大/还原", "Drag to move, double-click to maximize/restore")
+					}
+					onPointerDown={(event) => {
+						if (!maximized) drag.startDrag(event);
+					}}
+					onDoubleClick={(event) => {
+						if ((event.target as HTMLElement | null)?.closest("button, a, input, select, textarea")) return;
+						setMaximized((prev) => !prev);
+					}}
 				>
 					<div className="agent-install-term-title-wrap">
 						<EngineLogo engine={item.engine.name} size={18} />
@@ -554,6 +774,40 @@ function AgentInstallTerminalWindow({
 						</code>
 					</div>
 					<div className="agent-install-term-head-btns">
+						{!maximized && (customSize !== null || drag.offset.x !== 0 || drag.offset.y !== 0) ? (
+							<button
+								type="button"
+								className="agent-install-term-close"
+								onClick={resetLayout}
+								title={t("恢复默认大小与位置", "Reset default size & position")}
+								aria-label={t("恢复默认大小与位置", "Reset layout")}
+							>
+								↺
+							</button>
+						) : null}
+						<button
+							type="button"
+							className="agent-install-term-close"
+							onClick={() => setMaximized((prev) => !prev)}
+							title={maximized ? t("还原窗口大小", "Restore window size") : t("放大铺满窗口", "Maximize window")}
+							aria-label={maximized ? t("还原窗口", "Restore") : t("放大窗口", "Maximize")}
+						>
+							{maximized ? (
+								<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+									<path d="M6 2.5V6H2.5" />
+									<path d="M10 13.5V10h3.5" />
+									<path d="M10 2.5V6h3.5" />
+									<path d="M6 13.5V10H2.5" />
+								</svg>
+							) : (
+								<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+									<path d="M9.5 2.5h4v4" />
+									<path d="M13.5 2.5 8.8 7.2" />
+									<path d="M6.5 13.5h-4v-4" />
+									<path d="M2.5 13.5 7.2 8.8" />
+								</svg>
+							)}
+						</button>
 						{isRunning ? (
 							<button
 								type="button"
@@ -670,6 +924,25 @@ function AgentInstallTerminalWindow({
 						)}
 					</div>
 				</div>
+
+				{!maximized ? (
+					<>
+						<div className="bot-resize-edge bot-resize-n" onPointerDown={startResize("n")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-edge bot-resize-s" onPointerDown={startResize("s")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-edge bot-resize-e" onPointerDown={startResize("e")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-edge bot-resize-w" onPointerDown={startResize("w")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-corner bot-resize-nw" onPointerDown={startResize("nw")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-corner bot-resize-ne" onPointerDown={startResize("ne")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div className="bot-resize-corner bot-resize-sw" onPointerDown={startResize("sw")} onDoubleClick={resetLayout} aria-hidden="true" />
+						<div
+							className="bot-resize-corner bot-resize-se"
+							onPointerDown={startResize("se")}
+							onDoubleClick={resetLayout}
+							title={t("拖动放大或缩小弹窗，双击恢复默认", "Drag to resize, double-click to reset")}
+							aria-hidden="true"
+						/>
+					</>
+				) : null}
 			</div>
 		</div>
 	);

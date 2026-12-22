@@ -382,9 +382,9 @@ export const SESSIONS_PER_PROJECT_DEFAULT = 10;
 export const SESSIONS_PER_PROJECT_MIN = 1;
 export const SESSIONS_PER_PROJECT_MAX = 50;
 
-/** 「左侧栏 Bots」：是否显示左侧栏 Bots 区块（默认显示；取消勾选只隐藏区块，不影响已创建的 Bot 与对话） */
+/** 「左侧栏 Bots」：是否显示左侧栏 Bots 区块（默认不显示；勾选后显示，取消勾选只隐藏区块，不影响已创建的 Bot 与对话） */
 export const SIDEBAR_BOTS_KEY = "pop-agent.sidebar.showBots";
-export const SIDEBAR_BOTS_DEFAULT = true;
+export const SIDEBAR_BOTS_DEFAULT = false;
 
 /**
  * 对话里图片的**最大宽度**（px，0 = 原尺寸不额外收）。

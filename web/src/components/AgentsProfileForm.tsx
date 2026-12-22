@@ -309,8 +309,8 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 				<label
 					className={`agents-switch-pill${draft.allowAsSubagent !== false ? " is-checked" : ""}`}
 					title={t(
-						"勾选后主对话的总指挥可将其委派为小队队员执行任务",
-						"Allow the main conversation orchestrator to delegate tasks to this role in a squad",
+						"勾选后主对话的总指挥可将其委派为子代理执行任务",
+						"Allow the main conversation orchestrator to delegate tasks to this role as a subagent",
 					)}
 				>
 					<input
@@ -318,7 +318,7 @@ export function AgentsProfileForm({ profile, onClose }: { profile: SubagentProfi
 						checked={draft.allowAsSubagent !== false}
 						onChange={(event) => patch({ allowAsSubagent: event.target.checked })}
 					/>
-					<span>{t("允许小队委派", "Allow in squad")}</span>
+					<span>{t("允许作为子代理委派", "Allow as subagent")}</span>
 				</label>
 			</div>
 

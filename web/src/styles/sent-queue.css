@@ -59,6 +59,51 @@
 	color: var(--steer-ink);
 }
 
+/* 系统回流单行胶囊标签：后台任务（绿调）、后台异常（红调）、@其他 Agent 返回（主色蓝调） */
+.sent-tag-bg-task {
+	border-color: color-mix(in srgb, var(--green) 42%, var(--border-strong));
+	background: color-mix(in srgb, var(--green) 13%, var(--bg-elev));
+	color: color-mix(in srgb, var(--green) 90%, var(--text));
+	font-weight: 500;
+}
+
+.sent-tag-bg-error {
+	border-color: color-mix(in srgb, var(--red) 46%, var(--border-strong));
+	background: color-mix(in srgb, var(--red) 13%, var(--bg-elev));
+	color: color-mix(in srgb, var(--red) 92%, var(--text));
+	font-weight: 500;
+}
+
+.sent-tag-agent-reply {
+	border-color: color-mix(in srgb, var(--accent) 44%, var(--border-strong));
+	background: color-mix(in srgb, var(--accent) 13%, var(--bg-elev));
+	color: color-mix(in srgb, var(--accent) 92%, var(--text));
+	font-weight: 500;
+}
+
+.relay-collapsed-row.relay-tone-bg-error {
+	border-color: color-mix(in srgb, var(--red) 38%, var(--border-strong));
+	background: color-mix(in srgb, var(--red) 6%, var(--bg-elev));
+}
+
+/* 提高特指度压过后续导入的 messages.css `.msg-head { align-items: baseline; flex-wrap: wrap; }` */
+.msg-head.msg-relay-head,
+.pending-item .msg-head.pending-relay-head {
+	align-items: center;
+	flex-wrap: nowrap;
+	min-width: 0;
+}
+
+.msg-relay-head-summary {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text-dim);
+	font-size: calc(var(--chat-ui-font-size, 12px) * 0.9);
+}
+
 /* 「插队」小标：贴在用户气泡的**左上角**。
  * 以前在右下角：那里是气泡尾巴 + 右对齐布局，信号最弱，长消息里更往上找不着。
  * 放到左上角（正文开头处）一眼能看到；气泡顶部多留一条距离，不压住第一行正文
@@ -99,6 +144,11 @@
 
 .steer-collapsed-row:hover {
 	border-color: var(--accent-dim);
+	color: var(--text-dim);
+}
+
+.relay-collapsed-row.relay-tone-bg-error:hover {
+	border-color: color-mix(in srgb, var(--red) 68%, var(--border-strong));
 	color: var(--text-dim);
 }
 

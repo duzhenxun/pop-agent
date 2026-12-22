@@ -472,7 +472,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		newConversationId: options.idSeq ? () => nextId("conv") : newConversationId,
 		now,
 		titleChars,
-		defaultModelFor: (workspace) => state.settings.defaultModels[workspace] ?? piOpener.projectModel(workspace), // 项目默认 > 该项目最近会话，见 conversation-create
+		modelCandidatesFor: (workspace) => [
+			state.settings.defaultModels[workspace],
+			piOpener.projectModel(workspace),
+		], // 项目默认 > 该项目最近会话（前一个失效时自动降级，见 conversation-create）
 		worktreePrefs: () => state.settings.worktreePrefs ?? DEFAULT_WORKTREE_PREFS,
 		isWorkspaceRunning: (mainCheckoutPath, excludeConversationId) =>
 			isWorkspaceRunningForRuntime(apiRef, state, mainCheckoutPath, excludeConversationId),

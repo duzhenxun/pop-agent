@@ -64,8 +64,8 @@
 	transform: none;
 }
 
-/* 「运行中」/ 一颗圆点也是常显内容：浮起来的「⋯」会正好压在它们身上，
- * 所以这几类行同样让「⋯」留在流里，跟在角标后面（名字少 24px，但不会叠成一团） */
+/* 在跑转圈 / 未读圆点是常显内容：浮起来的「⋯」会正好压在它们身上，
+ * 所以这两类行仍让「⋯」留在流里，跟在指示器后面。 */
 .proj-head:has(.proj-busy) .proj-more,
 .proj-head:has(.proj-unseen) .proj-more {
 	position: static;
@@ -250,8 +250,8 @@
 	color: var(--text);
 }
 
-/* 运行中的会话：**只画一颗转圈**（用户 2026-10-29：「运行中」几个字去掉 ——
-   那三个字要吃掉 30 多 px，而这一行该多显示的是标题）。
+/* 运行中的会话：**转圈放在标题前面**，不写「运行中」几个字 ——
+   紧凑小巧，既一眼看清哪条在跑，又尽量少挤占标题空间。
    状态同时给了 `title` + `aria-label`，悬停与读屏都还能知道它在跑。 */
 .pi-running {
 	flex: none;
@@ -261,21 +261,26 @@
 	align-self: center;
 	display: inline-flex;
 	align-items: center;
+	justify-content: center;
+	/* 左侧留足 8px 呼吸感（padding-left 10px - 2px），右侧与标题保持 5px 净距，选中态与普通态同样舒展 */
+	margin-left: -2px;
+	margin-right: -1px;
 	color: var(--accent);
 }
 
-/* 大小与描边（2026-11-13 用户：「在运行中的这个图标放这里不是很明显」）——
-   9px/1.5px 在 13px 的格子里等于一颗灰点，扫过去看不见。
-   现在 11px / 2px，并且外面套一圈**主色淡光晕**（跟 `.pi-unseen` 的小蓝点同一套语言），
-   静止时也是一块清楚的色块，动起来更容易被余光抓到。 */
+.pi-row-has-avatar .pi-running {
+	margin-right: 0;
+}
+
+/* 紧凑精致的 9px 转圈：清晰利落，选中态去掉左竖条后与淡蓝圆角底融为一体 */
 .pi-ring {
-	width: 11px;
-	height: 11px;
+	box-sizing: border-box;
+	width: 9px;
+	height: 9px;
 	border-radius: 50%;
-	border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+	border: 1.6px solid color-mix(in srgb, var(--accent) 22%, transparent);
 	border-top-color: var(--accent);
-	border-right-color: color-mix(in srgb, var(--accent) 60%, transparent);
-	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+	border-right-color: color-mix(in srgb, var(--accent) 68%, transparent);
 	animation: pi-spin 0.8s linear infinite;
 }
 
@@ -307,14 +312,10 @@
 	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-/* 项目行尾巴上的两格指示器：**同宽**，缺哪格就放一个空占位（`.proj-ind-slot`）。
- * 以前是「有什么就摆什么」—— 有 📌 的行多占一格，那颗转圈就被往左挤一截，
- * 和没置顶的行对不齐（用户 2026-11-04：「置顶的转圈圈怎么还不齐」）。
- * 13px = 那颗 12px 的图钉 / 9px 的转圈居中放得下。 */
+/* 项目行尾巴上的指示器（在跑转圈 / 未读圆点 / 置顶图钉）：同宽 13px，按需渲染。 */
 .proj-busy,
 .proj-unseen,
-.proj-pin,
-.proj-ind-slot {
+.proj-pin {
 	flex: none;
 	width: 13px;
 	display: inline-flex;
@@ -322,25 +323,18 @@
 	justify-content: center;
 }
 
-/* 项目行：折叠时把组内的「在跑」顶上来 —— **只画一颗转圈，不写文字**
-   （用户 2026-10-29：「运行中」几个字去掉就行；项目名本来就长，多这三个字会把名字挤没）。
-   状态同时给了 `title` + `aria-label`，鼠标悬停和读屏都还能知道它在跑。 */
 .proj-busy {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
 	color: var(--accent);
 }
 
-/* 项目行那颗跟会话行同一套（2026-11-13）：8px 太小，放大到 10px + 光晕 */
 .proj-busy-ring {
+	box-sizing: border-box;
 	width: 10px;
 	height: 10px;
 	border-radius: 50%;
-	border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+	border: 1.5px solid color-mix(in srgb, var(--accent) 24%, transparent);
 	border-top-color: var(--accent);
-	border-right-color: color-mix(in srgb, var(--accent) 60%, transparent);
-	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+	border-right-color: color-mix(in srgb, var(--accent) 65%, transparent);
 	animation: pi-spin 0.8s linear infinite;
 }
 

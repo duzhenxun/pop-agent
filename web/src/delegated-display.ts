@@ -45,8 +45,8 @@ export function summarizeAgentsStripHeader(runs: readonly Pick<SubagentRunView, 
 		return {
 			kind: "subagent",
 			engines: [],
-			titleZh: "小队",
-			titleEn: "Squad",
+			titleZh: "子代理",
+			titleEn: "Subagents",
 		};
 	}
 
@@ -71,8 +71,8 @@ export function summarizeAgentsStripHeader(runs: readonly Pick<SubagentRunView, 
 	return {
 		kind: "mixed",
 		engines,
-		titleZh: `小队 · 委派 ${namesZh}`,
-		titleEn: `Squad · Delegate ${namesEn}`,
+		titleZh: `子代理 · 委派 ${namesZh}`,
+		titleEn: `Subagents · Delegate ${namesEn}`,
 	};
 }
 

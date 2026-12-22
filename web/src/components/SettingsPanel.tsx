@@ -355,7 +355,7 @@ function GeneralSettings() {
 type WorktreePrefsValue = NonNullable<SettingsView["worktreePrefs"]>;
 
 const DEFAULT_WORKTREE_PREFS: WorktreePrefsValue = {
-	autoMode: "smart",
+	autoMode: "off",
 	subagentAutoIsolate: true,
 	autoGc: true,
 	deleteMergedBranch: true,
@@ -384,7 +384,7 @@ function WorktreeSettings() {
 		{
 			id: "smart",
 			label: t("智能并发", "Smart"),
-			hint: t("主仓忙碌或有改动时自动隔离（推荐）", "Auto-isolate when main is busy or dirty (recommended)"),
+			hint: t("主仓忙碌或有改动时自动隔离", "Auto-isolate when main is busy or dirty"),
 		},
 		{
 			id: "always",

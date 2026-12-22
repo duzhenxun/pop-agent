@@ -284,13 +284,13 @@ type ClientSettings = {
 const VALID_WORKTREE_AUTO_MODES = new Set<WorktreeAutoMode>(["smart", "always", "off"]);
 
 export const DEFAULT_WORKTREE_PREFS: WorktreePrefs = {
-	autoMode: "smart",
+	autoMode: "off",
 	subagentAutoIsolate: true,
 	autoGc: true,
 	deleteMergedBranch: true,
 };
 
-/** 纯函数：归一化全局 Git Worktree 偏好（非法 autoMode 回落 "smart"，布尔字段缺省回落 true） */
+/** 纯函数：归一化全局 Git Worktree 偏好（非法 autoMode 回落 "off"，布尔字段缺省回落 true） */
 export function normalizeWorktreePrefs(raw: unknown): WorktreePrefs {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
 		return { ...DEFAULT_WORKTREE_PREFS };

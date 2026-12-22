@@ -26,6 +26,7 @@ import { engineBadgeLabel } from "../bots/engine-models.ts";
 import { buildTurnSegments, type TurnSegment } from "../turn-segments.ts";
 import type { QueuedView } from "../pending-sends.ts";
 import { firstLine, readExpanded, toggleExpanded, writeExpanded } from "../steer-collapsed.ts";
+import { parseSystemRelayMessage } from "../system-relay-message.ts";
 import { liftSteeredMessages } from "../steer-order.ts";
 import { changedFilesIn } from "../changed-files.ts";
 import { ActionSuggestions } from "./ActionSuggestions.tsx";
@@ -797,29 +798,56 @@ function MessageViewInner({
 	 */
 	const finishedAt = message.endedAt ?? null;
 	/**
-	 * 「插队」消息**默认收起**（ADR-0041）：它注入后撤不回来（已经交给引擎了），但会一直占着对话，
-	 * 长会话里越堆越多 —— 所以先压成一行（标签 + 首行 + 时间），点一下看全文。
+	 * 系统自动回流到对话流里的「用户角色」消息（后台任务通知 / `@` 其他 Agent 返回）：
+	 * 使用剥离 `<pop-handoff>` 后的 `userText` 匹配，且不吞掉 `message.steer` 插队消息；
+	 * 默认同样折成单行胶囊（标签标明来源 + 极简摘要 + ▸ + 时间），点一下才展开看全部日志或正文。
+	 */
+	const relayMeta = message.role === "user" && !message.steer ? parseSystemRelayMessage(userText) : null;
+	const collapsibleUserMessage = message.steer === true || relayMeta !== null;
+	/**
+	 * 「插队」与系统回流消息**默认收起**（ADR-0041）：
 	 * localStorage 只记**手动展开过**的那几条（白名单），没记录的就是收起。
 	 */
-	const [steerCollapsed, setSteerCollapsed] = useState(() => !readExpanded(window.localStorage).has(message.id));
-	const toggleSteerCollapsed = (): void => {
+	const [compactCollapsed, setCompactCollapsed] = useState(() => !readExpanded(window.localStorage).has(message.id));
+	const toggleCompactCollapsed = (): void => {
 		const next = toggleExpanded(readExpanded(window.localStorage), message.id);
 		writeExpanded(window.localStorage, next);
-		setSteerCollapsed(!next.has(message.id));
+		setCompactCollapsed(!next.has(message.id));
 	};
 
-	// 收起态：只留一行（标签 + 首行 + 时间），点一下展开回完整气泡
-	if (message.steer && steerCollapsed) {
+	const relayTagClass =
+		relayMeta?.tone === "bg-error"
+			? "sent-tag sent-tag-bg-error"
+			: relayMeta?.tone === "agent-reply"
+				? "sent-tag sent-tag-agent-reply"
+				: "sent-tag sent-tag-bg-task";
+	const relayTagText = relayMeta ? t(relayMeta.tagZh, relayMeta.tagEn) : "";
+	const relaySummaryText = relayMeta ? t(relayMeta.summaryZh, relayMeta.summaryEn) : "";
+
+	// 收起态：只留一行（标签 + 简短摘要 + ▸ + 时间），点一下展开回完整气泡
+	if (collapsibleUserMessage && compactCollapsed) {
+		const isRelay = relayMeta !== null;
 		return (
-			<article className="msg msg-user msg-steer msg-steer-collapsed" id={`msg-${message.id}`}>
+			<article
+				className={`msg msg-user${message.steer ? " msg-steer" : ""}${isRelay ? " msg-relay" : ""} msg-steer-collapsed`}
+				id={`msg-${message.id}`}
+			>
 				<button
 					type="button"
-					className="steer-collapsed-row"
-					onClick={toggleSteerCollapsed}
-					title={t("展开这条插队消息", "Expand this steered message")}
+					className={`steer-collapsed-row${isRelay ? ` relay-collapsed-row relay-tone-${relayMeta.tone}` : ""}`}
+					onClick={toggleCompactCollapsed}
+					title={
+						isRelay
+							? t("点开查看完整内容", "Click to expand full details")
+							: t("展开这条插队消息", "Expand this steered message")
+					}
 				>
-					<span className="sent-tag sent-tag-steer">{t("已插队", "Steered")}</span>
-					<span className="steer-collapsed-text">{firstLine(text)}</span>
+					{isRelay ? (
+						<span className={relayTagClass}>{relayTagText}</span>
+					) : (
+						<span className="sent-tag sent-tag-steer">{t("已插队", "Steered")}</span>
+					)}
+					<span className="steer-collapsed-text">{isRelay ? relaySummaryText : firstLine(text)}</span>
 					<span className="steer-collapsed-open" aria-hidden="true">
 						▸
 					</span>
@@ -832,7 +860,7 @@ function MessageViewInner({
 	return (
 		// 用户消息：操作/时间那一行放在气泡**里面**（换行分隔），不挂在气泡下面
 		<article
-			className={`msg msg-${message.role}${message.steer ? " msg-steer" : ""}${message.carriedFrom ? " msg-carried" : ""}`}
+			className={`msg msg-${message.role}${message.steer ? " msg-steer" : ""}${relayMeta ? " msg-relay" : ""}${message.carriedFrom ? " msg-carried" : ""}`}
 			id={`msg-${message.id}`}
 		>
 			{/* 助手抬头：来源引擎（跨引擎分叉带入时）+ 模型 + 实时数字。
@@ -874,11 +902,24 @@ function MessageViewInner({
 				</header>
 			) : null}
 			<div className="msg-bubble">
-				{/* 「插队」消息的抬头：和待发条一个形状（我 + 标签 + 右侧 ↩/▾），只是它已经插进对话了。
-				    ↩ = 移回输入框重发；▾/▸ = 收起 / 展开（ADR-0041，不可撤回，见 steer-collapsed.ts）。
-				    这里**故意不用 ×**：× 在下面那些「还没发出去」的待发条上是"取消"的意思，
-				    而这条早就交给这一轮了、撤不回 —— 同一个图标两处两种语义，只会让人以为能撤。 */}
-				{message.steer ? (
+				{/* 「插队」或系统回流消息（后台任务通知 / @Agent 返回）展开后的气泡抬头，可一键再收起成单行 */}
+				{relayMeta ? (
+					<header className="msg-head msg-steer-head msg-relay-head">
+						<span className={relayTagClass}>{relayTagText}</span>
+						<span className="msg-relay-head-summary">{relaySummaryText}</span>
+						<span className="topbar-spacer" />
+						<button
+							type="button"
+							className="msg-action msg-steer-fold"
+							aria-expanded={!compactCollapsed}
+							onClick={toggleCompactCollapsed}
+							title={t("收起这条通知", "Collapse this notification")}
+							aria-label={t("收起这条通知", "Collapse this notification")}
+						>
+							▾
+						</button>
+					</header>
+				) : message.steer ? (
 					<header className="msg-head msg-steer-head">
 						<span className="msg-role">{t("我", "Me")}</span>
 						<span className="sent-tag sent-tag-steer">{t("已插队", "Steered")}</span>
@@ -894,8 +935,8 @@ function MessageViewInner({
 						<button
 							type="button"
 							className="msg-action msg-steer-fold"
-							aria-expanded={!steerCollapsed}
-							onClick={toggleSteerCollapsed}
+							aria-expanded={!compactCollapsed}
+							onClick={toggleCompactCollapsed}
 							title={t(
 								"收起这条插队消息（已交给这一轮，撤不回）",
 								"Collapse this steered message (already handed to this turn, cannot be recalled)",
@@ -946,9 +987,9 @@ function MessageViewInner({
 						<span
 							className="msg-usage msg-usage-sub mono"
 							title={t(
-								`小队 ${subUsage.count} 人（独立计费，不含左边的 in/out/cache）：输入 ${withThousands(subUsage.input)}、输出 ${withThousands(subUsage.output)} tokens，花费 ${formatCost(subUsage.cost)}。` +
+								`子代理 ${subUsage.count} 个（独立计费，不含左边的 in/out/cache）：输入 ${withThousands(subUsage.input)}、输出 ${withThousands(subUsage.output)} tokens，花费 ${formatCost(subUsage.cost)}。` +
 									`这一轮合计 ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
-								`Squad of ${subUsage.count}, billed separately (not in the in/out/cache at left): input ${withThousands(subUsage.input)}, output ${withThousands(subUsage.output)} tokens, ${formatCost(subUsage.cost)}. Turn total ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
+								`${subUsage.count} subagent(s), billed separately (not in the in/out/cache at left): input ${withThousands(subUsage.input)}, output ${withThousands(subUsage.output)} tokens, ${formatCost(subUsage.cost)}. Turn total ${formatCost((message.usage?.cost ?? 0) + subUsage.cost)}`,
 							)}
 						>
 							<span className="msg-usage-tag">🤖 {subUsage.count}</span>
@@ -1023,8 +1064,8 @@ function MessageViewInner({
 				// 气泡下面那一行：编辑/复制 + 时间 + 序号，整体靠右、弱对比不抢正文
 				<footer className="msg-user-foot">
 					{/* 顺序（用户 2026-10-30）：「从此处编辑」在前、「复制」在后，两个都常显（不再等悬浮）。
-					 * 插队消息的「移回输入框」在气泡抬头里（和待发条一致），这里不再重复一个。 */}
-					{message.steer ? null : (
+					 * 插队消息的「移回输入框」在气泡抬头里（和待发条一致）；系统回流通知也不需要编辑重发。 */}
+					{message.steer || relayMeta ? null : (
 						<button
 							type="button"
 							className="msg-action"
@@ -1391,40 +1432,58 @@ export function MessageList({
 			{/* 建议操作紧跟在最后一条消息之后（ADR-0022）：它是「针对这一轮」的下一步 */}
 			{pending.length > 0 ? (
 				<div className="pending-sends">
-					{pending.map((item) => (
-						// 排队 / 插队共用一种待发行：形状、两个按钮完全一样，只差标签与色调
-						// id 跟真消息同一套命名：滚动锚点靠 `msg-<id>` 找节点（点按钮发出去的那条先落在这里）
-						<article className={`msg msg-user pending-item pending-${item.mode}`} key={item.id} id={`msg-${item.id}`}>
-							<header className="msg-head">
-								<span className="msg-role">{t("我", "Me")}</span>
-								<span className={`sent-tag sent-tag-${item.mode}`}>
-									{item.mode === "steer" ? t("插队", "Steer") : t("排队", "Queue")}
-								</span>
-								<span className="topbar-spacer" />
-								<button
-									type="button"
-									className="msg-action"
-									title={t("移回输入框", "Move back to the input")}
-									onClick={() => onRecallPending?.(item.id)}
-								>
-									↩
-								</button>
-								<button
-									type="button"
-									className="msg-action"
-									title={
-										item.mode === "steer"
-											? t("取消插队（还没插进去，取消了就不会插进去）", "Cancel the steer (not inserted yet)")
-											: t("取消这条", "Cancel this one")
-									}
-									onClick={() => onCancelPending?.(item.id)}
-								>
-									×
-								</button>
-							</header>
-							<div className="msg-body">{item.text}</div>
-						</article>
-					))}
+					{pending.map((item) => {
+						const pendingRelay = parseSystemRelayMessage(item.text);
+						const pendingRelayTagClass =
+							pendingRelay?.tone === "bg-error"
+								? "sent-tag sent-tag-bg-error"
+								: pendingRelay?.tone === "agent-reply"
+									? "sent-tag sent-tag-agent-reply"
+									: "sent-tag sent-tag-bg-task";
+						return (
+							// 排队 / 插队共用一种待发行：形状、两个按钮完全一样，只差标签与色调
+							// id 跟真消息同一套命名：滚动锚点靠 `msg-<id>` 找节点（点按钮发出去的那条先落在这里）
+							<article className={`msg msg-user pending-item pending-${item.mode}`} key={item.id} id={`msg-${item.id}`}>
+								<header className={`msg-head${pendingRelay ? " pending-relay-head" : ""}`}>
+									{pendingRelay ? (
+										<span className={pendingRelayTagClass}>{t(pendingRelay.tagZh, pendingRelay.tagEn)}</span>
+									) : (
+										<span className="msg-role">{t("我", "Me")}</span>
+									)}
+									<span className={`sent-tag sent-tag-${item.mode}`}>
+										{item.mode === "steer" ? t("插队", "Steer") : t("排队", "Queue")}
+									</span>
+									{pendingRelay ? (
+										<span className="msg-relay-head-summary">{t(pendingRelay.summaryZh, pendingRelay.summaryEn)}</span>
+									) : null}
+									<span className="topbar-spacer" />
+									{pendingRelay ? null : (
+										<button
+											type="button"
+											className="msg-action"
+											title={t("移回输入框", "Move back to the input")}
+											onClick={() => onRecallPending?.(item.id)}
+										>
+											↩
+										</button>
+									)}
+									<button
+										type="button"
+										className="msg-action"
+										title={
+											item.mode === "steer"
+												? t("取消插队（还没插进去，取消了就不会插进去）", "Cancel the steer (not inserted yet)")
+												: t("取消这条", "Cancel this one")
+										}
+										onClick={() => onCancelPending?.(item.id)}
+									>
+										×
+									</button>
+								</header>
+								{pendingRelay ? null : <div className="msg-body">{item.text}</div>}
+							</article>
+						);
+					})}
 				</div>
 			) : null}
 			{/* 下一步建议（ADR-0022）：它是「这一轮之后往哪走」，属于对话流的一部分 ——

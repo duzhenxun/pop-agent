@@ -248,7 +248,7 @@ export function CommandRoomView({
 		(e) => e.bot.availability === "ready" && e.runtime.activeCount > 0,
 	);
 	const mainRoleTitle = commanderOn
-		? t("总指挥 · 按需组队并统筹交付", "Lead Orchestrator · Assembles on-demand squads")
+		? t("总指挥 · 按需创建子代理并统筹交付", "Lead Orchestrator · Spawns on-demand subagents")
 		: t("当前引擎 · 单兵直连模式", "Current Engine · Direct solo mode");
 
 	const gridCols = Math.min(5, Math.max(1, squadEntries.length));
@@ -256,7 +256,7 @@ export function CommandRoomView({
 	return (
 		<div className="cmd-room">
 			{/* 上半区：深空全息拓扑指挥沙盘 */}
-			<section className="cmd-stage" aria-label={t("指挥拓扑沙盘", "Squad Topology")}>
+			<section className="cmd-stage" aria-label={t("指挥拓扑沙盘", "Subagent Topology")}>
 				{/* 顶层中央：总指挥核心 */}
 				<div
 					className={`cmd-lead-card${selectedId === "__main__" ? " is-selected" : ""}${commanderOn ? " is-commander" : ""}`}
@@ -286,7 +286,7 @@ export function CommandRoomView({
 									`Preview · ${STATE_LABEL[mainShownState].en}`,
 								)
 							: anySquadRunning
-								? t("正在调度小队并行执行…", "Dispatching & monitoring active squad…")
+								? t("正在调度子代理并行执行…", "Dispatching & monitoring active subagents…")
 								: (mainEntry?.runtime.detail ?? mainRoleTitle)}
 					</div>
 				</div>
@@ -451,7 +451,7 @@ export function CommandRoomView({
 				) : (
 					<div className="cmd-dynamic-dock">
 						<div className="cmd-dynamic-dock-title">
-							{t("按需动态组队 · 不固定职业角色", "On-Demand Squad · No Fixed Roles")}
+							{t("按需创建子代理 · 不固定职业角色", "On-Demand Subagents · No Fixed Roles")}
 						</div>
 						<div className="cmd-dynamic-dock-sub">
 							{t(
@@ -487,21 +487,21 @@ export function CommandRoomView({
 				</div>
 			</section>
 
-			{/* 下半区：本轮动态小队与常驻专家明细 */}
+			{/* 下半区：本轮动态子代理与常驻专家明细 */}
 			<section className="cmd-roster">
 				<div className="cmd-roster-head">
 					<div className="cmd-roster-head-row">
 						<span>
 							{squadEntries.length > 0
-								? t(`本轮小队（${projectName}）`, `Current Squad (${projectName})`)
-								: t(`按需组队 · 权限底座（${projectName}）`, `On-Demand Squad · Capability Tiers (${projectName})`)}
+								? t(`本轮子代理（${projectName}）`, `Current Subagents (${projectName})`)
+								: t(`按需子代理 · 权限底座（${projectName}）`, `On-Demand Subagents · Capability Tiers (${projectName})`)}
 						</span>
 						{reusableSavedCount > 0 || reusePinned ? (
 							<label
 								className={`cmd-reuse-toggle${reusePinned ? " is-on" : ""}`}
 								title={t(
-									"关闭时每次新任务纯按需组队，不自动注入已存角色；开启后允许总指挥复用已存角色",
-									"When off, every new task builds a pure on-demand squad without injecting saved roles; when on, saved roles can be reused",
+									"关闭时每次新任务纯按需创建子代理，不自动注入已存角色；开启后允许总指挥复用已存角色",
+									"When off, every new task spawns ad-hoc subagents without injecting saved roles; when on, saved roles can be reused",
 								)}
 							>
 								<input
@@ -525,8 +525,8 @@ export function CommandRoomView({
 										"Ad-hoc roles spawn per task and can be saved as reusable roles; saved roles can be enabled or disabled per project",
 									)
 								: t(
-										"当前为纯按需组队：仅展示本轮按需求临时生成的角色，不会自动带入已存角色",
-										"Pure on-demand squad active: only ad-hoc roles spawned for this turn appear here without injecting saved roles",
+										"当前为纯按需模式：仅展示本轮按需求临时生成的子代理，不会自动带入已存角色",
+										"Pure on-demand mode: only ad-hoc subagents spawned for this turn appear here without injecting saved roles",
 									)
 							: t(
 									"角色名称与职责完全按当前任务临时生成，底层由两档领域无关的安全权限底座隔离",

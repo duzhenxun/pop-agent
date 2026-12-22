@@ -11,7 +11,31 @@ import {
 	createGooseProviderAdapter,
 	createKimiProviderAdapter,
 } from "./adapters-toml-yaml.js";
-import type { EngineProviderAdapter, EngineProviderConfigSummary } from "./types.js";
+import { buildEngineCatalogMetadata } from "./catalog-presets.js";
+import type { EngineLoginOption, EngineProviderAdapter, EngineProviderConfigSummary } from "./types.js";
+
+const ENGINE_LOGIN_OPTIONS: Record<string, EngineLoginOption[]> = {
+	freehand: [
+		{ id: "chatgpt", command: "freehand login", label: "ChatGPT 订阅登录", labelEn: "Sign in with ChatGPT", description: "Plus / Pro 订阅额度", descriptionEn: "Plus / Pro subscription" },
+		{ id: "copilot", command: "freehand login copilot", label: "GitHub Copilot 登录", labelEn: "Login GitHub Copilot", description: "复用 Copilot 订阅", descriptionEn: "Use Copilot subscription" },
+		{ id: "anthropic", command: "freehand login anthropic", label: "Anthropic 登录", labelEn: "Login Anthropic" },
+		{ id: "deepseek", command: "freehand login deepseek", label: "DeepSeek 登录", labelEn: "Login DeepSeek" },
+		{ id: "openrouter", command: "freehand login openrouter", label: "OpenRouter 登录", labelEn: "Login OpenRouter" },
+		{ id: "gemini", command: "freehand login gemini", label: "Gemini 登录", labelEn: "Login Gemini" },
+		{ id: "vertex", command: "freehand login vertex", label: "Vertex AI (gcloud)", labelEn: "Vertex AI (gcloud)" },
+		{ id: "bedrock", command: "freehand login bedrock", label: "AWS Bedrock", labelEn: "AWS Bedrock" },
+		{ id: "azure", command: "freehand login azure", label: "Azure OpenAI", labelEn: "Azure OpenAI" },
+	],
+	codex: [
+		{ id: "oauth", command: "codex login", label: "ChatGPT 订阅登录", labelEn: "Sign in with ChatGPT" },
+		{ id: "device", command: "codex login --device-auth", label: "设备码登录", labelEn: "Device code login" },
+		{ id: "apikey", command: "codex login --with-api-key", label: "API Key 登录", labelEn: "Login with API key" },
+	],
+	cline: [
+		{ id: "auth", command: "cline auth", label: "配置服务商认证 (cline auth)", labelEn: "Configure auth (cline auth)" },
+		{ id: "local", command: "cline local", label: "连接本地模型 (Ollama / LM Studio)", labelEn: "Local model (cline local)" },
+	],
+};
 
 function createAccountManagedAdapter(options: {
 	engine: string;
@@ -64,9 +88,9 @@ export function createEngineProviderRegistry(options: {
 	register(
 		createAccountManagedAdapter({
 			engine: "copilot",
-			note: "GitHub Copilot 的模型由 GitHub 订阅账号托管，不支持自定义第三方 API 服务商；可在下方一键打开终端登录或切换 GitHub 账号。",
-			noteEn: "GitHub Copilot models are managed by your GitHub subscription. Use the login button below to sign in or switch accounts.",
-			loginCommand: "copilot",
+			note: "GitHub Copilot 支持 GitHub 账号登录（copilot login），新版 CLI 也原生支持 BYOK（~/.copilot/providers.json 与 Ollama 本地发现）。",
+			noteEn: "GitHub Copilot supports GitHub sign-in (`copilot login`) and native BYOK (`~/.copilot/providers.json` and local Ollama).",
+			loginCommand: "copilot login",
 			loginLabel: "终端登录 GitHub Copilot",
 			loginLabelEn: "Login GitHub Copilot",
 		}),
@@ -74,8 +98,8 @@ export function createEngineProviderRegistry(options: {
 	register(
 		createAccountManagedAdapter({
 			engine: "grok",
-			note: "Grok Build（原 Cursor）的模型由 xAI / Grok 账号（或 XAI_API_KEY）托管；可在下方一键打开终端完成账号登录。",
-			noteEn: "Grok Build (formerly Cursor) models are managed by your xAI / Grok account (or XAI_API_KEY). Use the button below to sign in.",
+			note: "Grok Build 的模型由 xAI / Grok 账号或 XAI_API_KEY 托管，也支持 ~/.grok/config.toml 的 [model.*] 自定义模型；可在下方一键打开终端完成账号登录。",
+			noteEn: "Grok Build models are managed by your xAI / Grok account, XAI_API_KEY, or custom `[model.*]` entries in `~/.grok/config.toml`.",
 			loginCommand: "grok login",
 			loginLabel: "终端登录 Grok Build",
 			loginLabelEn: "Login Grok Build",
@@ -86,6 +110,9 @@ export function createEngineProviderRegistry(options: {
 			engine: "agy",
 			note: "Antigravity 使用 Google 账号体系与内置模型目录，不支持自定义第三方 API 服务商。",
 			noteEn: "Antigravity uses your Google account and built-in model catalog.",
+			loginCommand: "agy login",
+			loginLabel: "终端登录 Antigravity",
+			loginLabelEn: "Login Antigravity",
 		}),
 	);
 
@@ -107,6 +134,8 @@ export function createEngineProviderRegistry(options: {
 				};
 			}
 			const { providers, defaultModel } = await adapter.list();
+			const loginOptions = ENGINE_LOGIN_OPTIONS[engine];
+			const { subscriptions, builtinCatalog } = buildEngineCatalogMetadata(engine, providers);
 			return {
 				engine,
 				editable: adapter.editable,
@@ -116,6 +145,9 @@ export function createEngineProviderRegistry(options: {
 				loginCommand: adapter.loginCommand,
 				loginLabel: adapter.loginLabel,
 				loginLabelEn: adapter.loginLabelEn,
+				...(loginOptions && loginOptions.length > 0 ? { loginOptions } : {}),
+				...(subscriptions.length > 0 ? { subscriptions } : {}),
+				...(builtinCatalog.length > 0 ? { builtinCatalog } : {}),
 				defaultModel,
 				needsReloadOnChange: adapter.needsReloadOnChange === true,
 				providers,

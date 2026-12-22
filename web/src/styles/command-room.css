@@ -9,50 +9,6 @@
 	background: color-mix(in srgb, var(--accent) 18%, var(--bg));
 }
 
-/* ---- 对话流内嵌指挥室入口与子代理卡片 3D 核心头像 ---- */
-.agents-strip-room-btn {
-	margin-left: auto;
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	padding: 2px 8px;
-	border-radius: 6px;
-	border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
-	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
-	color: var(--accent);
-	font-size: 11.5px;
-	font-weight: 500;
-	cursor: pointer;
-	white-space: nowrap;
-	flex: none;
-	transition:
-		background 0.14s ease,
-		border-color 0.14s ease;
-}
-
-.agents-strip-room-btn:hover {
-	background: color-mix(in srgb, var(--accent) 15%, var(--bg));
-	border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
-}
-
-.agents-run-core-avatar {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 26px;
-	height: 26px;
-	padding: 0;
-	border: 1px solid rgba(96, 165, 250, 0.24);
-	border-radius: 8px;
-	background: radial-gradient(circle, #111c38 0%, #060913 100%);
-	cursor: pointer;
-	flex: none;
-}
-
-.agents-run-core-avatar:hover {
-	border-color: rgba(125, 211, 252, 0.65);
-}
-
 /* ---- 右侧分栏「指挥室（Command Room）」大屏 ---- */
 .cmd-room {
 	display: flex;
@@ -722,49 +678,6 @@
 .cmd-project-switch:disabled {
 	cursor: not-allowed;
 	opacity: 0.5;
-}
-
-/* ---- 对话流子代理卡片：中途纠偏（Steer） ---- */
-.agents-run-steer-hint {
-	font-size: 11px;
-	line-height: 1.4;
-	color: var(--accent);
-	background: color-mix(in srgb, var(--accent) 9%, transparent);
-	padding: 2px 7px;
-	border-radius: 6px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.agents-run-steer-btn.is-active {
-	border-color: var(--accent);
-	color: var(--accent);
-	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
-}
-
-.agents-run-steer-bar {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	margin-top: 4px;
-}
-
-.agents-run-steer-input {
-	flex: 1;
-	min-width: 0;
-	padding: 4px 8px;
-	border-radius: 6px;
-	border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-	background: var(--bg);
-	color: var(--text);
-	font-size: 12px;
-	font-family: inherit;
-	outline: none;
-}
-
-.agents-run-steer-input:focus {
-	border-color: var(--accent);
 }
 
 /* ---- 子代理模板表单：外观头像选择器 & SOUL.md 说明 ---- */

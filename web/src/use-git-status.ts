@@ -58,7 +58,10 @@ export function foldStatusToDirs(entries: Record<string, FileStatusEntry>): Map<
  * 界面上也得自己跟上，不必等一轮对话跑完或手点 ↻。`live=false`（例如文件区收起）时不轮。
  */
 export function useGitStatus(root: string | null, revision: string, running: boolean, live = true): GitStatusMap {
-	const [status, setStatus] = useState<GitStatusMap>({ isRepo: false, entries: {} });
+	const [status, setStatus] = useState<{ root: string | null; map: GitStatusMap }>({
+		root: null,
+		map: { isRepo: false, entries: {} },
+	});
 	const [finishedAt, setFinishedAt] = useState(0);
 	// 回合结束（true → false）时记一笔，作为重新拉取的触发条件之一
 	const [wasRunning, setWasRunning] = useState(running);
@@ -71,7 +74,7 @@ export function useGitStatus(root: string | null, revision: string, running: boo
 
 	useEffect(() => {
 		if (!root) {
-			setStatus({ isRepo: false, entries: {} });
+			setStatus({ root: null, map: { isRepo: false, entries: {} } });
 			return;
 		}
 		let cancelled = false;
@@ -83,12 +86,12 @@ export function useGitStatus(root: string | null, revision: string, running: boo
 					// 404 通常是「服务端还在跑旧构建」（这条路由是后加的）：留一条警告，
 					// 否则界面上只是「没有标记」，根本看不出是接口没了。
 					console.warn(`[git status] ${response.status} — 服务端可能还在跑旧版本，重启一次即可`);
-					setStatus({ isRepo: false, entries: {} });
+					setStatus({ root, map: { isRepo: false, entries: {} } });
 					return;
 				}
-				setStatus((await response.json()) as GitStatusMap);
+				setStatus({ root, map: (await response.json()) as GitStatusMap });
 			} catch {
-				if (!cancelled) setStatus({ isRepo: false, entries: {} });
+				if (!cancelled) setStatus({ root, map: { isRepo: false, entries: {} } });
 			}
 		})();
 		return () => {
@@ -96,5 +99,6 @@ export function useGitStatus(root: string | null, revision: string, running: boo
 		};
 	}, [root, revision, finishedAt, pulse]);
 
-	return status;
+	// 切换项目目录后在新目录 status 返回前绝不沿用上一个项目的 isRepo/entries
+	return status.root === root ? status.map : { isRepo: false, entries: {} };
 }

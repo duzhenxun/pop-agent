@@ -190,12 +190,6 @@
 		opacity: 1;
 	}
 
-	/* 运行中的行：行尾只有那颗转圈，既没「⋯」也没时间，整块底板都不画
-	 * （以前得往左让出 24px 去盖时间，现在没东西可盖）。 */
-	.pi-row-wrap-running::after {
-		display: none;
-	}
-
 	/* 正在就地重命名时隐藏行尾的 ⋯ 与渐变底板，避免遮挡输入框 */
 	.pi-row-wrap-editing::after,
 	.pi-row-wrap-editing .pi-more {
@@ -232,15 +226,6 @@
 
 	.pi-more {
 		z-index: 1;
-	}
-
-	/* 运行中的行**不露按钮**：那一格正被「运行中」角标占着，按钮会直接压在字上。
-	   想在这时归档 / 改名：行上右键（同一张菜单，不走这颗按钮）。
-	   优先级高于上面的悬停显示（多一个类），所以只在本条内取消。 */
-	.pi-row-wrap-running:hover .pi-more,
-	.pi-row-wrap-running:focus-within .pi-more {
-		visibility: hidden;
-		opacity: 0;
 	}
 }
 
@@ -280,6 +265,42 @@
 	border-radius: 999px;
 	background: var(--accent);
 	pointer-events: none;
+	transition: opacity 0.16s ease;
+}
+
+/* 当前会话同时处于运行中：淡蓝底 + 细蓝边已明确标出选中态，隐藏左侧静态蓝竖条，
+ * 让行首那颗旋转圆环独立呈现，并配极轻的边框呼吸微光表达「正在工作」。 */
+.pi-row-wrap-running > .pi-row-active:not(.pi-row-selected)::before {
+	opacity: 0;
+}
+
+.pi-row-wrap-running > .pi-row.pi-row-active:not(.pi-row-selected),
+.pi-row-wrap-running > .pi-row.pi-row-active:not(.pi-row-selected):hover,
+.pi-row-wrap-running:focus-within > .pi-row.pi-row-active:not(.pi-row-selected) {
+	animation: pi-active-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes pi-active-breathe {
+	0%,
+	100% {
+		border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 0%, transparent);
+	}
+	50% {
+		border-color: color-mix(in srgb, var(--accent) 54%, transparent);
+		box-shadow:
+			inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent),
+			inset 0 0 10px -4px color-mix(in srgb, var(--accent) 24%, transparent);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pi-row-wrap-running > .pi-row.pi-row-active:not(.pi-row-selected),
+	.pi-row-wrap-running > .pi-row.pi-row-active:not(.pi-row-selected):hover,
+	.pi-row-wrap-running:focus-within > .pi-row.pi-row-active:not(.pi-row-selected) {
+		animation: none;
+		border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+	}
 }
 
 /* ---- 多选（Shift 连选 / Ctrl·⌘ 加减选）----
@@ -299,7 +320,7 @@
 
 /* ---- 运行中的会话行 ----
  * 非当前会话在后台运行时**不再整行高亮蓝底/加左竖条**（否则多条会话同时在跑时看不出
- * 当前究竟在哪个对话里）：只靠行尾的转圈图标标明「后台在跑」，整行高亮专属于当前会话（`.pi-row-active`）。 */
+ * 当前究竟在哪个对话里）：只靠行首的转圈图标标明「后台在跑」，整行高亮专属于当前会话（`.pi-row-active`）。 */
 
 /* 左边竖条与 `.pi-row-active` 同一套几何（两者同时命中时长得一模一样也无所谓） */
 .pi-row-selected::before {
@@ -423,7 +444,8 @@
 	opacity: 0;
 }
 
-.is-mobile-shell .pi-row-wrap-active:not(.pi-row-wrap-running) .pi-more {
+/* 运行中转圈已移至行首，行尾不再冲突：手机当前会话无论是否在跑都保留 ⋯ 菜单入口 */
+.is-mobile-shell .pi-row-wrap-active .pi-more {
 	visibility: visible;
 	opacity: 1;
 }
@@ -508,7 +530,7 @@
 	}
 }
 
-/* 就地改名的输入框：和标题同一行同一字号，看起来像「标题变成了可编辑的」 */
+/* 就地改名的输入框：和标题同一行同一字号（继承 .pi-row 的 --side-session-font-size），编辑时不跳动 */
 .pi-row-title-input {
 	flex: 1 1 auto;
 	min-width: 0;
@@ -521,8 +543,7 @@
 	background: transparent;
 	color: var(--text);
 	font: inherit;
-	font-size: 13px;
-	line-height: 1.2;
-	padding: 0 0 1px;
+	line-height: 1.42;
+	padding: 0;
 	outline: none;
 }

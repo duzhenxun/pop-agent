@@ -162,13 +162,17 @@ export async function handleMessage(socket: ClientSink, raw: string, deps: Handl
 			case "new_chat": {
 				const botId = request.payload?.botId?.trim() || undefined;
 				const groupId = !botId ? request.payload?.groupId?.trim() || undefined : undefined;
+				const model = request.payload?.model?.trim() || undefined;
 				// 临时对话（pi 的 `--no-session`）只在显式要的时候开；Bot / 群会话统一落盘在独立常驻通道
 				const seed = botId
-					? { botId }
+					? { botId, ...(model ? { model } : {}) }
 					: groupId
 						? { groupId }
-						: request.payload?.ephemeral
-							? { ephemeral: true }
+						: request.payload?.ephemeral || model
+							? {
+									...(request.payload?.ephemeral ? { ephemeral: true } : {}),
+									...(model ? { model } : {}),
+								}
 							: undefined;
 				const created = await deps.runtime.newConversation(request.payload?.workspace, deps.clientId, seed);
 				if (created.ok && created.conversationId) {

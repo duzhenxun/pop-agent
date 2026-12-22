@@ -105,7 +105,7 @@ function buildDynamicSystemPrompt(roleLabel: string, tier: CapabilityTierSpec, c
 			? "You have READ-ONLY access. Do NOT modify files or run mutating commands; focus on accurate investigation, analysis, synthesis, or independent review with concrete evidence."
 			: "You have full execution access within the workspace. Deliver concrete, accurate, well-verified outputs and report clearly what you created or changed.";
 	const lines = [
-		`You are acting as the specialist role "${roleLabel}" in an on-demand squad.`,
+		`You are acting as the specialist role "${roleLabel}" as an on-demand subagent.`,
 		guard,
 		"Complete your assigned task thoroughly and return a concise, high-signal report to the lead orchestrator.",
 	];
@@ -194,8 +194,8 @@ export function makeSubagentToolExtension(options: SubagentToolOptions): InlineE
 			const roleParamDesc =
 				lang === "en"
 					? allowPinned
-						? "Concise 1–2 word English specialist role name shown on the squad node (e.g. 'Researcher', 'Planner', 'Analyst', 'Reviewer'; never stuff long topic titles into `role`, put them in `description`), or a user-pinned template ID."
-						: "Concise 1–2 word English specialist role name shown on the squad node (e.g. 'Researcher', 'Planner', 'Analyst', 'Reviewer'; never stuff long topic titles into `role`, put them in `description`)."
+						? "Concise 1–2 word English specialist role name shown on the subagent node (e.g. 'Researcher', 'Planner', 'Analyst', 'Reviewer'; never stuff long topic titles into `role`, put them in `description`), or a user-pinned template ID."
+						: "Concise 1–2 word English specialist role name shown on the subagent node (e.g. 'Researcher', 'Planner', 'Analyst', 'Reviewer'; never stuff long topic titles into `role`, put them in `description`)."
 					: allowPinned
 						? "展示在指挥室节点与卡片上的 2–4 字简洁中文岗位名（如「竞品调研」「方案策划」「数据分析」「前端微调」「质量审校」；禁止用英文 slug、英文职位名或把长业务专题名塞进 `role`，专题放 `description`），或常驻模板 ID。"
 						: "展示在指挥室节点与卡片上的 2–4 字简洁中文岗位名（如「竞品调研」「方案策划」「数据分析」「前端微调」「质量审校」；禁止用英文 slug、英文职位名或把长业务专题名塞进 `role`，专题放 `description`）。";

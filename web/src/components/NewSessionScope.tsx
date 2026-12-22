@@ -7,6 +7,7 @@ import { useGitBranch } from "../use-git-branch.ts";
 import { BranchIcon } from "./BranchIcon.tsx";
 import { FolderIcon, FolderPlusIcon } from "./FolderIcon.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
+import { requestOpenChangedFiles } from "../open-changed-files.ts";
 import { NewProjectDialog } from "./NewProjectDialog.tsx";
 import { ProjectMenuPopover } from "./ProjectMenuPopover.tsx";
 import { WorktreeMenu } from "./WorktreeMenu.tsx";
@@ -395,7 +396,13 @@ export function NewSessionScope({
 			) : null}
 
 			{showBranchChip && branchOpen && branchAnchor ? (
-				<GitBranchMenu anchor={branchAnchor} git={git} align="center" onClose={() => setBranchOpen(false)} />
+				<GitBranchMenu
+					anchor={branchAnchor}
+					git={git}
+					align="center"
+					onClose={() => setBranchOpen(false)}
+					onViewChanges={() => requestOpenChangedFiles(workspace ?? undefined)}
+				/>
 			) : null}
 
 			{/*

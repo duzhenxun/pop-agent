@@ -82,7 +82,7 @@ type DshEngineOptions = {
 	bin?: string;
 	home?: string;
 	/** 新会话优先用的模型路由（`provider/model`），默认挑账号路由 */
-	model?: string | null;
+	model?: string | null | (() => string | null);
 	subagentPolicy?: () => SubagentPolicy;
 	/** 首轮尚未落盘时返回工作台注入到 dsh `--patch` 里的附加系统提示词 */
 	systemPromptFallback?: () => string;
@@ -372,7 +372,8 @@ export function createDshEngine(options: DshEngineOptions = {}): DshEngine {
 			bySession.set(sessionId, canonicalId);
 
 			// 默认模型：优先「账号路由」，否则第一次 prompt 会报 no API key（见 pickDefaultModelValue）
-			const wanted = pickDefaultModelValue(binding.config, options.model);
+			const wantedModel = typeof options.model === "function" ? options.model() : options.model;
+			const wanted = pickDefaultModelValue(binding.config, wantedModel);
 			const current = currentModelId(binding.config);
 			if (wanted && parseModelValue(wanted)) {
 				const wantedId = modelOptions(binding.config).find(

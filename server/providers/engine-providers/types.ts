@@ -28,6 +28,8 @@ export type EngineProviderRecord = {
 	active?: boolean;
 	/** true = 复用目标引擎自带的内置目录协议与端点（如 dsh 的 pi-ai 内置服务商） */
 	useBuiltinCatalog?: boolean;
+	/** true = 来自原生 OAuth / 订阅登录的只读凭据，不在表单里编辑或删除 */
+	readOnly?: boolean;
 	source?: "native" | "profile";
 };
 
@@ -74,6 +76,42 @@ export type PiImportPlan =
 			blockedReasonEn: string;
 	  };
 
+export type EngineLoginOption = {
+	id: string;
+	command: string;
+	label: string;
+	labelEn?: string;
+	description?: string;
+	descriptionEn?: string;
+};
+
+export type EngineSubscriptionEntry = {
+	id: string;
+	name: string;
+	nameEn?: string;
+	command: string;
+	subscription: boolean;
+	connected: boolean;
+	providerId?: string;
+	description?: string;
+	descriptionEn?: string;
+};
+
+export type EngineBuiltinCatalogEntry = {
+	id: string;
+	name: string;
+	api: EngineProviderApi;
+	baseUrl: string;
+	apiKeyEnv?: string;
+	useBuiltinCatalog?: boolean;
+	needsExtraConfig?: boolean;
+	keyless?: boolean;
+	loginCommand?: string;
+	defaultModels?: EngineProviderModel[];
+	badge?: string;
+	badgeEn?: string;
+};
+
 export type EngineProviderConfigSummary = {
 	engine: string;
 	editable: boolean;
@@ -81,10 +119,16 @@ export type EngineProviderConfigSummary = {
 	configPath: string | null;
 	note?: string;
 	noteEn?: string;
-	/** 支持交互登录的终端快捷命令（如 `copilot`、`cursor-agent login`、`kimi login`） */
+	/** 支持交互登录的终端快捷命令（如 `copilot login`、`grok login`、`kimi login`） */
 	loginCommand?: string;
 	loginLabel?: string;
 	loginLabelEn?: string;
+	/** 多登录/接入命令清单（如 FreeHand 的 ChatGPT / Copilot / Vertex / Anthropic / DeepSeek 等） */
+	loginOptions?: EngineLoginOption[];
+	/** 原生订阅 / OAuth / 终端登录渠道（对齐 Pi 的「订阅服务」Tab） */
+	subscriptions?: EngineSubscriptionEntry[];
+	/** 原生内置服务商目录（自动过滤已配置项，对齐 Pi 的「官方内置」Tab） */
+	builtinCatalog?: EngineBuiltinCatalogEntry[];
 	defaultModel: string | null;
 	needsReloadOnChange: boolean;
 	providers: EngineProviderRecord[];

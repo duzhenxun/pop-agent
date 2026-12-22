@@ -30,7 +30,7 @@ export type CatalogModel = {
 	input?: string[];
 	contextWindow?: number;
 	maxTokens?: number;
-	cost?: Record<string, number>;
+	cost?: Record<string, unknown>;
 	/** 分时价格（ADR-0026 D 期）：我们自己的扩展字段，pi 不认、也不会用 */
 	costSchedule?: PriceSegment[];
 	headers?: Record<string, string>;
@@ -95,7 +95,7 @@ export function specToCatalog(spec: {
 	imageInput: boolean;
 	contextWindow: number | null;
 	maxTokens: number | null;
-	cost: Record<string, number> | null;
+	cost: Record<string, unknown> | null;
 	/** 分时价格（ADR-0026 D 期）：写进模型条目，pi 不认这个字段 → 只当我们的扩展 */
 	costSchedule?: PriceSegment[] | null;
 }) {

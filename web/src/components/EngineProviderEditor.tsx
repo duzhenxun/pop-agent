@@ -7,6 +7,7 @@ import {
 	setEngineDefaultModel,
 	testEngineProviderModel,
 	upsertEngineProvider,
+	type EngineBuiltinCatalogEntry,
 	type EngineProviderApi,
 	type EngineProviderConfigSummary,
 	type EngineProviderModel,
@@ -15,6 +16,7 @@ import {
 } from "../engine-providers-api.ts";
 import type { ModelOption } from "../types.ts";
 import { useT } from "../use-language.ts";
+import { useArmed } from "../use-armed.ts";
 import { lookupModelSpec, saveModelSpec } from "../ws.ts";
 
 export type EngineProviderFormHandle = {
@@ -22,50 +24,123 @@ export type EngineProviderFormHandle = {
 	remove: () => Promise<void>;
 };
 
-const API_OPTIONS: Array<{ value: EngineProviderApi; label: string }> = [
+const ALL_API_OPTIONS: Array<{ value: EngineProviderApi; label: string }> = [
 	{ value: "openai-completions", label: "openai-completions" },
 	{ value: "openai-responses", label: "openai-responses" },
 	{ value: "anthropic-messages", label: "anthropic-messages" },
 ];
 
-/** 添加服务商视图：与 Pi 面板一致，提供「从 Pi 一键导入」与「自己输入」两个标签 */
+function apiOptionsForEngine(engine: string): Array<{ value: EngineProviderApi; label: string }> {
+	if (engine === "claude") return [{ value: "anthropic-messages", label: "anthropic-messages" }];
+	if (engine === "codex") return [{ value: "openai-responses", label: "openai-responses" }];
+	if (engine === "goose" || engine === "cline") {
+		return [
+			{ value: "openai-completions", label: "openai-completions" },
+			{ value: "anthropic-messages", label: "anthropic-messages" },
+		];
+	}
+	return ALL_API_OPTIONS;
+}
+
+function isLocalEndpointUrl(raw: string): boolean {
+	try {
+		const host = new URL(raw.trim()).hostname.toLowerCase();
+		return (
+			host === "localhost" ||
+			host === "127.0.0.1" ||
+			host === "::1" ||
+			host.startsWith("192.168.") ||
+			host.startsWith("10.") ||
+			/^172\.(1[6-9]|2\d|3[01])\./.test(host)
+		);
+	} catch {
+		return false;
+	}
+}
+
+export type EngineAddTab = "subscription" | "builtin" | "pi" | "manual";
+
+/**
+ * 添加服务商面板（1:1 复刻 Pi 的 `AddProviderPane` 布局与类名）：
+ * 按当前 Agent 原生实际支持的来源动态展示 Tab：订阅服务 / 官方内置 / 从 Pi 导入 / 自己输入。
+ */
 export function EngineProviderAddView({
 	engine,
 	engineLabel,
 	summary,
 	onUpdated,
 	onReload,
+	onOpenLogin,
+	onPickBuiltin,
+	onPickCustom,
 }: {
 	engine: string;
 	engineLabel: string;
 	summary: EngineProviderConfigSummary;
 	onUpdated: (next: EngineProviderConfigSummary, selectProviderId?: string) => void;
 	onReload: () => Promise<void>;
+	onOpenLogin: (command: string) => void;
+	onPickBuiltin: (entry: EngineBuiltinCatalogEntry) => void;
+	onPickCustom: () => void;
 }) {
 	const t = useT();
-	const [tab, setTab] = useState<"pi" | "manual">("pi");
+	const subscriptions = summary.subscriptions ?? [];
+	const builtinCatalog = summary.editable ? (summary.builtinCatalog ?? []) : [];
+	const initialTab: EngineAddTab =
+		subscriptions.length > 0
+			? "subscription"
+			: builtinCatalog.length > 0
+				? "builtin"
+				: summary.editable
+					? "manual"
+					: "subscription";
+	const [tab, setTab] = useState<EngineAddTab>(initialTab);
 	const [piSources, setPiSources] = useState<PiImportSource[]>([]);
-	const [loadingPi, setLoadingPi] = useState(true);
+	const [loadingPi, setLoadingPi] = useState(summary.editable);
 	const [importingId, setImportingId] = useState<string | null>(null);
 	const [setImportedDefault, setSetImportedDefault] = useState(true);
 	const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-	const formRef = useRef<EngineProviderFormHandle>(null);
 
 	useEffect(() => {
+		setTab(initialTab);
+		setFeedback(null);
+	}, [engine, initialTab]);
+
+	useEffect(() => {
+		if (!summary.editable) {
+			setPiSources([]);
+			setLoadingPi(false);
+			return;
+		}
 		let cancelled = false;
 		setLoadingPi(true);
 		void fetchPiImportSources(engine).then((list) => {
 			if (cancelled) return;
 			setPiSources(list);
 			setLoadingPi(false);
-			if (list.length === 0) setTab("manual");
 		});
 		return () => {
 			cancelled = true;
 		};
-	}, [engine]);
+	}, [engine, summary.editable]);
 
 	const importableCount = piSources.filter((src) => src.importable).length;
+
+	const tabs: Array<{ id: EngineAddTab; label: string; count: number }> = [
+		...(subscriptions.length > 0
+			? [{ id: "subscription" as const, label: t("订阅服务", "Subscriptions"), count: subscriptions.length }]
+			: []),
+		...(builtinCatalog.length > 0
+			? [{ id: "builtin" as const, label: t("官方内置", "Built-in"), count: builtinCatalog.length }]
+			: []),
+		...(summary.editable
+			? [
+					{ id: "pi" as const, label: t("从 Pi 导入", "From Pi"), count: importableCount },
+					{ id: "manual" as const, label: t("自己输入", "Custom"), count: 0 },
+				]
+			: []),
+	];
+	const activeTab: EngineAddTab = tabs.some((item) => item.id === tab) ? tab : (tabs[0]?.id ?? "manual");
 
 	const handleImport = async (source: PiImportSource) => {
 		if (importingId || !source.importable) return;
@@ -94,46 +169,115 @@ export function EngineProviderAddView({
 		if (summary.needsReloadOnChange) await onReload();
 	};
 
+	const subtitleParts = [
+		subscriptions.length > 0 ? t("订阅登录", "subscription") : null,
+		builtinCatalog.length > 0 ? t(`${engineLabel} 目录里的`, `${engineLabel}'s catalog`) : null,
+		summary.editable ? t("从 Pi 导入", "import from Pi") : null,
+		summary.editable ? t("自己填", "your own") : null,
+	].filter(Boolean);
+
 	return (
-		<div className="engine-prov-pane">
-			<div className="engine-prov-tabs-bar">
-				<div className="engine-prov-tabs" role="tablist">
+		<div className="prov-add-pane">
+			<div className="side-panel-head">
+				<strong>{t("添加服务商", "Add a provider")}</strong>
+				<span className="side-panel-count">
+					{t("按来源选一种：", "Pick a source: ")}
+					{subtitleParts.join(" / ")}
+				</span>
+			</div>
+
+			<div className="prov-tabs" role="tablist">
+				{tabs.map((item) => (
 					<button
 						type="button"
 						role="tab"
-						aria-selected={tab === "pi"}
-						className={`engine-prov-tab${tab === "pi" ? " is-on" : ""}`}
-						onClick={() => setTab("pi")}
+						aria-selected={activeTab === item.id}
+						key={item.id}
+						className={`prov-tab${activeTab === item.id ? " prov-tab-on" : ""}`}
+						onClick={() => setTab(item.id)}
 					>
-						{t(`从 Pi 一键导入 ${importableCount}`, `From Pi ${importableCount}`)}
+						{item.label}
+						{item.count > 0 ? ` ${item.count}` : ""}
 					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={tab === "manual"}
-						className={`engine-prov-tab${tab === "manual" ? " is-on" : ""}`}
-						onClick={() => setTab("manual")}
-					>
-						{t("自己输入", "Manual")}
-					</button>
-				</div>
-				{tab === "manual" ? (
-					<button
-						type="button"
-						className="btn btn-tiny btn-primary"
-						onClick={() => void formRef.current?.save()}
-					>
-						{t("保存", "Save")}
-					</button>
-				) : null}
+				))}
 			</div>
 
 			{feedback ? (
 				<div className={`engine-prov-feedback${feedback.ok ? " is-ok" : " is-err"}`}>{feedback.text}</div>
 			) : null}
 
-			{tab === "pi" ? (
-				<div className="engine-prov-pi-list">
+			{activeTab === "subscription" ? (
+				<div className="prov-add-list">
+					{summary.note ? (
+						<div className="side-panel-hint">{t(summary.note, summary.noteEn ?? summary.note)}</div>
+					) : null}
+					{subscriptions.length === 0 ? (
+						<div className="side-panel-hint">
+							{t("该引擎暂未声明可订阅的渠道。", "This engine exposes no subscription channels.")}
+						</div>
+					) : null}
+					{subscriptions.map((entry) => (
+						<button
+							type="button"
+							key={entry.id}
+							className="prov-add-row"
+							title={entry.command}
+							onClick={() => onOpenLogin(entry.command)}
+						>
+							<span className="prov-add-name">{t(entry.name, entry.nameEn ?? entry.name)}</span>
+							<span className={`prov-sub-state${entry.connected ? " prov-sub-state-on" : ""}`}>
+								{entry.connected
+									? t("已登录 · 点开重新登录", "Signed in · click to re-authenticate")
+									: entry.subscription
+										? t(`订阅额度 · 点开登录（${entry.command}）`, `Subscription · run \`${entry.command}\``)
+										: t(`终端向导 · 点开运行（${entry.command}）`, `Terminal setup · run \`${entry.command}\``)}
+							</span>
+						</button>
+					))}
+				</div>
+			) : null}
+
+			{activeTab === "builtin" ? (
+				<div className="prov-add-list">
+					<div className="side-panel-hint">
+						{t(
+							`${engineLabel} 自己的目录里还没配的服务商。点一下就能预填协议与地址（内置目录只需填一把 Key）。`,
+							`Built-in providers for ${engineLabel} not configured yet — click one to prefill and add your API key.`,
+						)}
+					</div>
+					{builtinCatalog.length === 0 ? (
+						<div className="side-panel-hint">{t("目录里的都已经配好了。", "Everything in the catalog is configured.")}</div>
+					) : null}
+					{builtinCatalog.map((entry) => (
+						<button
+							type="button"
+							key={entry.id}
+							className="prov-add-row"
+							title={entry.loginCommand ?? (entry.baseUrl || entry.id)}
+							onClick={() => {
+								if (entry.loginCommand) onOpenLogin(entry.loginCommand);
+								else onPickBuiltin(entry);
+							}}
+						>
+							<span className="prov-add-name">{entry.name}</span>
+							<span className="prov-item-sub">
+								{entry.needsExtraConfig
+									? t("需额外配置", "Needs setup")
+									: entry.keyless
+										? t("本地免密钥", "Local keyless")
+										: entry.badge
+											? t(entry.badge, entry.badgeEn ?? entry.badge)
+											: entry.defaultModels?.length
+												? t(`${entry.defaultModels.length} 个模型`, `${entry.defaultModels.length} models`)
+												: entry.api}
+							</span>
+						</button>
+					))}
+				</div>
+			) : null}
+
+			{activeTab === "pi" ? (
+				<div className="prov-add-list">
 					<div className="engine-prov-pi-bar">
 						<span className="engine-prov-hint">
 							{t(
@@ -155,8 +299,8 @@ export function EngineProviderAddView({
 					) : piSources.length === 0 ? (
 						<div className="side-panel-hint">
 							{t(
-								"Pi 里还没有可导入的自定义 API 服务商，请切换到「自己输入」直接配置。",
-								"No custom API providers found in Pi yet — switch to Manual to add one.",
+								"Pi 里还没有可导入的自定义 API 服务商，请切换到「官方内置」或「自己输入」。",
+								"No custom API providers found in Pi yet — switch to Built-in or Custom.",
 							)}
 						</div>
 					) : (
@@ -215,17 +359,23 @@ export function EngineProviderAddView({
 						))
 					)}
 				</div>
-			) : (
-				<EngineProviderForm
-					formRef={formRef}
-					engine={engine}
-					engineLabel={engineLabel}
-					needsReload={summary.needsReloadOnChange}
-					initial={null}
-					onSaved={(next, savedId) => onUpdated(next, savedId)}
-					onReload={onReload}
-				/>
-			)}
+			) : null}
+
+			{activeTab === "manual" ? (
+				<div className="prov-add-list">
+					<div className="side-panel-hint">
+						{t(
+							"自己填 base url / api 形态 / 模型清单。适合自建网关、局域网里的模型服务。",
+							"Fill in base url, API shape, and model list yourself — ideal for custom gateways or local servers.",
+						)}
+					</div>
+					<div>
+						<button type="button" className="btn btn-tiny" onClick={onPickCustom}>
+							＋ {t("新建自定义服务商", "New custom provider")}
+						</button>
+					</div>
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -242,6 +392,7 @@ export function EngineProviderForm({
 	engineLabel,
 	needsReload,
 	initial,
+	preset,
 	defaultModel,
 	onSaved,
 	onDeleted,
@@ -253,6 +404,7 @@ export function EngineProviderForm({
 	engineLabel: string;
 	needsReload: boolean;
 	initial: EngineProviderRecord | null;
+	preset?: EngineBuiltinCatalogEntry | null;
 	defaultModel?: string | null;
 	onSaved: (next: EngineProviderConfigSummary, savedId: string) => void;
 	onDeleted?: (next: EngineProviderConfigSummary) => void;
@@ -260,16 +412,20 @@ export function EngineProviderForm({
 	onReload: () => Promise<void>;
 }) {
 	const t = useT();
-	const defaultApiForEngine: EngineProviderApi =
-		engine === "claude" ? "anthropic-messages" : engine === "codex" ? "openai-responses" : "openai-completions";
+	const apiOptions = apiOptionsForEngine(engine);
+	const defaultApiForEngine: EngineProviderApi = apiOptions[0]?.value ?? "openai-completions";
+	const seedApi = initial?.api ?? preset?.api;
+	const initialApi: EngineProviderApi =
+		seedApi && apiOptions.some((o) => o.value === seedApi) ? seedApi : defaultApiForEngine;
+	const isBuiltinCatalog = initial?.useBuiltinCatalog === true || preset?.useBuiltinCatalog === true;
 
-	const [id, setId] = useState(initial?.id ?? "");
-	const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
-	const [api, setApi] = useState<EngineProviderApi>(initial?.api ?? defaultApiForEngine);
+	const [id, setId] = useState(initial?.id ?? preset?.id ?? "");
+	const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? preset?.baseUrl ?? "");
+	const [api, setApi] = useState<EngineProviderApi>(initialApi);
 	const [apiKey, setApiKey] = useState("");
-	const [apiKeyEnv, setApiKeyEnv] = useState(initial?.apiKeyEnv ?? "");
+	const [apiKeyEnv, setApiKeyEnv] = useState(initial?.apiKeyEnv ?? preset?.apiKeyEnv ?? "");
 	const [modelRows, setModelRows] = useState<Array<{ id: string; name?: string; on: boolean }>>(() =>
-		(initial?.models ?? []).map((m) => ({ id: m.id, name: m.name, on: true })),
+		(initial?.models ?? preset?.defaultModels ?? []).map((m) => ({ id: m.id, name: m.name, on: true })),
 	);
 	const [manualId, setManualId] = useState("");
 	const [setAsDefault, setSetAsDefault] = useState(!initial || initial.active === true);
@@ -283,25 +439,31 @@ export function EngineProviderForm({
 	const batchAbort = useRef<AbortController | null>(null);
 	const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
 	const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+	const formIdentity = `${engine}:${initial?.id ?? (preset ? `preset:${preset.id}` : "__new__")}`;
+	const prevIdentityRef = useRef(formIdentity);
 
 	useEffect(() => () => batchAbort.current?.abort(), []);
 
+	// 仅在真正切换引擎、服务商或内置预设时重置表单，避免后台刷新 summary 引用冲掉用户未保存的输入
 	useEffect(() => {
-		setId(initial?.id ?? "");
-		setBaseUrl(initial?.baseUrl ?? "");
-		setApi(initial?.api ?? defaultApiForEngine);
+		if (prevIdentityRef.current === formIdentity) return;
+		prevIdentityRef.current = formIdentity;
+		setId(initial?.id ?? preset?.id ?? "");
+		setBaseUrl(initial?.baseUrl ?? preset?.baseUrl ?? "");
+		setApi(initialApi);
 		setApiKey("");
-		setApiKeyEnv(initial?.apiKeyEnv ?? "");
-		setModelRows((initial?.models ?? []).map((m) => ({ id: m.id, name: m.name, on: true })));
+		setApiKeyEnv(initial?.apiKeyEnv ?? preset?.apiKeyEnv ?? "");
+		setModelRows((initial?.models ?? preset?.defaultModels ?? []).map((m) => ({ id: m.id, name: m.name, on: true })));
 		setManualId("");
 		setSetAsDefault(!initial || initial.active === true);
 		setFetchError(null);
 		setFetchedCount(0);
 		setLatency({});
 		setFeedback(null);
-	}, [initial, defaultApiForEngine]);
+	}, [formIdentity, initial, preset, initialApi]);
 
 	const activeRows = modelRows.filter((row) => row.on);
+	const isLocalBase = isLocalEndpointUrl(baseUrl);
 	const showEnvField =
 		engine === "dsh" ||
 		engine === "goose" ||
@@ -360,7 +522,7 @@ export function EngineProviderForm({
 			const known = new Set(current.map((r) => r.id));
 			const added = res.models
 				.filter((m) => !known.has(m.id))
-				.map((m) => ({ id: m.id, name: m.name, on: current.length === 0 }));
+				.map((m) => ({ id: m.id, name: m.name, on: false }));
 			return [...current, ...added];
 		});
 		setFetchedCount(res.models.length);
@@ -425,7 +587,7 @@ export function EngineProviderForm({
 			setFeedback({ ok: false, text: t("请填写 provider 标识（如 deepseek / openrouter）", "Enter a provider ID") });
 			return;
 		}
-		const builtinMode = initial?.useBuiltinCatalog === true && trimmedUrl === "" && models.length === 0;
+		const builtinMode = isBuiltinCatalog;
 		if (!builtinMode && !trimmedUrl) {
 			setFeedback({ ok: false, text: t("请填写 base url", "Enter a base URL") });
 			return;
@@ -438,7 +600,7 @@ export function EngineProviderForm({
 		const res = await upsertEngineProvider(engine, {
 			id: trimmedId,
 			previousId: initial?.id,
-			name: initial?.name ?? trimmedId,
+			name: initial?.name ?? preset?.name ?? trimmedId,
 			api,
 			baseUrl: trimmedUrl,
 			apiKey: apiKey.trim() || undefined,
@@ -466,16 +628,6 @@ export function EngineProviderForm({
 
 	const handleDelete = async () => {
 		if (!initial) return;
-		if (
-			!window.confirm(
-				t(
-					`确定从 ${engineLabel} 原生配置中删除服务商「${initial.id}」吗？`,
-					`Remove provider "${initial.id}" from ${engineLabel} config?`,
-				),
-			)
-		) {
-			return;
-		}
 		setFeedback(null);
 		const res = await deleteEngineProvider(engine, initial.id);
 		if (!res.ok) {
@@ -506,9 +658,46 @@ export function EngineProviderForm({
 
 	useImperativeHandle(formRef, () => ({ save: submit, remove: handleDelete }));
 
+	const keyOnlyBuiltin = Boolean(preset?.useBuiltinCatalog && !initial && !preset.needsExtraConfig);
+
 	return (
 		<div className="side-panel">
-			<label className="side-field">
+			{keyOnlyBuiltin ? (
+				<>
+					<div className="side-panel-hint">
+						{t(
+							`「${preset?.name ?? id}」是 ${engineLabel} 原生内置目录服务商，协议与模型表由引擎自带。直接填入 API Key 保存即可，无需填写 base url 或模型列表。`,
+							`“${preset?.name ?? id}” is a built-in ${engineLabel} catalog provider. Paste an API key and save — no base URL or model list needed.`,
+						)}
+					</div>
+					<label className="side-field">
+						<span>{t("API Key（填一把就能用）", "API Key (just add a key)")}</span>
+						<input
+							type="password"
+							autoComplete="off"
+							value={apiKey}
+							onChange={(event) => setApiKey(event.target.value)}
+							placeholder="sk-…"
+						/>
+					</label>
+					{showEnvField ? (
+						<label className="side-field">
+							<span>{t("环境变量名（可选，留空自动管理）", "Env var name (optional)")}</span>
+							<input
+								className="mono"
+								value={apiKeyEnv}
+								onChange={(event) => setApiKeyEnv(event.target.value)}
+								placeholder="API_KEY"
+							/>
+						</label>
+					) : null}
+					{feedback ? (
+						<div className={feedback.ok ? "side-ok" : "side-panel-hint side-error"}>{feedback.text}</div>
+					) : null}
+				</>
+			) : (
+				<>
+					<label className="side-field">
 				<span>{t("provider（小写，作为服务商标识）", "provider (lowercase identifier)")}</span>
 				<input
 					value={id}
@@ -526,8 +715,12 @@ export function EngineProviderForm({
 			</label>
 			<label className="side-field">
 				<span>{t("api 形态", "API shape")}</span>
-				<select value={api} onChange={(event) => setApi(event.target.value as EngineProviderApi)}>
-					{API_OPTIONS.map((opt) => (
+				<select
+					value={api}
+					disabled={apiOptions.length <= 1}
+					onChange={(event) => setApi(event.target.value as EngineProviderApi)}
+				>
+					{apiOptions.map((opt) => (
 						<option key={opt.value} value={opt.value}>
 							{opt.label}
 						</option>
@@ -542,7 +735,9 @@ export function EngineProviderForm({
 								`（已有 ${initial.keyHint ?? "••••"}，留空即不修改）`,
 								` (saved ${initial.keyHint ?? "••••"} — leave blank to keep)`,
 							)
-						: t("（新增服务商必填）", " (required for new provider)")}
+						: isLocalBase
+							? t("（本地服务可留空）", " (optional for local server)")
+							: t("（新增服务商必填）", " (required for new provider)")}
 				</span>
 				<input
 					type="password"
@@ -714,6 +909,8 @@ export function EngineProviderForm({
 			{feedback ? (
 				<div className={feedback.ok ? "side-ok" : "side-panel-hint side-error"}>{feedback.text}</div>
 			) : null}
+				</>
+			)}
 		</div>
 	);
 }
@@ -766,8 +963,14 @@ export function EngineModelDetailEditor({
 	);
 	const [busy, setBusy] = useState<"save" | "test" | "lookup" | "remove" | "default" | null>(null);
 	const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+	const removeArm = useArmed();
+	const modelIdentity = `${engine}:${provider.id}:${model.id}`;
+	const prevModelIdentityRef = useRef(modelIdentity);
 
+	// 仅在真正切换模型时重置表单，避免快照刷新冲掉正在编辑的内容
 	useEffect(() => {
+		if (prevModelIdentityRef.current === modelIdentity) return;
+		prevModelIdentityRef.current = modelIdentity;
 		setId(model.id);
 		setName(model.name ?? liveModel?.label ?? "");
 		setContextWindow(liveModel?.contextWindow !== undefined ? String(liveModel.contextWindow) : "");
@@ -777,7 +980,7 @@ export function EngineModelDetailEditor({
 		setCacheReadCost(liveModel?.cost?.cacheRead !== undefined ? String(liveModel.cost.cacheRead) : "");
 		setCacheWriteCost(liveModel?.cost?.cacheWrite !== undefined ? String(liveModel.cost.cacheWrite) : "");
 		setFeedback(null);
-	}, [model.id, model.name, liveModel]);
+	}, [modelIdentity, model.id, model.name, liveModel]);
 
 	const isDefault = defaultModel === model.id || defaultModel === `${provider.id}/${model.id}`;
 
@@ -814,6 +1017,7 @@ export function EngineModelDetailEditor({
 			models: nextModels,
 			setAsDefault: isDefault,
 			defaultModelId: isDefault ? trimmedId : undefined,
+			...(provider.useBuiltinCatalog ? { useBuiltinCatalog: true } : {}),
 		});
 		if (!res.ok) {
 			setBusy(null);
@@ -915,9 +1119,6 @@ export function EngineModelDetailEditor({
 			setFeedback({ ok: false, text: t("服务商至少保留 1 个模型；如需清空请直接删除该服务商", "Keep at least 1 model, or delete the provider instead") });
 			return;
 		}
-		if (!window.confirm(t(`确定从「${provider.id}」中移除模型 ${model.id} 吗？`, `Remove model ${model.id} from "${provider.id}"?`))) {
-			return;
-		}
 		setBusy("remove");
 		const nextModels = provider.models.filter((m) => m.id !== model.id);
 		const res = await upsertEngineProvider(engine, {
@@ -959,8 +1160,18 @@ export function EngineModelDetailEditor({
 							{busy === "default" ? t("设置中…", "Setting…") : t("设为默认", "Set default")}
 						</button>
 					) : null}
-					<button type="button" className="btn btn-tiny btn-danger" disabled={busy !== null} onClick={() => void handleRemove()}>
-						{t("移除", "Remove")}
+					<button
+						type="button"
+						className={`btn btn-tiny btn-danger${removeArm.armed ? " proj-menu-item-armed" : ""}`}
+						disabled={busy !== null}
+						title={
+							removeArm.armed
+								? t(`再次点击确认移除模型 ${model.id}`, `Click again to remove ${model.id}`)
+								: t("点击移除（需再点一次确认）", "Click to remove (confirm on second click)")
+						}
+						onClick={() => removeArm.run(() => void handleRemove())}
+					>
+						{removeArm.armed ? t("再点确认", "Confirm?") : t("移除", "Remove")}
 					</button>
 					<button type="button" className="btn btn-tiny" onClick={onClose}>
 						{t("关闭", "Close")}

@@ -166,7 +166,7 @@ function tabTextOf(
 		return {
 			icon: "✦",
 			label: t("指挥室", "Command"),
-			title: t("指挥室：总指挥与小队实时拓扑及角色启停", "Command Room: live orchestrator & squad topology and role toggles"),
+			title: t("指挥室：总指挥与子代理实时拓扑及角色启停", "Command Room: live orchestrator & subagent topology and role toggles"),
 		};
 	}
 	if (item.kind === "tasks") {
@@ -242,8 +242,8 @@ const TOOL_CARDS: { tool: WorkTool; icon: string; zh: string; en: string; hintZh
 		icon: "✦",
 		zh: "指挥室",
 		en: "Command Room",
-		hintZh: "总指挥与小队实时拓扑及角色启停",
-		hintEn: "Live orchestrator & squad topology and role toggles",
+		hintZh: "总指挥与子代理实时拓扑及角色启停",
+		hintEn: "Live orchestrator & subagent topology and role toggles",
 	},
 ];
 

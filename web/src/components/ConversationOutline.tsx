@@ -1,25 +1,31 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { splitHandoff } from "../handoff-block.ts";
+import { parseSystemRelayMessage } from "../system-relay-message.ts";
 import type { UiMessage } from "../types.ts";
 import { tNow, useT } from "../use-language.ts";
 
 type Item = { id: string; index: number; question: string };
 
-/** 从消息列表里抽出所有用户提问，供右侧大纲快速定位 */
+/** 从消息列表里抽出所有用户提问，供右侧大纲快速定位（系统回流消息自动转精简摘要） */
 function buildItems(messages: UiMessage[]): Item[] {
-	const text = (message: UiMessage): string =>
+	const rawTextOf = (message: UiMessage): string =>
 		message.blocks
 			.filter((block) => block.kind === "text")
 			.map((block) => (block.kind === "text" ? block.text : ""))
-			.join(" ")
-			.replace(/\s+/g, " ")
+			.join("\n")
 			.trim();
 	const items: Item[] = [];
 	for (const message of messages) {
 		if (message.role !== "user") continue;
+		const body = splitHandoff(rawTextOf(message)).rest;
+		const relay = !message.steer ? parseSystemRelayMessage(body) : null;
+		const label = relay
+			? `[${tNow(relay.tagZh, relay.tagEn)}] ${tNow(relay.summaryZh, relay.summaryEn)}`
+			: body.replace(/\s+/g, " ").trim().slice(0, 120);
 		items.push({
 			id: message.id,
 			index: items.length + 1,
-			question: text(message).slice(0, 120) || tNow("（空消息）", "(empty message)"),
+			question: label || tNow("（空消息）", "(empty message)"),
 		});
 	}
 	return items;

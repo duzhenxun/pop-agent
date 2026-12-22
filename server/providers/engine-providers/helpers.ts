@@ -189,13 +189,38 @@ export function stripJsonComments(text: string): string {
 export function readJsonObject(filePath: string): Record<string, unknown> {
 	if (!existsSync(filePath)) return {};
 	try {
-		const parsed = JSON.parse(stripJsonComments(readFileSync(filePath, "utf8")));
+		const raw = readFileSync(filePath, "utf8");
+		if (raw.trim() === "") return {};
+		const parsed = JSON.parse(stripJsonComments(raw));
 		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
 			? (parsed as Record<string, unknown>)
 			: {};
 	} catch {
 		return {};
 	}
+}
+
+/**
+ * 严格读取 JSON/JSONC 对象（所有写操作路径专用）：
+ *   - 文件不存在或为空 → 返回 `{}`；
+ *   - 文件存在但语法损坏或根节点不是对象 → 直接抛错，绝不静默返回 `{}` 导致后续覆写清空整份配置。
+ */
+export function readJsonObjectStrict(filePath: string): Record<string, unknown> {
+	if (!existsSync(filePath)) return {};
+	const raw = readFileSync(filePath, "utf8");
+	if (raw.trim() === "") return {};
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stripJsonComments(raw));
+	} catch (error) {
+		throw new Error(
+			`配置文件语法错误，已拒绝覆写：${displayPath(filePath)}（${error instanceof Error ? error.message : String(error)}）`,
+		);
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(`配置文件根节点不是 JSON 对象，已拒绝覆写：${displayPath(filePath)}`);
+	}
+	return parsed as Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,21 +236,46 @@ export function formatTomlValue(value: string | number | boolean): string {
 	return String(value);
 }
 
+/** 剥离引号外的 `# ...` 行尾注释（保留字符串里的 `#` 与转义） */
+function stripInlineCommentOutsideQuotes(raw: string): string {
+	let inQuote = "";
+	let escaped = false;
+	for (let i = 0; i < raw.length; i += 1) {
+		const ch = raw[i]!;
+		if (inQuote) {
+			if (inQuote === '"' && escaped) {
+				escaped = false;
+			} else if (inQuote === '"' && ch === "\\") {
+				escaped = true;
+			} else if (ch === inQuote) {
+				inQuote = "";
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			inQuote = ch;
+			continue;
+		}
+		if (ch === "#") {
+			return raw.slice(0, i).trim();
+		}
+	}
+	return raw.trim();
+}
+
 function unquoteTomlValue(raw: string): string {
-	const trimmed = raw.trim();
-	if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+	const trimmed = stripInlineCommentOutsideQuotes(raw);
+	if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
 		try {
 			return JSON.parse(trimmed) as string;
 		} catch {
 			return trimmed.slice(1, -1);
 		}
 	}
-	if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+	if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
 		return trimmed.slice(1, -1);
 	}
-	// 去掉行尾注释（简单标量）
-	const hash = trimmed.indexOf("#");
-	return (hash >= 0 ? trimmed.slice(0, hash) : trimmed).trim();
+	return trimmed;
 }
 
 function splitTomlHeader(headerText: string): string[] {
@@ -314,9 +364,32 @@ export function upsertTomlTopKey(text: string, key: string, value: string | numb
 	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
 }
 
-/** 删除 TOML 指定的 `[a.b]` section（及该 section 下的直接键值，不碰其它 section） */
-export function removeTomlSection(text: string, targetPath: string[]): string {
+/** 删除 TOML 顶层键值（只匹配第一个 `[section]` 之前的行） */
+export function removeTomlTopKey(text: string, key: string): string {
 	if (!text) return "";
+	const lines = text.split(/\r?\n/);
+	const out: string[] = [];
+	let inSection = false;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("[")) inSection = true;
+		if (!inSection) {
+			const match = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
+			if (match && match[1] === key) continue;
+		}
+		out.push(line);
+	}
+	return `${out.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "")}\n`;
+}
+
+/** 删除 TOML 指定的 `[a.b]` section（默认仅删该段；`includeChildren: true` 时连同 `[a.b.*]` 子表一起删） */
+export function removeTomlSection(
+	text: string,
+	targetPath: string[],
+	options?: { includeChildren?: boolean },
+): string {
+	if (!text) return "";
+	const includeChildren = options?.includeChildren === true;
 	const lines = text.split(/\r?\n/);
 	const out: string[] = [];
 	let skipping = false;
@@ -325,8 +398,10 @@ export function removeTomlSection(text: string, targetPath: string[]): string {
 		const headerMatch = /^\[([^[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
 		if (headerMatch) {
 			const parsedPath = splitTomlHeader(headerMatch[1]!.trim());
-			skipping =
-				parsedPath.length === targetPath.length && parsedPath.every((part, idx) => part === targetPath[idx]);
+			const isMatch = includeChildren
+				? parsedPath.length >= targetPath.length && targetPath.every((part, idx) => parsedPath[idx] === part)
+				: parsedPath.length === targetPath.length && parsedPath.every((part, idx) => parsedPath[idx] === part);
+			skipping = isMatch;
 			if (skipping) continue;
 		}
 		if (!skipping) out.push(line);
@@ -347,36 +422,118 @@ export function upsertTomlSection(
 	return base ? `${base}\n\n${block}\n` : `${block}\n`;
 }
 
+/**
+ * 无损合并一个 TOML `[a.b]` section：只更新/删除 `updates` 中给出的键（值为 `null` 表示删除该键），
+ * 原样保留该段里的其他键（如 `http_headers`、`query_params`、`max_context_size`）以及 `[a.b.*]` 子表。
+ */
+export function mergeTomlSection(
+	text: string,
+	targetPath: string[],
+	updates: Array<[string, string | number | boolean | null]>,
+): string {
+	const headerText = `[${targetPath.map(formatTomlKey).join(".")}]`;
+	const lines = text === "" ? [] : text.split(/\r?\n/);
+	let secStart = -1;
+	let secEnd = lines.length;
+	for (let i = 0; i < lines.length; i += 1) {
+		const trimmed = lines[i]!.trim();
+		const headerMatch = /^\[([^[\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+		if (!headerMatch) continue;
+		if (secStart >= 0) {
+			secEnd = i;
+			break;
+		}
+		const parsedPath = splitTomlHeader(headerMatch[1]!.trim());
+		if (parsedPath.length === targetPath.length && parsedPath.every((part, idx) => parsedPath[idx] === part)) {
+			secStart = i;
+		}
+	}
+	if (secStart < 0) {
+		const entries = updates.filter((pair): pair is [string, string | number | boolean] => pair[1] !== null);
+		return upsertTomlSection(text, targetPath, entries);
+	}
+	const body = lines.slice(secStart + 1, secEnd);
+	const updateMap = new Map(updates);
+	const handled = new Set<string>();
+	const nextBody: string[] = [];
+	for (const line of body) {
+		const trimmed = line.trim();
+		const kvMatch = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*=\s*(.*)$/.exec(trimmed);
+		if (kvMatch) {
+			const k = unquoteTomlValue(kvMatch[1]!);
+			if (updateMap.has(k)) {
+				handled.add(k);
+				const nextVal = updateMap.get(k);
+				if (nextVal !== null && nextVal !== undefined) {
+					nextBody.push(`${formatTomlKey(k)} = ${formatTomlValue(nextVal)}`);
+				}
+				continue;
+			}
+		}
+		nextBody.push(line);
+	}
+	while (nextBody.length > 0 && nextBody[nextBody.length - 1]!.trim() === "") nextBody.pop();
+	for (const [k, v] of updates) {
+		if (handled.has(k) || v === null) continue;
+		nextBody.push(`${formatTomlKey(k)} = ${formatTomlValue(v)}`);
+	}
+	const nextLines = [
+		...lines.slice(0, secStart),
+		headerText,
+		...nextBody,
+		...(secEnd < lines.length ? ["", ...lines.slice(secEnd)] : []),
+	];
+	return `${nextLines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n*$/, "")}\n`;
+}
+
 // ---------------------------------------------------------------------------
 // 轻量无损 YAML 顶层标量读写（用于 Goose 的 config.yaml / secrets.yaml）
 // ---------------------------------------------------------------------------
 
+function matchYamlTopKey(rawLine: string): { key: string; rest: string } | null {
+	if (!rawLine || rawLine.startsWith(" ") || rawLine.startsWith("\t") || rawLine.startsWith("#")) return null;
+	const match = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:\s*(.*)$/.exec(rawLine);
+	if (!match) return null;
+	return { key: unquoteTomlValue(match[1]!), rest: match[2]! };
+}
+
+function isYamlBlockScalarIndicator(rest: string): boolean {
+	const cleaned = stripInlineCommentOutsideQuotes(rest);
+	return /^[|>][+-]?\d*$/.test(cleaned);
+}
+
 export function readYamlTopScalars(text: string): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const rawLine of text.split(/\r?\n/)) {
-		if (!rawLine || rawLine.startsWith(" ") || rawLine.startsWith("\t") || rawLine.startsWith("#")) continue;
-		const match = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(rawLine);
-		if (!match) continue;
-		const key = match[1]!;
-		const val = match[2]!.trim();
-		if (val === "" || val === "|" || val === ">") continue;
-		out[key] = unquoteTomlValue(val);
+		const entry = matchYamlTopKey(rawLine);
+		if (!entry) continue;
+		const cleaned = stripInlineCommentOutsideQuotes(entry.rest);
+		if (cleaned === "" || isYamlBlockScalarIndicator(cleaned)) continue;
+		out[entry.key] = unquoteTomlValue(entry.rest);
 	}
 	return out;
 }
 
 export function upsertYamlTopScalar(text: string, key: string, value: string): string {
 	const lines = text === "" ? [] : text.split(/\r?\n/);
+	const safeKey = /^[A-Za-z0-9_.-]+$/.test(key) ? key : JSON.stringify(key);
 	const safeValue = /^[A-Za-z0-9._/@:-]+$/.test(value) ? value : JSON.stringify(value);
-	const rendered = `${key}: ${safeValue}`;
+	const rendered = `${safeKey}: ${safeValue}`;
 	for (let i = 0; i < lines.length; i += 1) {
-		const raw = lines[i]!;
-		if (raw.startsWith(" ") || raw.startsWith("\t") || raw.startsWith("#")) continue;
-		const match = /^([A-Za-z0-9_.-]+)\s*:/.exec(raw);
-		if (match && match[1] === key) {
-			lines[i] = rendered;
-			return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+		const entry = matchYamlTopKey(lines[i]!);
+		if (!entry || entry.key !== key) continue;
+		// 若原值为块标量或带缩进子块，连同其缩进续行一并替换，避免遗留孤立行破坏 YAML
+		let end = i + 1;
+		while (end < lines.length) {
+			const next = lines[end]!;
+			if (next === "" || next.startsWith(" ") || next.startsWith("\t")) {
+				end += 1;
+				continue;
+			}
+			break;
 		}
+		lines.splice(i, end - i, rendered);
+		return `${lines.join("\n").replace(/\n*$/, "")}\n`;
 	}
 	lines.unshift(rendered);
 	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
@@ -384,10 +541,20 @@ export function upsertYamlTopScalar(text: string, key: string, value: string): s
 
 export function removeYamlTopScalar(text: string, key: string): string {
 	if (!text) return "";
-	const lines = text.split(/\r?\n/).filter((raw) => {
-		if (raw.startsWith(" ") || raw.startsWith("\t") || raw.startsWith("#")) return true;
-		const match = /^([A-Za-z0-9_.-]+)\s*:/.exec(raw);
-		return !(match && match[1] === key);
-	});
-	return `${lines.join("\n").replace(/\n*$/, "")}\n`;
+	const lines = text.split(/\r?\n/);
+	const out: string[] = [];
+	let skippingBlock = false;
+	for (const raw of lines) {
+		if (skippingBlock) {
+			if (raw === "" || raw.startsWith(" ") || raw.startsWith("\t")) continue;
+			skippingBlock = false;
+		}
+		const entry = matchYamlTopKey(raw);
+		if (entry && entry.key === key) {
+			skippingBlock = true;
+			continue;
+		}
+		out.push(raw);
+	}
+	return `${out.join("\n").replace(/\n*$/, "")}\n`;
 }

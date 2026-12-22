@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useAppSelector } from "../store.ts";
+import { setNewSessionModel, useAppSelector } from "../store.ts";
 import type { ChatSurface } from "../chat-surface.ts";
 import type { ModelOption } from "../types.ts";
 import { setModel, setSettings } from "../ws.ts";
@@ -33,8 +33,10 @@ export function ModelChips({
 	const t = useT();
 	// hook 不能条件调用：这一面自己带快照时也照样订阅（代价只是这一片的订阅，不是全量 state）
 	const appSnapshot = useAppSelector((state) => state.snapshot);
-	const newSessionBotId = useAppSelector((state) => state.newSession?.botId ?? null);
-	const newSessionGroupId = useAppSelector((state) => state.newSession?.groupId ?? null);
+	const newSession = useAppSelector((state) => state.newSession);
+	const isNewSessionScreen = !surface && newSession !== null;
+	const newSessionBotId = newSession?.botId ?? null;
+	const newSessionGroupId = newSession?.groupId ?? null;
 	const snapshot = surface ? surface.snapshot : appSnapshot;
 	const activeConvId = snapshot?.active.conversationId ?? null;
 	const activeBotProfile = newSessionBotId
@@ -81,12 +83,51 @@ export function ModelChips({
 		return extModels[botEngineName] ?? [];
 	})();
 	const canSwitchModel = isBotContext ? availableModels.length > 0 : Boolean(snapshot?.engineCapabilities.modelSwitch);
-	// 当前项目 = 当前会话的工作区（新会话还没落盘时退回文件树根）；「项目默认模型」按它存
-	const activeWorkspace =
-		snapshot?.conversations.find((item) => item.id === snapshot.active.conversationId)?.workspace ??
-		snapshot?.files?.root ??
-		"";
+	// 当前项目 = 新会话页优先取新会话选中的工作区；已有会话取当前会话工作区；缺省退回文件树根
+	const activeWorkspace = isNewSessionScreen
+		? (newSession.workspace ?? snapshot?.files?.root ?? "")
+		: (snapshot?.conversations.find((item) => item.id === snapshot.active.conversationId)?.workspace ??
+			snapshot?.files?.root ??
+			"");
 	const defaultModels = snapshot?.settings.defaultModels ?? {};
+	/** 在新会话页按与服务端一致的降级顺位解析「实际会用到的模型」，保证所见即所得 */
+	const resolveNewSessionModel = (): string | null => {
+		if (!isNewSessionScreen) return snapshot?.model ?? null;
+		const availableIds = new Set(availableModels.map((item) => item.id));
+		const pickValid = (id: string | null | undefined): string | null => {
+			const clean = id?.trim();
+			if (!clean) return null;
+			return availableIds.size === 0 || availableIds.has(clean) ? clean : null;
+		};
+		if (newSessionBotId) {
+			return pickValid(newSession.model) ?? pickValid(activeBotProfile?.model) ?? snapshot?.model ?? null;
+		}
+		const explicit = pickValid(newSession.model);
+		if (explicit) return explicit;
+		const projectDefault = activeWorkspace ? pickValid(defaultModels[activeWorkspace]) : null;
+		if (projectDefault) return projectDefault;
+		// 该项目最近一次会话用过的有效模型（与服务端 piOpener.projectModel 口径一致）
+		if (activeWorkspace && snapshot?.piProjects) {
+			let latestAt = -1;
+			let latestModel: string | null = null;
+			for (const project of snapshot.piProjects) {
+				for (const session of project.sessions) {
+					const ws = session.cwd || project.cwd;
+					if (ws !== activeWorkspace || !session.model) continue;
+					if (session.updatedAt > latestAt) {
+						const valid = pickValid(session.model);
+						if (valid) {
+							latestAt = session.updatedAt;
+							latestModel = valid;
+						}
+					}
+				}
+			}
+			if (latestModel) return latestModel;
+		}
+		return pickValid(snapshot?.model) ?? snapshot?.model ?? null;
+	};
+	const displayedModel = isNewSessionScreen ? resolveNewSessionModel() : (snapshot?.model ?? null);
 	/** 点行尾的图钉：把这个模型设成**当前项目的**默认（新会话按它起步） */
 	const setProjectDefault = (modelId: string | null) => {
 		if (!activeWorkspace) return;
@@ -109,13 +150,15 @@ export function ModelChips({
 					models={availableModels}
 					// 面板里停用的模型不在选择器里出现（空白名单 = 全开；enabledModels 仅属于 pi / botEngine）
 					enabledAllowlist={isBotContext || (snapshot.engine ?? "pi") === "pi" ? (snapshot.enabledModels ?? []) : []}
-					current={newSessionBotId ? (activeBotProfile?.model ?? snapshot.model) : snapshot.model}
+					current={displayedModel}
 					defaultModel={defaultModels[activeWorkspace] ?? null}
 					onSetDefault={setProjectDefault}
 					onSwitch={
 						surface
 							? surface.switchModel
-							: (modelId) => setModel(modelId, snapshot?.active.conversationId ?? null)
+							: isNewSessionScreen
+								? (modelId) => setNewSessionModel(modelId)
+								: (modelId) => setModel(modelId, snapshot?.active.conversationId ?? null)
 					}
 				/>
 			) : part !== "thinking" ? (

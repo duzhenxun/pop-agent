@@ -185,9 +185,8 @@ export function SessionRow({
 		const text = titleTextRef.current;
 		if (!box || !text) return;
 		/* 行尾现在只浮出「⋯」那 20px（悬停时间已按用户要求去掉），底板宽 44px；
-		 * 运行中的行不露「⋯」，只需让开那颗转圈（约 24px）。比原来 108px 少得多，
-		 * 于是长标题真正需要滑动的距离也短了 —— 不用再往前推半行。 */
-		const coveredByButtons = running ? 24 : 44;
+		 * 运行中转圈已移至行首，运行中行同样正常露「⋯」与渐变底板。 */
+		const coveredByButtons = 44;
 		const overflow = Math.ceil(text.getBoundingClientRect().width - (box.clientWidth - coveredByButtons));
 		if (overflow <= 0) {
 			box.style.removeProperty("--pi-title-shift");
@@ -275,16 +274,22 @@ export function SessionRow({
 				}}
 				onMouseLeave={hideHint}
 			>
-				<button
-					type="button"
-					className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}${leadingAvatar ? " pi-row-has-avatar" : ""}`}
-					onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
-					/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
-					 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
-					 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
-				>
-					{leadingAvatar ? <span className="pi-row-avatar">{leadingAvatar}</span> : null}
-					{editing ? (
+				{editing ? (
+					/* 就地改名时改用 div 承载输入框，避免 <input> 嵌套在 <button> 内引发空格误触与无障碍违规 */
+					<div
+						className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}${leadingAvatar ? " pi-row-has-avatar" : ""}`}
+					>
+						{running ? (
+							<span
+								className="pi-running"
+								role="img"
+								aria-label={t("这个会话正在运行", "This session is running")}
+								title={t("这个会话正在运行", "This session is running")}
+							>
+								<span className="pi-ring" aria-hidden="true" />
+							</span>
+						) : null}
+						{leadingAvatar ? <span className="pi-row-avatar">{leadingAvatar}</span> : null}
 						<input
 							ref={inputRef}
 							className="pi-row-title pi-row-title-input"
@@ -295,6 +300,7 @@ export function SessionRow({
 							onClick={(event) => event.stopPropagation()}
 							onDoubleClick={(event) => event.stopPropagation()}
 							onKeyDown={(event) => {
+								event.stopPropagation();
 								if (event.key === "Enter") {
 									event.preventDefault();
 									commit();
@@ -305,7 +311,29 @@ export function SessionRow({
 							}}
 							onBlur={commit}
 						/>
-					) : (
+					</div>
+				) : (
+					<button
+						type="button"
+						className={`pi-row${active ? " pi-row-active" : ""}${highlighted ? " pi-row-selected" : ""}${pinned ? " pi-row-pinned" : ""}${leadingAvatar ? " pi-row-has-avatar" : ""}`}
+						onClick={(event) => onSwitch({ shift: event.shiftKey, toggle: event.metaKey || event.ctrlKey })}
+						/* 不再给整行挂原生 `title`（用户 2026-12-08）：浏览器对它有约 1 秒的固定延迟，
+						 * 字色也是系统灰调不了。完整标题与最后修改改由 `SessionRowHint` 那张自己画的卡负责，
+						 * 而且**鼠标一进入就出现**（`onMouseEnter` 直接开，不带计时器）。 */
+					>
+						{running ? (
+							/* 转圈放到标题前面（不写「运行中」文字）：既一眼扫得到哪条在跑，
+							   也不再挤占右侧标题空间。状态同时保留 title + aria-label。 */
+							<span
+								className="pi-running"
+								role="img"
+								aria-label={t("这个会话正在运行", "This session is running")}
+								title={t("这个会话正在运行", "This session is running")}
+							>
+								<span className="pi-ring" aria-hidden="true" />
+							</span>
+						) : null}
+						{leadingAvatar ? <span className="pi-row-avatar">{leadingAvatar}</span> : null}
 						<span
 							ref={titleBoxRef}
 							className="pi-row-title"
@@ -326,28 +354,17 @@ export function SessionRow({
 								{title}
 							</span>
 						</span>
-					)}
-					{running ? (
-						/* 只画转圈，不写「运行中」（用户 2026-10-29）：那三个字要占 30 多 px，
-						   而会话标题才是这一行真正要看的东西 —— 状态交给转圈 + 悬浮提示。 */
-						<span
-							className="pi-running"
-							role="img"
-							aria-label={t("这个会话正在运行", "This session is running")}
-							title={t("这个会话正在运行", "This session is running")}
-						>
-							<span className="pi-ring" aria-hidden="true" />
-						</span>
-					) : unseen ? (
-						// 在跑的时候不画圆点（「跑完了」才有意义）；重新开跑时 session-unseen 也会把标记抹掉
-						<span
-							className="pi-unseen"
-							role="img"
-							aria-label={t("已跑完，还没看", "Finished, not reviewed")}
-							title={t("跑完了、你还没看（点开这条会话就消失）", "Finished and not reviewed — open it to clear")}
-						/>
-					) : null}
-				</button>
+						{!running && unseen ? (
+							// 在跑的时候不画圆点（「跑完了」才有意义）；重新开跑时 session-unseen 也会把标记抹掉
+							<span
+								className="pi-unseen"
+								role="img"
+								aria-label={t("已跑完，还没看", "Finished, not reviewed")}
+								title={t("跑完了、你还没看（点开这条会话就消失）", "Finished and not reviewed — open it to clear")}
+							/>
+						) : null}
+					</button>
+				)}
 				<button
 					type="button"
 					className="pi-more"

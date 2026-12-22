@@ -388,7 +388,7 @@ export type EnginePort = {
 	/** 当前思考强度；不支持时为 null */
 	getThinkingLevel?(sessionId?: string): Promise<string | null>;
 	/** 重新加载模型表（ADR-0025 §4）：改完 provider / 模型配置后调用，免得重启 */
-	reloadModels?(): Promise<void>;
+	reloadModels?(options?: { allowNetwork?: boolean }): Promise<void>;
 	/** 设置思考强度；返回 false = 这个档位该模型不支持 */
 	setThinkingLevel?(sessionId: string, level: string): Promise<boolean>;
 	/**
@@ -505,4 +505,6 @@ export type ProviderAuthPort = {
 	/** 登录成功即把凭据写进引擎自己的 auth.json，并重载模型表 */
 	login(providerId: string, interaction: ProviderAuthInteraction): Promise<void>;
 	logout(providerId: string): Promise<void>;
+	/** 主动联网刷新引擎自己的远端模型目录（对应 pi 的 ModelRuntime.refresh({ allowNetwork: true })） */
+	refresh?(): Promise<void>;
 };

@@ -88,7 +88,7 @@ export function createBuiltinEngineRegistry(options: {
 		client: DshClient;
 		bin?: string;
 		home?: string | null;
-		model?: string | null;
+		model?: string | null | (() => string | null);
 		systemPromptFallback?: () => string;
 		description?: string;
 	};

@@ -120,7 +120,7 @@ import { createDeviceTokenStore } from "./http/device-tokens.js";
 import { createWebSessionStore, extractClientTraits } from "./http/web-sessions.js";
 import { BRAND_NAME } from "./brand.js";
 import { registerLiveRoutes, type Sink } from "./http/live-routes.js";
-import { clientContextMiddleware, currentClientId } from "./http/client-context.js";
+import { clientContextMiddleware, currentClientId, runWithClientId } from "./http/client-context.js";
 import { registerClientLogRoutes } from "./http/client-log-routes.js";
 import { registerVoiceSettingsRoutes } from "./http/voice-settings-routes.js";
 import { registerSettingsRoutes } from "./http/settings-routes.js";
@@ -920,7 +920,8 @@ async function dispatchRequest(socket: ClientSink, raw: string, clientId?: strin
 			flush: (now) => runtimePool.flushForClient(clientId, now),
 		},
 		logger,
-		runProviderRequest: (request, respond) => runProviderRequest(request, (result) => respond(result)),
+		runProviderRequest: (request, respond) =>
+			runWithClientId(clientId, () => runProviderRequest(request, (result) => respond(result))),
 	});
 }
 
@@ -1469,8 +1470,8 @@ const auxRoutes = registerAuxRoutes(app, {
 	searchSessions: (query, searchOptions) => activeRuntime().searchSessions(query, searchOptions),
 	pushStore,
 	mobilePushStore,
-	// 订阅服务（OAuth）：按当前激活引擎动态取；引擎没有这个能力时界面上那一块不画
-	providerAuth: () => engineCatalog.get(activeRuntime().state().engine)?.engine.providerAuth,
+	// 订阅服务（OAuth）：优先按请求显式传入的 engine 定位，避免多标签跨引擎（如另一标签开着 agy）串线 501
+	providerAuth: (engine?: string) => engineCatalog.get(engine || activeRuntime().state().engine)?.engine.providerAuth,
 	// 模型测速（模型面板的「测速」按钮）：交给当前请求对应引擎开一次性会话跑 ping
 	probeModel: (modelId) => activeRuntime().probeModel(modelId),
 	// 提示词模板的「AI 生成」：当前引擎跑一次一次性问答（标准提示词的系统提示词在服务端）
@@ -1499,10 +1500,22 @@ const auxRoutes = registerAuxRoutes(app, {
 	mcpMarket: createMcpMarket({ dataDir: config.dataDir }),
 	notify: (text, level) => activeRuntime().notify(text, level),
 	log: (message, meta) => logger.info(message, meta),
-	onChange: async () => {
-		const rt = activeRuntime();
+	onChange: async (engine?: string) => {
+		const rt = engine
+			? (runtimePool.all().find((item) => item.state().engine === engine) ??
+				(await runtimePool.readyEngine(engine).catch(() => null)) ??
+				activeRuntime())
+			: activeRuntime();
+		const targetEngine = rt.state().engine;
 		await rt.reloadModels();
-		await runProviderRequest({ type: "list_providers" }, () => {});
+		const live = rt.state();
+		live.providers = await providerStore.list(
+			await providerPool({
+				models: live.models,
+				catalog: () => engineCatalogProvidersFor(targetEngine),
+			}),
+		);
+		live.enabledModels = targetEngine === "pi" ? await enabledStore.read() : [];
 		rt.pushSnapshot();
 	},
 	onModelSpecsChange: () => runtimePool.refreshAllModelSpecs(),

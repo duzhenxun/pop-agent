@@ -14,7 +14,9 @@
  *      - 子代理卡片复用 `acp-subagents.ts`；
  *      - `pop-canvas` / `app_settings` / `background_task` MCP 自动通过 `session/new.mcpServers` 注入。
  */
-import { basename } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import type { MessageBlock, PiProject, PiSessionSummary, ToolBlock, UiMessage } from "../protocol.js";
 import { sanitizeHistoricalActions } from "../markers/actions.js";
 import type { SubagentPolicy } from "../subagents/policy.js";
@@ -24,6 +26,7 @@ import { missingEngineMessage } from "./engine-specs.js";
 import {
 	currentModelId as configCurrentModelId,
 	currentThinkingLevel,
+	flattenChoices,
 	hasUsableToolFacts,
 	isFinalToolStatus,
 	modelOptions as configModelOptions,
@@ -161,6 +164,67 @@ function parseProviderAndModel(spec: GenericAcpAgentSpec, rawId: string | null):
 	return { provider: spec.key, model: trimmed };
 }
 
+function providerConfigOption(config: OpencodeConfigOption[]): OpencodeConfigOption | undefined {
+	return config.find((item) => item.id === "provider" || item.category === "_provider");
+}
+
+function activeProviderIdOf(config: OpencodeConfigOption[]): string | null {
+	const value = providerConfigOption(config)?.currentValue?.trim();
+	return value ? value : null;
+}
+
+function qualifyModelId(providerId: string | null, rawId: string): string {
+	const trimmed = rawId.trim();
+	if (!trimmed) return trimmed;
+	if (!providerId || trimmed.includes("/")) return trimmed;
+	return `${providerId}/${trimmed}`;
+}
+
+/** 读取 Goose 原生 custom_providers/*.json，把所有已配置的自定义厂商及模型合并到会话可选列表 */
+function readGooseCustomProviderModels(home?: string): EngineModelInfo[] {
+	const xdg = !home ? process.env.XDG_CONFIG_HOME?.trim() : "";
+	const customDir = xdg
+		? join(xdg, "goose", "custom_providers")
+		: join(home ?? homedir(), ".config", "goose", "custom_providers");
+	if (!existsSync(customDir)) return [];
+	const out: EngineModelInfo[] = [];
+	const seen = new Set<string>();
+	let files: string[];
+	try {
+		files = readdirSync(customDir).sort();
+	} catch {
+		return [];
+	}
+	for (const name of files) {
+		if (!name.endsWith(".json")) continue;
+		try {
+			const doc = JSON.parse(readFileSync(join(customDir, name), "utf8")) as {
+				name?: unknown;
+				models?: unknown;
+			};
+			const provId =
+				typeof doc.name === "string" && doc.name.trim() !== ""
+					? doc.name.trim()
+					: name.replace(/\.json$/, "");
+			if (!provId || !Array.isArray(doc.models)) continue;
+			for (const entry of doc.models) {
+				const modelName =
+					entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string"
+						? (entry as { name: string }).name.trim()
+						: "";
+				if (!modelName) continue;
+				const fullId = modelName.includes("/") ? modelName : `${provId}/${modelName}`;
+				if (seen.has(fullId)) continue;
+				seen.add(fullId);
+				out.push({ id: fullId, label: modelName });
+			}
+		} catch {
+			// 忽略损坏的自定义文件
+		}
+	}
+	return out;
+}
+
 function friendlyAcpError(spec: GenericAcpAgentSpec, error: unknown): string {
 	const raw = error instanceof Error ? error.message : String(error);
 	if (/ENOENT|spawn .* ENOENT/i.test(raw)) {
@@ -263,8 +327,11 @@ export function createGenericAcpEngine(
 	};
 
 	const activeModelIdOf = (conversationId?: string): string | null => {
-		const fromAcp = configCurrentModelId(anyConfig(conversationId)) ?? anyLegacyModels(conversationId)?.currentModelId ?? null;
-		if (fromAcp) return fromAcp;
+		const cfg = anyConfig(conversationId);
+		const fromCfg = configCurrentModelId(cfg);
+		if (fromCfg) return qualifyModelId(activeProviderIdOf(cfg), fromCfg);
+		const fromLegacy = anyLegacyModels(conversationId)?.currentModelId ?? null;
+		if (fromLegacy) return fromLegacy;
 		if (!nativeModels) return null;
 		const binding = conversationId ? bindingOf(conversationId) : undefined;
 		return nativeModels.currentModelId(binding?.engineSessionId);
@@ -611,9 +678,28 @@ export function createGenericAcpEngine(
 
 	const switchModelInternal = async (sessionId: string, modelId: string): Promise<boolean> => {
 		const cfg = anyConfig(sessionId);
+		const modelCfgId = cfg.find((item) => item.category === "model" || item.id === "model")?.id ?? "model";
+		const provOpt = providerConfigOption(cfg);
+		const slash = modelId.indexOf("/");
+		if (provOpt && slash > 0 && slash < modelId.length - 1) {
+			const targetProv = modelId.slice(0, slash).trim();
+			const targetBare = modelId.slice(slash + 1).trim();
+			const curProv = provOpt.currentValue?.trim() ?? "";
+			const provChoices = flattenChoices(provOpt);
+			const canSwitchProv = targetProv === curProv || provChoices.some((c) => c.value === targetProv);
+			if (canSwitchProv) {
+				if (targetProv !== curProv) {
+					const okProv = await setConfigOption(sessionId, provOpt.id, targetProv);
+					if (!okProv) return false;
+				}
+				const cfgAfter = anyConfig(sessionId);
+				const nextModelCfgId = cfgAfter.find((item) => item.category === "model" || item.id === "model")?.id ?? modelCfgId;
+				const bareVal = configModelValueFor(cfgAfter, targetBare) ?? targetBare;
+				return setConfigOption(sessionId, nextModelCfgId, bareVal);
+			}
+		}
 		const cfgVal = configModelValueFor(cfg, modelId);
 		if (cfgVal) {
-			const modelCfgId = cfg.find((item) => item.category === "model" || item.id === "model")?.id ?? "model";
 			return setConfigOption(sessionId, modelCfgId, cfgVal);
 		}
 		const legacy = anyLegacyModels(sessionId);
@@ -673,6 +759,11 @@ export function createGenericAcpEngine(
 		},
 
 		async reloadModels() {
+			for (const binding of bindings.values()) {
+				binding.live = false;
+				binding.config = [];
+				binding.legacyModels = null;
+			}
 			lastConfig = [];
 			lastLegacyModels = null;
 			catalogProbed = false;
@@ -832,6 +923,8 @@ export function createGenericAcpEngine(
 			active.clear();
 			toolFacts.clear();
 			replayCaptures.clear();
+			lastConfig = [];
+			lastLegacyModels = null;
 			catalogProbed = false;
 			subagents.dispose?.();
 			client.close();
@@ -842,10 +935,30 @@ export function createGenericAcpEngine(
 		},
 
 		async listModels(sessionId): Promise<EngineModelInfo[]> {
-			const fromConfig = configModelOptions(anyConfig(sessionId));
-			if (fromConfig.length > 0) return fromConfig;
+			const cfg = anyConfig(sessionId);
+			const activeProv = activeProviderIdOf(cfg);
+			const fromConfig = configModelOptions(cfg).map((item) => ({
+				...item,
+				id: qualifyModelId(activeProv, item.id),
+			}));
+			if (fromConfig.length > 0) {
+				if (spec.key === "goose") {
+					const seen = new Set(fromConfig.map((m) => m.id));
+					for (const extra of readGooseCustomProviderModels()) {
+						if (!seen.has(extra.id)) {
+							seen.add(extra.id);
+							fromConfig.push(extra);
+						}
+					}
+				}
+				return fromConfig;
+			}
 			const fromLegacy = legacyModelOptions(anyLegacyModels(sessionId));
 			if (fromLegacy.length > 0) return fromLegacy;
+			if (spec.key === "goose") {
+				const custom = readGooseCustomProviderModels();
+				if (custom.length > 0) return custom;
+			}
 			if (nativeModels) {
 				const binding = sessionId ? bindingOf(sessionId) : undefined;
 				return nativeModels.listModels(binding?.engineSessionId);

@@ -41,7 +41,7 @@ export function registerAuxRoutes(
 	app: Express,
 	options: {
 		providerStore: ProviderStore;
-		onChange: () => void | Promise<void>;
+		onChange: (engine?: string) => void | Promise<void>;
 		/** 非 pi 模型规格覆写变更后刷新快照（不触发引擎重连） */
 		onModelSpecsChange?: () => void | Promise<void>;
 		/** 查询当前引擎账户额度（agy 支持 `agy usage --json`） */
@@ -69,8 +69,8 @@ export function registerAuxRoutes(
 		) => Promise<import("../session/session-search.js").SessionSearchResponse>;
 		pushStore: PushStore;
 		mobilePushStore?: MobilePushStore;
-		/** 订阅服务（OAuth）：按当前激活引擎动态取；引擎不实现时返回 undefined，界面上那一块自然不出现 */
-		providerAuth?: ProviderAuthPort | (() => ProviderAuthPort | undefined);
+		/** 订阅服务（OAuth）：按请求指定的引擎或当前激活引擎动态取；引擎不实现时返回 undefined */
+		providerAuth?: ProviderAuthPort | ((engine?: string) => ProviderAuthPort | undefined);
 		/**
 		 * 插件 / MCP：**按当前引擎**取后端（pi / codex / claude / opencode / dsh 各一份）。
 		 * 以前这里是一个固定的 pi store —— 切到 codex 之后面板还在读写 pi 的配置。
@@ -191,8 +191,8 @@ export function registerAuxRoutes(
 		providerAuth: options.providerAuth,
 		notify: options.notify,
 		log: options.log,
-		refresh: async () => {
-			await options.onChange();
+		refresh: async (engine?: string) => {
+			await options.onChange(engine);
 		},
 	});
 	// 「填入模型信息」与导入共用一份 models.dev 缓存（10 分钟），不各拉一次

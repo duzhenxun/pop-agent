@@ -63,7 +63,7 @@ function BranchIcon() {
 }
 
 /** git 分支标签：放在项目下拉框右边，点开是分支菜单；不是仓库时不渲染 */
-export function GitBranchTag({ git }: { git: GitBranchControl }) {
+export function GitBranchTag({ git, onViewChanges }: { git: GitBranchControl; onViewChanges?: () => void }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -97,7 +97,9 @@ export function GitBranchTag({ git }: { git: GitBranchControl }) {
 				{/* 文字必须自带一层：.files-branch 是 flex，text-overflow 对匿名文本项不生效（会硬切半个字） */}
 				<span className="files-branch-name">{name}</span>
 			</button>
-			{open && anchor ? <GitBranchMenu anchor={anchor} git={git} onClose={() => setOpen(false)} /> : null}
+			{open && anchor ? (
+				<GitBranchMenu anchor={anchor} git={git} onClose={() => setOpen(false)} onViewChanges={onViewChanges} />
+			) : null}
 		</>
 	);
 }

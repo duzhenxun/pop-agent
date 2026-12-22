@@ -1181,6 +1181,8 @@ export type NewChatRequest = {
 	type: "new_chat";
 	payload?: {
 		workspace?: string;
+		/** 用户在新会话界面显式选中的模型（优先级高于项目默认模型与项目历史模型） */
+		model?: string;
 		/** 开一条临时会话（内存里跑、不落盘）；引擎不支持时服务端退回普通会话并提示 */
 		ephemeral?: boolean;
 		/** 新建会话是否直接开启「纯粹总指挥（指挥模式）」 */

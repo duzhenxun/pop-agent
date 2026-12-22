@@ -829,8 +829,8 @@
 	 * `overflow: hidden` 必须留着：不然长标题会把整行撑宽、侧栏冒出横向滚动条。 */
 	text-overflow: clip;
 	white-space: nowrap;
-	mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 22px)), transparent 100%);
-	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 22px)), transparent 100%);
+	mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 14px)), transparent 100%);
+	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--pi-row-fade, 14px)), transparent 100%);
 	/* 平时就足够清晰扎实，不再发浅发灰；置顶与当前选中仍逐级提亮保持层次 */
 	color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
 	/* 字号继承 .pi-row 的 --side-session-font-size，不在这里再写一份 */
@@ -1019,10 +1019,10 @@
 	overscroll-behavior: contain;
 }
 
-/* 置顶行右侧要给「⋯」留位（置顶行没有归档按钮，鼠标移上去只有一枚 ⋯）：
- * 不留的话行尾的时间会跟它叠在一起。 */
+/* 置顶行右侧不再预留 22px（行尾时间已移除、「⋯」改为悬停时绝对定位盖上），
+ * 把这段宽度完整还给会话标题。 */
 .pin-group .pi-row {
-	padding-right: 22px;
+	padding-right: 7px;
 }
 
 /* ---- 侧栏底部：**不再有「收起这一栏」那颗小方块**（2026-10-28 用户：「这里这个不要呀」）----

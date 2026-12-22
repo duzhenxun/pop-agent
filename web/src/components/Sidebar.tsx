@@ -187,7 +187,7 @@ function SidebarInner({
 		SESSIONS_PER_PROJECT_MIN,
 		SESSIONS_PER_PROJECT_MAX,
 	);
-	// 左侧栏 Bots 区块显隐：设置 → 界面 → 左侧栏可切换（默认显示）
+	// 左侧栏 Bots 区块显隐：设置 → 界面 → 左侧栏可切换（默认不显示）
 	const [showSidebarBots] = useStoredBool(SIDEBAR_BOTS_KEY, SIDEBAR_BOTS_DEFAULT);
 	// 跑完了、还没点开看过的会话（会话行 / 项目行上的小蓝点）
 	const unseen = useUnseenMarks();
@@ -1486,11 +1486,9 @@ function SidebarInner({
 					 * 否则你以为这项目闲着。展开的时候每行自己会显示，项目行不用再重复一遍。
 					 * 项目行上只画那颗转圈，不带「运行中」三个字（见下面那段）。
 					 */
-					const projectRunning = project.sessions.some((session) => runningIds.includes(session.id));
-					// 同上：「跑完了、你还没看」的会话也要能从这个折叠着的项目行上看出来
-					const projectUnseen = project.sessions.filter(
-						(session) => unseen[session.id] !== undefined && !sessionPrefs.archived.includes(session.id),
-					);
+					const projectRunning = visibleSessions.some((session) => runningIds.includes(session.id));
+					// 同上：「跑完了、你还没看」的会话也要能从这个折叠着的项目行上看出来（只看展开后真能看到的会话，排除已置顶/已归档）
+					const projectUnseen = visibleSessions.filter((session) => unseen[session.id] !== undefined);
 					void knownWorkspaces;
 					return (
 						<>
@@ -1635,9 +1633,8 @@ function SidebarInner({
 										}
 										// 正在改名时点这一行不要展开/收起（否则输入框会被卸载）
 										if (renaming?.cwd === project.cwd) event.preventDefault();
-										// 点一下项目行 = 我看到了它底下的东西：项目行上的圆点就抹掉
-										// （「一旦点击后圆点就消失」——圆点自己不是按钮，点击落在这一行上）
-										clearUnseenMany(project.sessions.map((session) => session.id));
+										// 点一下项目行 = 我看到了它底下的东西：只清该项目可见会话的未读圆点，不动已单独置顶的会话
+										clearUnseenMany(visibleSessions.map((session) => session.id));
 									}}
 								>
 									<ProjectFolderIcon open={projectOpen} />
@@ -1653,16 +1650,8 @@ function SidebarInner({
 										<span className="proj-name">{name}</span>
 									)}
 									{/*
-									 * 项目行尾巴上的指示器：**两格固定**（① 在跑 / 未读 ② 已置顶）。
-									 *
-									 * 为什么要补空占位：以前是「有什么就摆什么」—— 有 📌 的行会多占一格，
-									 * 于是那颗转圈被往左挤一截，跟没置顶的行**对不齐**（用户 2026-11-04 报的
-									 * 「置顶的转圈圈怎么还不齐」）。现在只要这一行有任何一个指示器，
-									 * 两格都占上，缺的那格留空；一格都不需要时整组不渲染（名字能多显示几个字）。
-									 *
-									 * 折叠时把「在跑」顶到项目行上，而且**只留那颗转圈**（用户 2026-10-29：
-									 * 「运行中」几个字去掉）：项目名本来就长，再跟三个字进去会把名字挤没；
-									 * 转圈 + 悬浮提示已经够说清楚。
+									 * 项目行尾巴上的指示器：保留行首文件夹图标不动，折叠时在项目名后面按需显示
+									 * 在跑转圈 / 未读蓝点与已置顶 📌，不再额外占空槽浪费项目名宽度。
 									 */}
 									{(() => {
 										const showRunning = !projectOpen && projectRunning;
@@ -1693,16 +1682,12 @@ function SidebarInner({
 															`${projectUnseen.length} session(s) finished and unreviewed (click the project to clear)`,
 														)}
 													/>
-												) : (
-													<span className="proj-ind-slot" aria-hidden="true" />
-												)}
+												) : null}
 												{showPin ? (
 													<span className="proj-pin" title={t("已置顶")} aria-label={t("已置顶")}>
 														📌
 													</span>
-												) : (
-													<span className="proj-ind-slot" aria-hidden="true" />
-												)}
+												) : null}
 											</>
 										);
 									})()}

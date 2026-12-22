@@ -484,7 +484,7 @@ export const EN: Record<string, string> = {
 	"流程，凭据写进": "flow — credentials are written into",
 	不在: "are not",
 
-	// ---- 统一术语（引擎 / 角色 / 小队）新增键，旧键保留兼容 ----
+	// ---- 统一术语（引擎 / 角色 / 子代理）新增键，旧键保留兼容 ----
 	引擎: "Engine",
 	可用引擎: "Enabled Engines",
 	执行引擎: "Engine",
@@ -494,24 +494,36 @@ export const EN: Record<string, string> = {
 	打开角色面板: "Open Roles panel",
 	直聊: "Chat",
 	显示在左侧直聊: "Show in sidebar",
-	允许小队委派: "Allow in squad",
-	启用小队协作: "Enable Squad",
+	允许作为子代理委派: "Allow as subagent",
+	允许小队委派: "Allow as subagent",
+	启用子代理: "Enable Subagents",
+	启用小队协作: "Enable Subagents",
 	允许复用已存角色: "Reuse saved roles",
-	小队: "Squad",
-	小队队员: "Squad members",
-	队员: "Squad member",
-	正在派出队员: "Starting a squad member",
-	已派出队员: "Started a squad member",
-	小队委派: "Squad delegation",
-	启动小队委派失败: "Failed to start squad delegation",
+	小队: "Subagents",
+	小队队员: "Subagents",
+	队员: "Subagent",
+	正在派出子代理: "Starting a subagent",
+	已派出子代理: "Started a subagent",
+	正在派出队员: "Starting a subagent",
+	已派出队员: "Started a subagent",
+	子代理委派: "Subagent delegation",
+	小队委派: "Subagent delegation",
+	启动子代理委派失败: "Failed to start subagent delegation",
+	启动小队委派失败: "Failed to start subagent delegation",
+	"关掉之后子代理委派工具不再暴露给模型（已存角色保留）":
+		"When off, subagent delegation tools are hidden from the model (saved roles are kept)",
 	"关掉之后小队委派工具不再暴露给模型（已存角色保留）":
-		"When off, squad delegation tools are hidden from the model (saved roles are kept)",
-	"最多同时运行几个小队队员，超出的排队": "Max squad members running at once; the rest queue",
+		"When off, subagent delegation tools are hidden from the model (saved roles are kept)",
+	"最多同时运行几个子代理，超出的排队": "Max subagents running at once; the rest queue",
+	"最多同时运行几个小队队员，超出的排队": "Max subagents running at once; the rest queue",
 	"删除这个角色（内置角色可另存同名用户文件后再删，以恢复默认）":
 		"Delete this role (a built-in role can be restored by deleting the user file with the same name)",
 	"内置角色：保存会生成一个同名用户文件（可再改回来）":
 		"Built-in role: saving creates a user file with the same name (you can revert later)",
+	"指挥室：总指挥与子代理实时拓扑及角色启停":
+		"Command Room: live orchestrator & subagent topology and role toggles",
 	"指挥室：总指挥与小队实时拓扑及角色启停":
-		"Command Room: live orchestrator & squad topology and role toggles",
-	"总指挥与小队实时拓扑及角色启停": "Live orchestrator & squad topology and role toggles",
+		"Command Room: live orchestrator & subagent topology and role toggles",
+	"总指挥与子代理实时拓扑及角色启停": "Live orchestrator & subagent topology and role toggles",
+	"总指挥与小队实时拓扑及角色启停": "Live orchestrator & subagent topology and role toggles",
 };

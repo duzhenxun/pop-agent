@@ -71,6 +71,8 @@ type ConversationFactory = {
 export type ConversationSeed = {
 	/** 临时会话：只在内存里跑、不落盘，之后可以「保存为正式对话」 */
 	ephemeral?: boolean;
+	/** 用户在新会话界面显式选中的模型（优先级高于项目默认模型与项目历史模型） */
+	model?: string;
 	/** 归属常驻 Bot（路由到独立常驻 botEngine，按 Bot 策略选目录/模型/思考深度） */
 	botId?: string;
 	/** 归属多 Bot 群聊（落盘独立共享时间线） */
@@ -94,6 +96,8 @@ export function createConversationFactory(options: {
 		activeId: string | null;
 		/** 界面上当前选中的模型（新会话要沿用它，否则选择器显示的和实际跑的不是一个） */
 		model: string | null;
+		/** 按会话登记当前生效模型（建完新会话立刻落账，避免第一帧快照回退到旧值） */
+		modelByConversation?: Record<string, string | null>;
 		workspace: string;
 		files: { root: string; treeVersion: number } | null;
 		/** 建议按会话存（ADR-0022 §建议的生命周期）：新会话要确保没有残留 */
@@ -108,8 +112,10 @@ export function createConversationFactory(options: {
 	newConversationId: () => string;
 	now: () => number;
 	titleChars: number;
-	/** 这个项目该用哪个模型起头（runtime 给：显式默认 → 该项目最近用过的） */
+	/** 这个项目该用哪个模型起头（旧单值接口，保留兼容单测；优先用 modelCandidatesFor） */
 	defaultModelFor?: (workspace: string) => string | null;
+	/** 按优先级返回这个项目的候选模型列表（项目显式默认 → 该项目最近会话模型），前一个失效时自动降级 */
+	modelCandidatesFor?: (workspace: string) => readonly (string | null | undefined)[];
 	/** 按 botId 查询常驻 Bot 规格 */
 	botProfileOf?: (botId: string) => SubagentProfileSpec | null;
 	/** 单 Bot 会话建好后通知宿主登记外部引擎索引 */
@@ -302,32 +308,51 @@ export function createConversationFactory(options: {
 					// 元数据更新失败不阻断会话创建
 				}
 			}
-			// 模型优先级：Bot 显式配置模型 > 项目默认模型 > 当前选中模型（派生会话不动原模型）
-			const wanted = seed?.fork
-				? null
+			// 模型优先级（依次尝试，前一个失效时自动降级到下一个，避免旧默认配置短路直接掉回引擎兜底模型）：
+			//   - 派生会话（fork）：保持原模型不动
+			//   - 常驻 Bot：显式指定模型 > Bot 模板模型
+			//   - 普通 / 临时新会话：新会话页显式选中的模型 > 项目默认模型 > 该项目最近会话模型 > 全局上次模型
+			const rawCandidates: (string | null | undefined)[] = seed?.fork
+				? []
 				: seed?.botId
-					? (botProfile?.model ?? null)
-					: (options.defaultModelFor?.(workspace) ?? state.model);
-			if (wanted) {
-				const switched = (await options.engine.switchModel?.(id, wanted)) ?? false;
+					? [seed.model, botProfile?.model]
+					: [
+							seed?.model,
+							...(options.modelCandidatesFor
+								? options.modelCandidatesFor(workspace)
+								: [options.defaultModelFor?.(workspace)]),
+							state.model,
+						];
+			const candidates: string[] = [];
+			for (const item of rawCandidates) {
+				const trimmed = item?.trim();
+				if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+			}
+
+			let appliedModel: string | null = null;
+			for (const candidate of candidates) {
+				const switched = (await options.engine.switchModel?.(id, candidate)) ?? false;
 				if (switched) {
-					if (!seed?.botId) state.model = wanted;
-				} else {
-					const current = (await options.engine.currentModel?.(id)) ?? null;
-					if (!seed?.botId) {
-						state.model = current ? (current.provider ? `${current.provider}/${current.model}` : current.model) : null;
-					}
+					appliedModel = candidate;
+					break;
 				}
-			} else if (!seed?.botId) {
+			}
+			if (appliedModel === null) {
 				const current = (await options.engine.currentModel?.(id)) ?? null;
 				if (current) {
-					state.model = current.provider ? `${current.provider}/${current.model}` : current.model;
+					appliedModel = current.provider ? `${current.provider}/${current.model}` : current.model;
 				}
+			}
+			if (appliedModel !== null) {
+				if (state.modelByConversation) state.modelByConversation[id] = appliedModel;
+				if (!seed?.botId) state.model = appliedModel;
+			} else if (!seed?.botId && candidates.length > 0) {
+				state.model = null;
 			}
 			if (botProfile?.thinking && options.engine.setThinkingLevel) {
 				await options.engine.setThinkingLevel(id, botProfile.thinking).catch(() => undefined);
 			}
-			options.opener.register({ id, sessionPath, engineSessionId, title, workspace });
+			options.opener.register({ id, sessionPath, engineSessionId, title, workspace, model: appliedModel });
 			if (seed?.botId) {
 				const botEngineName = botProfile?.engine?.trim().toLowerCase() || "pi";
 				options.onBotSessionCreated?.({
@@ -337,7 +362,7 @@ export function createConversationFactory(options: {
 					title,
 					workspace,
 					...(engineSessionId ? { engineSessionId } : {}),
-					model: wanted ?? null,
+					model: appliedModel,
 					now: options.now(),
 				});
 			}

@@ -59,6 +59,7 @@ export function PromptsPanel({ onClose }: { onClose: () => void }) {
 					!newSession.groupId &&
 					newSession.ephemeral &&
 					snapshot?.engineCapabilities.ephemeralChat === true,
+				...(newSession.model ? { model: newSession.model } : {}),
 				...(newSession.botId ? { botId: newSession.botId } : {}),
 				...(!newSession.botId && newSession.groupId ? { groupId: newSession.groupId } : {}),
 				...((newSession.botId || newSession.groupId) && newSession.setAsPrimary ? { setAsPrimary: true } : {}),

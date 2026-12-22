@@ -19,6 +19,7 @@ export function GitBranchMenu({
 	git,
 	align,
 	onClose,
+	onViewChanges,
 }: {
 	/** 那枚分支标签（菜单贴着它右下弹） */
 	anchor: HTMLElement;
@@ -26,6 +27,8 @@ export function GitBranchMenu({
 	/** 水平对齐：新会话那一行用 `center`（跟上边那颗项目下拉框对齐一致），文件区默认贴右边 */
 	align?: "end" | "center";
 	onClose: () => void;
+	/** 点击「N 个文件有未提交改动」时触发：打开右侧文件面板并切到「改动过的文件」 */
+	onViewChanges?: () => void;
 }) {
 	const t = useT();
 	/** 正在切的分支名（按钮暂时全部禁用，避免连点切两次） */
@@ -68,12 +71,35 @@ export function GitBranchMenu({
 				</button>
 			</div>
 			{!confirm && git.dirtyCount > 0 ? (
-				<div className="files-branch-dirty-note">
-					<span className="files-branch-dirty-dot" aria-hidden="true" />
-					<span>
-						{t(`${git.dirtyCount} 个文件有未提交改动`, `${git.dirtyCount} uncommitted file(s)`)}
-					</span>
-				</div>
+				onViewChanges ? (
+					<button
+						type="button"
+						className="files-branch-dirty-note files-branch-dirty-btn"
+						title={t(
+							"在右侧文件面板查看改动过的文件",
+							"Open changed files in the right Files panel",
+						)}
+						onClick={() => {
+							onClose();
+							onViewChanges();
+						}}
+					>
+						<span className="files-branch-dirty-dot" aria-hidden="true" />
+						<span className="files-branch-dirty-label">
+							{t(`${git.dirtyCount} 个文件有未提交改动`, `${git.dirtyCount} uncommitted file(s)`)}
+						</span>
+						<span className="files-branch-dirty-arrow" aria-hidden="true">
+							›
+						</span>
+					</button>
+				) : (
+					<div className="files-branch-dirty-note">
+						<span className="files-branch-dirty-dot" aria-hidden="true" />
+						<span className="files-branch-dirty-label">
+							{t(`${git.dirtyCount} 个文件有未提交改动`, `${git.dirtyCount} uncommitted file(s)`)}
+						</span>
+					</div>
+				)
 			) : null}
 			{confirm ? (
 				<div className="files-branch-confirm">

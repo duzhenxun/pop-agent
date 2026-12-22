@@ -10,6 +10,7 @@ import { ToastHost } from "./components/ToastHost.tsx";
 import { ImageViewer } from "./components/ImageViewer.tsx";
 import { AgentInstallHost } from "./components/AgentInstallTerminalModal.tsx";
 import { onOpenCommandRoom } from "./commander-prefs.ts";
+import { onOpenChangedFiles } from "./open-changed-files.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	clampSidebarWidth,
@@ -996,6 +997,7 @@ export function App() {
 			label: aliases[project.cwd] || project.name || project.cwd,
 		}));
 	}, [snapshot?.piProjects, snapshot?.settings.projectPrefs?.aliases]);
+	const [filesChangesSeq, setFilesChangesSeq] = useState(0);
 	const filesToolProps: FilesToolProps = useMemo(() => {
 		const root = fileTreeRoot ?? workspaceRoot ?? null;
 		return {
@@ -1022,6 +1024,7 @@ export function App() {
 			revealSeq: fileReveal.seq,
 			revealPath: fileReveal.path || null,
 			onRevealPath: revealPathInTree,
+			changesSeq: filesChangesSeq,
 		};
 	}, [
 		fileTreeRoot,
@@ -1034,6 +1037,7 @@ export function App() {
 		activePanelFile,
 		fileReveal,
 		revealPathInTree,
+		filesChangesSeq,
 	]);
 	/**
 	 * 落地页上点一个工具：文件 / 终端 / 临时聊天 / 网页。
@@ -1106,6 +1110,13 @@ export function App() {
 	const [commandFocusBotId, setCommandFocusBotId] = useState<string | null>(null);
 	const previewVisibleRef = useRef(previewVisible);
 	previewVisibleRef.current = previewVisible;
+	useEffect(() => {
+		return onOpenChangedFiles(({ root }) => {
+			if (root) setFileTreeRoot(root);
+			openFilesTool();
+			setFilesChangesSeq((seq) => seq + 1);
+		});
+	}, [openFilesTool]);
 	useEffect(() => {
 		return onOpenCommandRoom(({ focusBotId, onlyIfClosed }) => {
 			if (onlyIfClosed) {
@@ -3376,6 +3387,7 @@ export function App() {
 											? {
 													workspace: newSession.workspace,
 													ephemeral: newSession.ephemeral,
+													...(newSession.model ? { model: newSession.model } : {}),
 													...(newSession.botId ? { botId: newSession.botId } : {}),
 													...(newSession.groupId ? { groupId: newSession.groupId } : {}),
 													...(newSession.setAsPrimary ? { setAsPrimary: true } : {}),

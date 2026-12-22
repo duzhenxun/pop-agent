@@ -122,14 +122,14 @@ export function preflightSubagentProfile(
 	if (!ctx.subagentsCapable) {
 		return {
 			availability: "config_incomplete",
-			reason: t(`当前引擎（${ctx.engine}）不支持小队`, `Squad not supported on ${ctx.engine}`),
+			reason: t(`当前引擎（${ctx.engine}）不支持子代理`, `Subagents not supported on ${ctx.engine}`),
 			effectiveModel,
 			inheritedModel,
 			projectDisabled,
 		};
 	}
 	if (!ctx.subagentsEnabled) {
-		return { availability: "config_incomplete", reason: t("小队总开关已关闭", "Squad disabled"), effectiveModel, inheritedModel, projectDisabled };
+		return { availability: "config_incomplete", reason: t("子代理总开关已关闭", "Subagents disabled"), effectiveModel, inheritedModel, projectDisabled };
 	}
 	if (!profile.enabled) {
 		return { availability: "config_incomplete", reason: t("该角色已全局停用", "Role disabled globally"), effectiveModel, inheritedModel, projectDisabled };

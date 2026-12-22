@@ -59,12 +59,12 @@ export function CommanderChip({
 			title={
 				commanderOn
 					? t(
-							`总指挥按需组建小队并行协作${pinnedHintZh}。点击切回单兵模式`,
-							`Commander Mode ON${pinnedHintEn}: lead orchestrator assembles an on-demand squad in parallel. Click for solo mode`,
+							`总指挥按需创建子代理并行协作${pinnedHintZh}。点击切回单兵模式`,
+							`Commander Mode ON${pinnedHintEn}: lead orchestrator spawns subagents in parallel. Click for solo mode`,
 						)
 					: t(
-							`开启指挥模式：总指挥按需组建小队并行协作${pinnedHintZh}`,
-							`Enable Commander Mode${pinnedHintEn}: lead orchestrator assembles an on-demand squad in parallel`,
+							`开启指挥模式：总指挥按需创建子代理并行协作${pinnedHintZh}`,
+							`Enable Commander Mode${pinnedHintEn}: lead orchestrator spawns subagents in parallel`,
 						)
 			}
 			// 无障碍名称独立于可见文案：可见文案只有状态词（指挥 / 单兵），语义靠这里补全；在岗子代理数量仍只出现在 title 里

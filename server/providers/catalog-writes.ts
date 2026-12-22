@@ -63,7 +63,18 @@ export async function writeCatalogModelPatch(
 		...catalog.providers,
 		[provider]: patchCatalogModel(entry, modelId, (current) => {
 			if (spec === null) return null;
-			const next: CatalogModel = { ...current, ...specToCatalog(spec) };
+			const mapped = specToCatalog(spec);
+			const next: CatalogModel = {
+				...current,
+				...mapped,
+				...(spec.cost
+					? {
+							// 保留 pi 原生 cost.imageOutput / cost.tiers 等未出现在基础表单里的扩展字段
+							cost: current.cost && typeof current.cost === "object" ? { ...current.cost, ...spec.cost } : spec.cost,
+						}
+					: {}),
+			};
+			if (!spec.cost) delete next.cost;
 			// 分时价格清空了就要真的删掉：只 spread 不删 → 旧时段表会一直挂在配置里
 			if (!spec.costSchedule || spec.costSchedule.length === 0) delete next.costSchedule;
 			return next;
@@ -115,22 +126,41 @@ export async function removeFromCatalog(agentDir: string, provider: string): Pro
 }
 
 /**
+ * 判断 `models-store.json` 的一条记录是不是 pi 自己的远端模型目录缓存。
+ *
+ * pi 同步远端目录时会写入 `etag` / `checkedAt` 元数据（如 `openai-codex`、`google-vertex`、
+ * `google-ai-ultra`、`deepseek` 等内置服务商）。这类缓存由 pi 自己管理：
+ *   - 绝不能被迁移冻结进 `models.json`；
+ *   - 绝不能被工作台当成自定义 provider 覆盖或改写。
+ */
+export function isPiRemoteCatalogCacheEntry(entry: unknown): boolean {
+	if (typeof entry !== "object" || entry === null) return false;
+	const record = entry as { etag?: unknown; checkedAt?: unknown };
+	return typeof record.etag === "string" || typeof record.checkedAt === "number";
+}
+
+/**
  * 把 models-store.json 里的老 provider 补一份到 models.json。
  *
  * 为什么：pi 的 CLI 只认 models.json（providers 段）里的配置；
  * 早期我们按 ADR-0025 把用户配的 provider 写进了 models-store.json，
  * 结果「本应用能用、pi CLI 里却没有」。这里做一次幂等补齐（**不删**原文件，失败也安全）。
+ * 注意：跳过 pi 自己的远端目录缓存条目（带 etag / checkedAt），避免把内置服务商的旧快照冻结进 models.json。
  */
 export async function migrateStoreToCatalog(agentDir: string): Promise<string[]> {
 	const [catalog, store, auth] = await Promise.all([
 		readCatalog(agentDir),
-		readJson<Record<string, { models?: Record<string, unknown>[] }>>(join(agentDir, "models-store.json"), {}),
+		readJson<Record<string, { models?: Record<string, unknown>[]; etag?: unknown; checkedAt?: unknown }>>(
+			join(agentDir, "models-store.json"),
+			{},
+		),
 		readJson<Record<string, { key?: string }>>(join(agentDir, "auth.json"), {}),
 	]);
 	const providers = { ...catalog.providers };
 	const migrated: string[] = [];
 	for (const [id, entry] of Object.entries(store)) {
 		if (providers[id]) continue; // 已经在目录里，不动
+		if (isPiRemoteCatalogCacheEntry(entry)) continue; // pi 原生远端目录缓存，绝不冻结进 models.json
 		const models = Array.isArray(entry.models) ? entry.models : [];
 		const template = models.find((model) => model.api && model.baseUrl) as Record<string, unknown> | undefined;
 		if (!template) continue; // 没有可用端点，补过去也是坏的

@@ -66,11 +66,12 @@ export function ProvidersPanel() {
 		localStorage.setItem("pop-agent:provider-list-width", String(listWidth));
 	}, [listWidth]);
 
-	/** 订阅列表：登录 / 登出之后要重拉，顺手让 provider 列表也刷一遍 */
+	/** 订阅列表：登录 / 登出 / 刷新目录之后重拉，显式带上当前引擎避免多标签跨引擎串线 */
+	const currentEngine = snapshot?.engine ?? "pi";
 	const loadSubscriptions = () => {
 		void (async () => {
 			try {
-				const response = await fetch("/api/subscriptions");
+				const response = await fetch(`/api/subscriptions?engine=${encodeURIComponent(currentEngine)}`);
 				if (!response.ok) return;
 				const body = (await response.json()) as { providers?: SubscriptionEntry[] };
 				setSubscriptions(body.providers ?? []);
@@ -79,7 +80,7 @@ export function ProvidersPanel() {
 			}
 		})();
 	};
-	useEffect(loadSubscriptions, [snapshot?.engine]);
+	useEffect(loadSubscriptions, [currentEngine]);
 	const subscription = subscriptions.find((entry) => entry.id === subscribing) ?? null;
 	/**
 	 * 列表顺序：**已连接（已订阅）的置顶**，同组内保持服务端给的顺序。
@@ -432,7 +433,8 @@ export function ProvidersPanel() {
 							) : null}
 							{loggedInSubscriptions.map((entry) => {
 								const linked = providerOfSubscription(entry.id);
-								const models = linked?.models ?? [];
+								// 左右两栏统一以引擎运行时模型列表为真源：snapshot 尚未刷新时回退到 /api/subscriptions 列表
+								const models = linked && linked.models.length > 0 ? linked.models : (entry.models ?? []);
 								const active = !creating && addTab === null && subscribing === entry.id;
 								const expanded = active && expandedSub === entry.id;
 								return (
@@ -502,7 +504,7 @@ export function ProvidersPanel() {
 															aria-checked={enabled}
 															aria-label={`${enabled ? t("停用", "Disable") : t("启用", "Enable")} ${model.name}`}
 															title={enabled ? t("点击停用", "Click to disable") : t("点击启用", "Click to enable")}
-															onClick={() => setProviderEnabled(entry.id, !enabled, model.id)}
+															onClick={() => void toggleEnabled(entry.id, !enabled, model.id)}
 														>
 															<span className="prov-dot" />
 														</button>
@@ -568,6 +570,7 @@ export function ProvidersPanel() {
 						<SubscriptionDetail
 							key={subscription.id}
 							entry={subscription}
+							engine={currentEngine}
 							/* 勾选态 = 左栏那个启用开关的同一份数据（pi settings.json 的 enabledModels） */
 							enabledModels={allowlist}
 							/*
@@ -580,16 +583,7 @@ export function ProvidersPanel() {
 								loadSubscriptions();
 								requestProviders();
 							}}
-							{...(subscription.id === "openai-codex" && subscription.connected
-								? {
-										onImportModels: () => {
-											const linked = providerOfSubscription(subscription.id);
-											if (!linked) return;
-											setSelected(linked.provider);
-											setImporting(true);
-										},
-									}
-								: {})}
+							onToggleEnabled={(provider, enabled, modelId) => void toggleEnabled(provider, enabled, modelId)}
 						/>
 					) : editingModel && current ? (
 						<ModelEditor

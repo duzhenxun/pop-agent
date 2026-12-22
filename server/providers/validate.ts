@@ -13,6 +13,9 @@ const API_KINDS = [
 	"openai-responses",
 	"openai-codex-responses",
 	"anthropic-messages",
+	"bedrock-converse-stream",
+	"mistral-conversations",
+	"azure-openai-responses",
 	"google-generative-ai",
 	"google-vertex",
 	"typesafe-system-one",
@@ -21,7 +24,7 @@ const DEFAULT_API_KIND = "openai-completions";
 
 const MAX_MODELS_PER_PROVIDER = 50;
 const MAX_API_KEY_CHARS = 512;
-const MIN_API_KEY_CHARS = 8;
+const MIN_API_KEY_CHARS = 1;
 const MAX_HEADERS = 32;
 const MAX_HEADER_CHARS = 256;
 
@@ -42,7 +45,7 @@ export type ProviderInput = {
 
 type ProviderValidation = { ok: true; value: ProviderInput } | { ok: false; errors: string[] };
 
-const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
+const PROVIDER_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
 
 /** 纯函数：baseUrl 只允许 http(s)，且禁止 user:pass@ 这种把凭证塞进地址的形态 */
@@ -114,7 +117,7 @@ export function validateProviderInput(input: unknown, options: { keyOnly?: boole
 	const errors: string[] = [];
 
 	const provider = typeof record.provider === "string" ? record.provider.trim().toLowerCase() : "";
-	if (!PROVIDER_RE.test(provider)) errors.push("provider 只能是小写字母/数字/短横线（2–32 位）");
+	if (!PROVIDER_RE.test(provider)) errors.push("provider 只能是小写字母/数字/点/下划线/短横线（1–64 位）");
 
 	// keyOnly 不写 models.json（只写 auth.json），baseUrl 空着也无所谓：交给引擎目录
 	const baseUrlResult = options.keyOnly
@@ -189,7 +192,7 @@ export type ModelSpec = {
 	imageInput: boolean;
 	contextWindow: number | null;
 	maxTokens: number | null;
-	cost: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+	cost: { input: number; output: number; cacheRead: number; cacheWrite: number; [key: string]: unknown } | null;
 	/**
 	 * 分时价格（ADR-0026 D 期）：厂商按高峰/低峰定价时，一天里可以配好几段。
 	 * null = 全天用一个价（就是上面的 cost），既有行为不变。
@@ -264,6 +267,11 @@ export function validateModelSpec(input: unknown): { ok: true; value: ModelSpec 
 			maxTokens: maxTokens.ok ? maxTokens.value : null,
 			cost: costProvided
 				? {
+						...Object.fromEntries(
+							Object.entries(costInput ?? {}).filter(
+								([key]) => key !== "input" && key !== "output" && key !== "cacheRead" && key !== "cacheWrite",
+							),
+						),
 						input: cost.input.ok ? cost.input.value : 0,
 						output: cost.output.ok ? cost.output.value : 0,
 						cacheRead: cost.cacheRead.ok ? cost.cacheRead.value : 0,

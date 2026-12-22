@@ -209,9 +209,9 @@ export function createEngineWiring(options: {
 	if (initialPatches.length > 0) {
 		options.onLog(`dsh：加载 ${initialPatches.length} 个 patch 叠加层`, { files: initialPatches });
 	}
-	// 优先读 dsh 原生 `~/.dsh/profiles/acp/cordis.patch.yml` 的 `agent-default-model`，
-	// 再兜底旧的 `<patchDir>/default-model.json`（不强制依赖 `~/.pop-agent`）。
-	const defaultModel =
+	// 每次新建会话时动态读取 dsh 原生 `~/.dsh/profiles/acp/cordis.patch.yml` 的 `agent-default-model`，
+	// 确保在「模型」面板改默认模型并重载引擎后立即生效，不沿用启动时的旧缓存。
+	const defaultModel = () =>
 		options.dshModel ?? readDshNativeDefaultModel(options.dshHome) ?? (patchDir ? readDshDefaultModel(patchDir) : null);
 
 	const dshClient = createDshClient({

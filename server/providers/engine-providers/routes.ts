@@ -397,11 +397,11 @@ export function registerEngineProviderRoutes(
 		if (!apiKey && typeof body.providerId === "string" && body.providerId.trim() !== "") {
 			apiKey = await options.registry.get(engine)?.readSecretKey?.(body.providerId.trim());
 		}
-		if (!apiKey) {
-			response.status(400).json({ ok: false, error: { code: "engine_providers.no_key", message: "请先填写或保存 API Key" } });
+		if (!apiKey && !isLocalBaseUrl(baseUrl)) {
+			response.status(400).json({ ok: false, error: { code: "engine_providers.no_key", message: "请先填写或保存 API Key（本地服务地址可留空）" } });
 			return;
 		}
-		const result = await listRemoteModels({ baseUrl, api, apiKey });
+		const result = await listRemoteModels({ baseUrl, api, apiKey: apiKey ?? "" });
 		if (!result.ok) {
 			response.status(400).json({ ok: false, error: { code: "engine_providers.remote_failed", message: result.message } });
 			return;
@@ -431,11 +431,11 @@ export function registerEngineProviderRoutes(
 		if (!apiKey && typeof body.providerId === "string" && body.providerId.trim() !== "") {
 			apiKey = await options.registry.get(engine)?.readSecretKey?.(body.providerId.trim());
 		}
-		if (!apiKey) {
-			response.status(400).json({ ok: false, error: { code: "engine_providers.no_key", message: "缺少 API Key" } });
+		if (!apiKey && !isLocalBaseUrl(baseUrl)) {
+			response.status(400).json({ ok: false, error: { code: "engine_providers.no_key", message: "缺少 API Key（本地服务地址可留空）" } });
 			return;
 		}
-		const result = await testModel({ baseUrl, api, apiKey, modelId });
+		const result = await testModel({ baseUrl, api, apiKey: apiKey ?? "", modelId });
 		response.json(result);
 	});
 

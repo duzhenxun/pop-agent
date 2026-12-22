@@ -29,28 +29,39 @@ function errorMessage(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
 }
 
-export type ProviderAuthResolver = ProviderAuthPort | (() => ProviderAuthPort | undefined) | undefined;
+export type ProviderAuthResolver =
+	| ProviderAuthPort
+	| ((engine?: string) => ProviderAuthPort | undefined)
+	| undefined;
+
+function requestedEngine(request: Request): string | undefined {
+	const raw = request.query?.engine;
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	return trimmed === "" ? undefined : trimmed;
+}
 
 export function registerSubscriptionRoutes(
 	app: Express,
 	options: {
 		/**
 		 * 引擎不实现订阅服务时传 undefined（或动态 getter 返回 undefined）：
-		 * 列表返回空，登录/登出直接 501。传 getter 才能在多引擎切换后命中当前激活引擎。
+		 * 列表返回空，登录/登出直接 501。传 getter 才能在多引擎切换 / 多标签并发时按目标引擎命中。
 		 */
 		providerAuth: ProviderAuthResolver;
 		notify: (text: string, level?: "info" | "warn" | "error") => void;
-		/** 登录 / 登出后：重载模型表 + 重推快照（宿主装配） */
-		refresh: () => Promise<void>;
+		/** 登录 / 登出 / 刷新目录后：重载对应引擎的模型表 + 重推快照（宿主装配） */
+		refresh: (engine?: string) => Promise<void>;
 		log?: (message: string, meta?: Record<string, unknown>) => void;
 	},
 ): void {
-	const currentProviderAuth = (): ProviderAuthPort | undefined =>
-		typeof options.providerAuth === "function" ? options.providerAuth() : options.providerAuth;
+	const currentProviderAuth = (engine?: string): ProviderAuthPort | undefined =>
+		typeof options.providerAuth === "function" ? options.providerAuth(engine) : options.providerAuth;
 
 	// GET /api/subscriptions —— 界面上一张卡片一条
-	app.get("/api/subscriptions", async (_request: Request, response: Response) => {
-		const providerAuth = currentProviderAuth();
+	app.get("/api/subscriptions", async (request: Request, response: Response) => {
+		const engine = requestedEngine(request);
+		const providerAuth = currentProviderAuth(engine);
 		if (!providerAuth) {
 			response.setHeader("cache-control", "no-store");
 			response.json({ providers: [] });
@@ -65,10 +76,30 @@ export function registerSubscriptionRoutes(
 		}
 	});
 
+	// POST /api/subscriptions/refresh —— 主动调用引擎自己的远端模型目录刷新（pi 的 ModelRuntime.refresh）
+	app.post("/api/subscriptions/refresh", async (request: Request, response: Response) => {
+		const engine = requestedEngine(request);
+		const providerAuth = currentProviderAuth(engine);
+		if (!providerAuth) {
+			response.status(501).json({ error: { message: "当前引擎不支持订阅模型目录刷新" } });
+			return;
+		}
+		try {
+			await providerAuth.refresh?.();
+			await options.refresh(engine);
+			response.setHeader("cache-control", "no-store");
+			response.json({ ok: true, providers: await providerAuth.list() });
+		} catch (cause) {
+			options.log?.("订阅模型目录刷新失败", { engine, message: errorMessage(cause) });
+			response.status(500).json({ error: { message: errorMessage(cause) } });
+		}
+	});
+
 	// GET /api/subscriptions/:provider/login —— 登录全过程（SSE）
 	app.get("/api/subscriptions/:provider/login", async (request: Request, response: Response) => {
 		const provider = String(request.params.provider ?? "");
-		const providerAuth = currentProviderAuth();
+		const engine = requestedEngine(request);
+		const providerAuth = currentProviderAuth(engine);
 		if (!providerAuth) {
 			response.status(501).json({ error: { message: "当前引擎不支持订阅登录" } });
 			return;
@@ -164,9 +195,9 @@ export function registerSubscriptionRoutes(
 				},
 				signal: abort.signal,
 			});
-			await options.refresh();
+			await options.refresh(engine);
 			options.notify(`订阅服务「${provider}」已连接`, "info");
-			options.log?.("订阅登录成功", { provider });
+			options.log?.("订阅登录成功", { provider, ...(engine ? { engine } : {}) });
 			send({ type: "success" });
 		} catch (cause) {
 			if (abort.signal.aborted) {
@@ -204,16 +235,17 @@ export function registerSubscriptionRoutes(
 	// POST /api/subscriptions/:provider/logout —— 只删 OAuth 凭据，不动同名 provider 的 API key
 	app.post("/api/subscriptions/:provider/logout", async (request: Request, response: Response) => {
 		const provider = String(request.params.provider ?? "");
-		const providerAuth = currentProviderAuth();
+		const engine = requestedEngine(request);
+		const providerAuth = currentProviderAuth(engine);
 		if (!providerAuth) {
 			response.status(501).json({ error: { message: "当前引擎不支持订阅登录" } });
 			return;
 		}
 		try {
 			await providerAuth.logout(provider);
-			await options.refresh();
+			await options.refresh(engine);
 			options.notify(`已退出订阅服务「${provider}」`, "info");
-			options.log?.("订阅登出", { provider });
+			options.log?.("订阅登出", { provider, ...(engine ? { engine } : {}) });
 			response.json({ ok: true });
 		} catch (cause) {
 			options.log?.("订阅登出失败", { provider, message: errorMessage(cause) });

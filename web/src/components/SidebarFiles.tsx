@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FileTree } from "./FileTree.tsx";
 import { FilesSearchInput, FilesSearchResults, FilesToolbar, GitBranchTag } from "./FilesToolbar.tsx";
 import { FilesRootSelect } from "./FilesRootSelect.tsx";
@@ -17,6 +17,9 @@ import { useT } from "../use-language.ts";
  *   搜索框（点 🔍 才出现，在下拉框下面）
  *   文件树，或者有搜索关键字时的搜索结果列表
  */
+/** 记录外部已消费的「直达改动过的文件」请求序号，避免关闭文件页签后普通重开时误进改动清单 */
+let consumedChangesSeq = 0;
+
 export function SidebarFiles({
 	variant = "sidebar",
 	open,
@@ -37,6 +40,7 @@ export function SidebarFiles({
 	revealSeq,
 	revealPath,
 	onRevealPath,
+	changesSeq = 0,
 }: {
 	/**
 	 * `sidebar`（默认）= 侧栏底部那块可折叠、高度可拖的；
@@ -75,6 +79,8 @@ export function SidebarFiles({
 	revealPath?: string | null;
 	/** 请外面「在左树里定位这个路径」（加一次 revealSeq）；点搜索结果的目录时用 */
 	onRevealPath?: (path: string) => void;
+	/** 外部请求切换到「改动过的文件」清单并刷新（每次递增触发一次） */
+	changesSeq?: number;
 }) {
 	const t = useT();
 	/** 「眼睛」：是否列出点开头的隐藏文件（默认关，和系统文件管理器一致） */
@@ -121,13 +127,19 @@ export function SidebarFiles({
 	 * 所以在改动清单里连着点，就等于「再刷新一次」—— 在终端里刚 `git add`、智能体刚改完文件，
 	 * 点一下看到的就是最新的，不用先去点左边的 ↻。
 	 */
-	const showChangedFiles = () => {
+	const showChangedFiles = useCallback(() => {
 		// 收起状态下点它也要能看见结果：先把文件管理展开（那块没渲染，直接进模式等于没反应）
 		if (!open) onToggle();
 		setChangesOnly(true);
 		setRefreshSeq((seq) => seq + 1);
 		git.refresh();
-	};
+	}, [open, onToggle, git.refresh]);
+
+	useEffect(() => {
+		if (changesSeq <= consumedChangesSeq) return;
+		consumedChangesSeq = changesSeq;
+		showChangedFiles();
+	}, [changesSeq, showChangedFiles]);
 
 	/**
 	 * 改动被清空（提交了 / 还原了）→ 自动退出清单模式。
@@ -193,7 +205,7 @@ export function SidebarFiles({
 					<div className="side-files-select-row">
 						{/* 自绘下拉（原生 <select> 点开是系统菜单，没法跟皮肤统一） */}
 						<FilesRootSelect value={root ?? ""} options={options} onChange={onRootChange} />
-						<GitBranchTag git={git} />
+						<GitBranchTag git={git} onViewChanges={showChangedFiles} />
 					</div>
 					{searching ? <FilesSearchInput search={search} /> : null}
 					<div className="side-files-body">

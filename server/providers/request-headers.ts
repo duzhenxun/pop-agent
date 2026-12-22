@@ -4,9 +4,12 @@ export function providerHeaders(
 	apiKey: string,
 	custom: Record<string, string> = {},
 ): Record<string, string> {
+	const hasKey = apiKey.trim() !== "";
 	const headers: Record<string, string> =
 		api === "anthropic-messages"
-			? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
-			: { authorization: `Bearer ${apiKey}` };
+			? { ...(hasKey ? { "x-api-key": apiKey } : {}), "anthropic-version": "2023-06-01" }
+			: hasKey
+				? { authorization: `Bearer ${apiKey}` }
+				: {};
 	return { ...headers, ...custom };
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isModelEnabled } from "../model-enabled.ts";
-import { setProviderEnabled } from "../ws.ts";
+import { clientId, setProviderEnabled } from "../ws.ts";
 import { useT } from "../use-language.ts";
 
 /**
@@ -31,18 +31,21 @@ type Ask =
  */
 export function SubscriptionDetail({
 	entry,
+	engine = "pi",
 	onClose,
 	onChanged,
-	onImportModels,
+	onToggleEnabled,
 	enabledModels = [],
 	canTest = false,
 }: {
 	entry: SubscriptionEntry;
+	/** 当前所属引擎（用于 EventSource / HTTP 显式路由，避免多标签跨引擎串线） */
+	engine?: string;
 	onClose: () => void;
-	/** 登录 / 登出成功：让上层重拉订阅列表与 provider 列表 */
+	/** 登录 / 登出 / 刷新目录成功：让上层重拉订阅列表与 provider 列表 */
 	onChanged: () => void;
-	/** 打开该订阅 provider 的远端模型导入面板（目前仅 Codex 支持） */
-	onImportModels?: () => void;
+	/** 开关单个模型或整个 provider（复用上层带 toast 反馈的实现） */
+	onToggleEnabled?: (provider: string, enabled: boolean, modelId?: string) => void;
 	/**
 	 * 启用白名单（pi settings.json 的 `enabledModels`）：勾选态的唯一来源。
 	 * 空数组 = 全开（pi 的语义），与左栏开关、`model-enabled.ts` 的口径完全一致。
@@ -55,6 +58,7 @@ export function SubscriptionDetail({
 	canTest?: boolean;
 }) {
 	const t = useT();
+	const subQuery = `client=${encodeURIComponent(clientId())}&engine=${encodeURIComponent(engine)}`;
 	const [phase, setPhase] = useState<"idle" | "connecting" | "running" | "done" | "error">("idle");
 	const [authUrl, setAuthUrl] = useState<{ url: string; instructions: string | null } | null>(null);
 	const [device, setDevice] = useState<{ userCode: string; verificationUri: string; seconds: number | null } | null>(
@@ -68,6 +72,8 @@ export function SubscriptionDetail({
 	const [submitting, setSubmitting] = useState(false);
 	/** 登出请求进行中 */
 	const [busy, setBusy] = useState(false);
+	/** 正在联网同步引擎原生模型目录 */
+	const [refreshingModels, setRefreshingModels] = useState(false);
 	/** 测速结果：modelId → 一行摘要（完整原因挂 title）；一次只测一个（并发只会打出 429） */
 	const [probeResults, setProbeResults] = useState<Record<string, { ok: boolean; text: string; detail: string }>>({});
 	const [probingModel, setProbingModel] = useState<string | null>(null);
@@ -109,7 +115,7 @@ export function SubscriptionDetail({
 			setSubmitting(true);
 			setError(null);
 			try {
-				const response = await fetch(`/api/subscriptions/${encodeURIComponent(entry.id)}/login`, {
+				const response = await fetch(`/api/subscriptions/${encodeURIComponent(entry.id)}/login?${subQuery}`, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ token, code: code.trim() }),
@@ -129,7 +135,7 @@ export function SubscriptionDetail({
 				setSubmitting(false);
 			}
 		},
-		[entry.id],
+		[entry.id, subQuery],
 	);
 
 	const start = useCallback(() => {
@@ -143,7 +149,8 @@ export function SubscriptionDetail({
 		setError(null);
 		setValue("");
 
-		const source = new EventSource(`/api/subscriptions/${encodeURIComponent(entry.id)}/login`);
+		// EventSource 不能附带自定义请求头，显式通过 query 传 client 与 engine，避免多标签跨引擎串线
+		const source = new EventSource(`/api/subscriptions/${encodeURIComponent(entry.id)}/login?${subQuery}`);
 		sourceRef.current = source;
 
 		source.onmessage = (message) => {
@@ -243,13 +250,15 @@ export function SubscriptionDetail({
 				),
 			);
 		};
-	}, [entry.id, onChanged, stop]);
+	}, [entry.id, onChanged, stop, subQuery]);
 
 	const logout = useCallback(async () => {
 		setBusy(true);
 		setError(null);
 		try {
-			const response = await fetch(`/api/subscriptions/${encodeURIComponent(entry.id)}/logout`, { method: "POST" });
+			const response = await fetch(`/api/subscriptions/${encodeURIComponent(entry.id)}/logout?${subQuery}`, {
+				method: "POST",
+			});
 			const body = (await response.json()) as { error?: { message?: string } };
 			if (!response.ok) {
 				setError(body.error?.message ?? `HTTP ${response.status}`);
@@ -262,11 +271,34 @@ export function SubscriptionDetail({
 		} finally {
 			setBusy(false);
 		}
-	}, [entry.id, onChanged]);
+	}, [entry.id, onChanged, subQuery]);
+
+	const refreshModels = useCallback(async () => {
+		setRefreshingModels(true);
+		setError(null);
+		try {
+			const response = await fetch(`/api/subscriptions/refresh?${subQuery}`, { method: "POST" });
+			const body = (await response.json()) as { error?: { message?: string } };
+			if (!response.ok) {
+				setError(body.error?.message ?? `HTTP ${response.status}`);
+				return;
+			}
+			onChanged();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setRefreshingModels(false);
+		}
+	}, [onChanged, subQuery]);
+
+	const toggleModel = (enabled: boolean, modelId?: string) => {
+		if (onToggleEnabled) onToggleEnabled(entry.id, enabled, modelId);
+		else void setProviderEnabled(entry.id, enabled, modelId);
+	};
 
 	const running = phase === "connecting" || phase === "running";
 	const models = entry.models ?? [];
-	const canFetch = entry.connected && onImportModels !== undefined;
+	const canRefresh = entry.connected;
 	/** 勾选态就是「启用态」：写 pi 的 enabledModels，和左栏那个开关是同一份数据 */
 	const modelOn = (id: string) => isModelEnabled(enabledModels, entry.id, id);
 	const enabledIds = models.filter((model) => modelOn(model.id)).map((model) => model.id);
@@ -502,7 +534,7 @@ export function SubscriptionDetail({
 				)}
 			</div>
 
-			{models.length > 0 || canFetch ? (
+			{models.length > 0 || canRefresh ? (
 				<div className="side-field">
 					<span className="prov-field-head">
 						{t("模型（勾选的才启用）", "Models (only ticked ones are enabled)")}
@@ -514,7 +546,7 @@ export function SubscriptionDetail({
 								type="button"
 								className="msg-action"
 								disabled={allOn}
-								onClick={() => setProviderEnabled(entry.id, true)}
+								onClick={() => toggleModel(true)}
 								title={t("全部启用（写进 pi 的 settings.json）", "Enable everything (written to pi's settings.json)")}
 							>
 								{t("全选", "Select all")}
@@ -523,7 +555,7 @@ export function SubscriptionDetail({
 								type="button"
 								className="msg-action"
 								disabled={noneOn}
-								onClick={() => setProviderEnabled(entry.id, false)}
+								onClick={() => toggleModel(false)}
 								title={t("全部停用（对话里就选不到它们了）", "Disable everything (they disappear from the composer)")}
 							>
 								{t("全不选", "Select none")}
@@ -576,27 +608,29 @@ export function SubscriptionDetail({
 								■ {t("停止", "Stop")}
 							</button>
 						) : null}
-						{canFetch ? (
+						{canRefresh ? (
 							<button
 								type="button"
 								className="btn btn-tiny"
 								style={{ marginLeft: canTest ? 0 : "auto" }}
-								onClick={onImportModels}
-								disabled={busy || running}
+								onClick={() => void refreshModels()}
+								disabled={busy || running || refreshingModels}
 								title={t(
-									"从订阅拉取可用模型，再勾选要启用的",
-									"Fetch available models from the subscription, then tick the ones to enable",
+									"直接调用引擎联网同步最新模型目录（与 pi 保持完全一致）",
+									"Refresh the engine's model catalog directly (stays in sync with pi)",
 								)}
 							>
-								⬇️ {t("从订阅获取模型", "Fetch models from subscription")}
+								{refreshingModels
+									? t("同步中…", "Syncing…")
+									: `↻ ${t("同步模型目录", "Sync model catalog")}`}
 							</button>
 						) : null}
 					</span>
 					{models.length === 0 ? (
 						<div className="side-panel-hint">
 							{t(
-								"还没有导入模型：点「从订阅获取模型」",
-								"No models imported yet — click “Fetch models from subscription”",
+								"当前目录里还没有模型：点「同步模型目录」刷新",
+								"No models in the catalog yet — click “Sync model catalog”",
 							)}
 						</div>
 					) : (
@@ -619,7 +653,7 @@ export function SubscriptionDetail({
 											<input
 												type="checkbox"
 												checked={on}
-												onChange={() => setProviderEnabled(entry.id, !on, model.id)}
+												onChange={() => toggleModel(!on, model.id)}
 											/>
 											<span className="mono">{model.id}</span>
 										</label>
