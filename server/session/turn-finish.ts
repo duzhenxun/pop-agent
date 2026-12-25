@@ -28,6 +28,8 @@ function createTurnFinisher(deps: {
 		rawText: string;
 		/** 这一轮是怎么结束的：收尾后的推送通知要靠它区分「完成 / 被停 / 出错」 */
 		reason: "done" | "interrupted" | "error";
+		/** 这次 `interrupted` 是否由插队触发（语音侧据此静默「任务已停止」，只播「有新任务插队」） */
+		steerInterrupted?: boolean;
 	}) => void;
 	touchConversation: (conversationId: string) => void;
 	/** 按**回合自己的**会话刷新（不能不给 id：并行回合下 activeId 可能是别人） */
@@ -38,14 +40,18 @@ function createTurnFinisher(deps: {
 	/**
 	 * 这次 interrupted 是谁造成的（ADR-0054）：
 	 *   - `steer`：插队 —— 用户要让当前步骤停下、换成他那句话，**不是**出错；
-	 *   - 不传 / 其他：普通中断（点停止 / 看门狗超时），照旧说「回合已中断」。
+	 *   - 不传 / 其他：普通中断（点停止 / 看门狗超时），照旧说「任务已停止」。
 	 */
 	interruptReasonOf?: (conversationId: string) => "steer" | null;
+	/** 收尾后消费/清除该会话的中断原因标记，防止残留影响下一次手动停止 */
+	clearInterruptReason?: (conversationId: string) => void;
 	pushSnapshot: () => void;
 }) {
 	return async (conversationId: string, reason: "done" | "interrupted" | "error"): Promise<void> => {
 		const turn = deps.turns.get(conversationId);
 		deps.turns.delete(conversationId);
+		const steerInterrupted = reason === "interrupted" && deps.interruptReasonOf?.(conversationId) === "steer";
+		deps.clearInterruptReason?.(conversationId);
 		const { [conversationId]: _gone, ...rest } = deps.state.runningByConversation;
 		deps.state.runningByConversation = rest;
 		if (conversationId === deps.state.activeId || conversationId === deps.state.running.conversationId) {
@@ -60,7 +66,15 @@ function createTurnFinisher(deps: {
 		// 只收**本会话**的审批：别的会话可能还在等你点确认（全局收会把它的工具调用静默拒掉）。
 		// 弹窗状态由审批桥自己维护（队首被收掉才更新），这里不再直接置 null。
 		deps.cancelPending(conversationId, { allTurnsDone: deps.turns.size === 0 });
-		if (turn) deps.settle({ conversationId, messageId: turn.messageId, rawText: turn.rawText, reason });
+		if (turn) {
+			deps.settle({
+				conversationId,
+				messageId: turn.messageId,
+				rawText: turn.rawText,
+				reason,
+				...(steerInterrupted ? { steerInterrupted: true } : {}),
+			});
+		}
 		deps.touchConversation(conversationId);
 		deps.refreshProjects();
 		deps.pushSnapshot();
@@ -83,6 +97,8 @@ export function createRuntimeTurnFinisher(options: {
 	cancelPending: (conversationId: string, options?: { allTurnsDone?: boolean }) => void;
 	/** 这次 interrupted 是不是插队造成的（ADR-0054）：提示语靠它区分（见 createTurnFinisher） */
 	interruptReasonOf?: (conversationId: string) => "steer" | null;
+	/** 收尾后清除中断原因标记 */
+	clearInterruptReason?: (conversationId: string) => void;
 	onTurnFinished?: (info: {
 		conversationId: string;
 		title: string;
@@ -106,6 +122,7 @@ export function createRuntimeTurnFinisher(options: {
 		sendNext: options.sendNext,
 		cancelPending: options.cancelPending,
 		interruptReasonOf: options.interruptReasonOf,
+		clearInterruptReason: options.clearInterruptReason,
 		settle: (info) => {
 			settleWith(options.state, options.nextId, options.now)(info);
 			const conversation = options.state.conversations.find((item) => item.id === info.conversationId);
@@ -140,6 +157,7 @@ function settleWith(state: ServerState, nextId: (prefix: string) => string, now?
 		rawText: string;
 		/** 收尾原因：落成消息上的 `stopped`（被停掉的回合不能报成「完成」） */
 		reason: "done" | "interrupted" | "error";
+		steerInterrupted?: boolean;
 	}) => {
 		const result = settleTurnMarkers({
 			state,

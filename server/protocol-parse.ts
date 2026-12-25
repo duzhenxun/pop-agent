@@ -150,6 +150,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		// workspace 必须在这个入口就归一化（见 normalizeWorkspacePath 的注释：尾斜杠会变成两个项目）
 		const workspace =
 			payload && nonEmptyString(payload.workspace) ? normalizeWorkspacePath(payload.workspace) : undefined;
+		const model = payload && nonEmptyString(payload.model) ? payload.model.trim() : undefined;
 		// 只认显式 `true`：临时会话是个「不能默认开」的模式（消息不落盘）
 		const ephemeral = payload?.ephemeral === true;
 		const commander = payload?.commander === true;
@@ -158,6 +159,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 		const setAsPrimary = payload?.setAsPrimary === true;
 		const next: {
 			workspace?: string;
+			model?: string;
 			ephemeral?: boolean;
 			commander?: boolean;
 			botId?: string;
@@ -165,6 +167,7 @@ export function parseClientRequest(raw: unknown): ClientRequest | null {
 			setAsPrimary?: boolean;
 		} = {
 			...(workspace ? { workspace } : {}),
+			...(model ? { model } : {}),
 			...(ephemeral ? { ephemeral } : {}),
 			...(commander ? { commander } : {}),
 			...(botId ? { botId } : {}),

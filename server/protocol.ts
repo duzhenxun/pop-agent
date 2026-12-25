@@ -54,6 +54,11 @@ export type UiMessage = {
 	 * 有了这个标记，收尾那一拍才说得准话（「任务已停止」），历史里也留得住。
 	 */
 	stopped?: boolean;
+	/**
+	 * 这一轮的 `stopped` 是因为**插队（steer）打断**造成的，而不是用户点了「停止」。
+	 * 界面仍可标「已停」，但语音播报据此静默「任务已停止」，只播「有新任务插队」，避免两段语音重叠。
+	 */
+	stoppedBySteer?: boolean;
 	blocks: MessageBlock[];
 	steer?: boolean; // 这条用户消息是「插队」插进正在跑的那一轮的（界面打标签，和「排队」区分开）
 	model?: string; // 这条回复用的模型（`provider/model`）：历史按当时那个，不跟当前选择变

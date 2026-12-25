@@ -203,11 +203,20 @@ export function planCues(memory: CueMemory, snapshot: Snapshot): Cue[] {
 	 *
 	 * 「跑完了」和「被停掉」在 `running` 里都是 idle，区别只在消息上的 `stopped` 标记
 	 * （服务端在 `interrupted` 收尾时写）—— 没有标记时按「完成」说，因为那是绝大多数。
+	 * 如果这次停止是因为**插队（steer）打断**造成的（`stoppedBySteer === true` 或同会话正有
+	 * 插队在队列里），不再播「任务已停止」，只让后面的「有新任务插队」发声，避免两段语音重叠。
 	 */
-	const endCue = (conversationId: string, finished: UiMessage | null): Cue =>
-		finished?.stopped === true
-			? { kind: "stopped", conversationId, message: finished }
-			: { kind: "done", conversationId, message: finished };
+	const endCue = (conversationId: string, finished: UiMessage | null): Cue | null => {
+		if (finished?.stopped === true) {
+			if (finished.stoppedBySteer === true) return null;
+			const hasPendingSteer = (snapshot.queued ?? []).some(
+				(item) => item.conversationId === conversationId && item.mode === "steer",
+			);
+			if (hasPendingSteer) return null;
+			return { kind: "stopped", conversationId, message: finished };
+		}
+		return { kind: "done", conversationId, message: finished };
+	};
 
 	const takeDone = (conversationId: string, mark: TurnMark | null, finished: UiMessage | null): boolean => {
 		// 不是当前会话（后台跑完）时看不到消息，只能信状态；当前会话还要再确认一次
@@ -235,7 +244,8 @@ export function planCues(memory: CueMemory, snapshot: Snapshot): Cue[] {
 			if (finished?.endedAt === undefined) continue; // 还没落上，继续等
 			memory.awaitingEnd.delete(conversationId);
 			if (takeDone(conversationId, mark, finished)) {
-				cues.push(endCue(conversationId, finished));
+				const cue = endCue(conversationId, finished);
+				if (cue) cues.push(cue);
 			}
 		}
 	}
@@ -277,13 +287,15 @@ export function planCues(memory: CueMemory, snapshot: Snapshot): Cue[] {
 				continue;
 			}
 			if (takeDone(conversationId, mark, finished)) {
-				cues.push(endCue(conversationId, finished));
+				const cue = endCue(conversationId, finished);
+				if (cue) cues.push(cue);
 			}
 		}
 	}
 
 	// ---- 插队（steer）：消息流里新冒出一条「插队」的用户消息 ----
 	// 没有会话就没有「当前这一轮」可说，整段跳过
+	const steeredInFrame = new Set<string>();
 	if (activeId !== null) {
 		const steered = activeMessages.filter((message) => message.role === "user" && message.steer === true);
 		if (!memory.knownConversations.has(activeId)) {
@@ -296,9 +308,19 @@ export function planCues(memory: CueMemory, snapshot: Snapshot): Cue[] {
 				const key = `${activeId}:${message.id}`;
 				if (memory.seenSteers.has(key)) continue;
 				memory.seenSteers.add(key);
+				steeredInFrame.add(activeId);
 				cues.push({ kind: "steer", conversationId: activeId });
 			}
 			trim(memory.seenSteers);
+		}
+	}
+	// 兜底：同一帧既有插队又有该会话的「任务已停止」，丢掉 stopped，只播报「有新任务插队」避免语音重叠
+	if (steeredInFrame.size > 0) {
+		for (let i = cues.length - 1; i >= 0; i -= 1) {
+			const cue = cues[i];
+			if (cue && cue.kind === "stopped" && steeredInFrame.has(cue.conversationId)) {
+				cues.splice(i, 1);
+			}
 		}
 	}
 

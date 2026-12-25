@@ -154,6 +154,8 @@ export type EngineSessionOptions = {
 	 * 并在群中断或结束时准确收尾挂起弹窗。
 	 */
 	approvalConversationId?: string;
+	/** 可选：建会话时希望直接应用的初始模型（支持它的引擎可少跑一次启动默认模型切换） */
+	model?: string;
 	/**
 	 * 派生：新会话的初始历史 = 源会话从根到 `leafId` 的那条路径（源会话一个字不动）。
 	 *
@@ -257,6 +259,8 @@ export type EnginePort = {
 		 * 不返回 = 引擎采纳了传入的 id（普通新建的现状）。
 		 */
 		sessionId?: string;
+		/** 建会话期间引擎已实际应用的模型 id（宿主据此跳过重复 `switchModel` 往返） */
+		appliedModel?: string;
 	}>;
 	/**
 	 * 把一条**临时会话**转正：把内存里的条目写成真正的会话文件（id 不变），

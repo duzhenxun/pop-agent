@@ -95,12 +95,22 @@ export function createCrossEngineFork(deps: CrossEngineForkDeps) {
 			);
 		}
 
-		// 跨引擎时先切视图、再建会话；同引擎挑选轮次分叉已在当前引擎，不需要切引擎视图
+		// 跨引擎时先切视图、再建会话；同引擎挑选轮次分叉已在当前引擎，不需要切引擎视图并保留源会话模型
 		if (clientId && !sameEngine) {
 			const switched = await deps.switchClient(clientId, target.name);
 			if (!switched.ok) return switched;
 		}
-		const created = await targetRuntime.newConversation(info.workspace, clientId);
+		const sourceModel = sameEngine
+			? (sourceState.modelByConversation?.[payload.conversationId] ??
+				[...messages].reverse().find((msg) => msg.role === "assistant" && msg.model)?.model ??
+				sourceState.model ??
+				undefined)
+			: undefined;
+		const created = await targetRuntime.newConversation(
+			info.workspace,
+			clientId,
+			sourceModel ? { model: sourceModel } : undefined,
+		);
 		if (!created.ok) return created;
 
 		const sourceLabel = deps.engineInfo(sourceEngine)?.label ?? sourceEngine;

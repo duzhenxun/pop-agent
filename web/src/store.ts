@@ -57,6 +57,19 @@ type AppState = {
 		setAsPrimary?: boolean;
 	} | null;
 	/**
+	 * 新会话首条消息的乐观展示（发出去立刻先画出来，不等 `new_chat` + `send_message` 两个往返）。
+	 *
+	 * 只在「新会话发出 → 服务端权威快照带上真实消息」这一小段空窗内顶着；
+	 * 一旦权威快照到达且 `active.messages.length > 0`，或建会话失败/用户切走，立刻清成 null。
+	 */
+	optimisticNewChat: {
+		userMessage: UiMessage;
+		assistantMessage: UiMessage;
+		title: string;
+		workspace: string | null;
+		startedAt: number;
+	} | null;
+	/**
 	 * 本地缓存先铺上的会话正文（见 session-cache.ts）。
 	 * 只是「预览」：服务端快照一到就退休（清成 null），权威数据永远在 snapshot 里。
 	 */
@@ -73,6 +86,7 @@ let state: AppState = {
 	creating: false,
 	pendingNewChat: false,
 	newSession: null,
+	optimisticNewChat: null,
 	preview: null,
 };
 const listeners = new Set<() => void>();
@@ -191,7 +205,10 @@ export function startNewSession(workspace?: string | null): void {
 	// 所以这一行先把「实际会落在哪儿」照实显示出来，想换再换 ——
 	// 而不是先挂一句「不在项目中工作」，结果发出去还是落在当前项目。
 	const current = getAppState().snapshot?.files?.root ?? null;
-	setAppState({ newSession: { workspace: workspace === undefined ? current : workspace, ephemeral: false } });
+	setAppState({
+		optimisticNewChat: null,
+		newSession: { workspace: workspace === undefined ? current : workspace, ephemeral: false },
+	});
 }
 
 /**
@@ -218,6 +235,7 @@ export function startBotChat(
 					? null
 					: (snap?.files?.root ?? null);
 	setAppState({
+		optimisticNewChat: null,
 		newSession: {
 			workspace: defaultWs,
 			ephemeral: false,
@@ -249,6 +267,7 @@ export function startBotGroupChat(
 					? null
 					: (snap?.files?.root ?? null);
 	setAppState({
+		optimisticNewChat: null,
 		newSession: {
 			workspace: defaultWs,
 			ephemeral: false,

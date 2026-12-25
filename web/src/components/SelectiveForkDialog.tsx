@@ -492,7 +492,11 @@ export function SelectiveForkDialog({
 								<button
 									type="button"
 									className="btn btn-ghost"
-									disabled={loading || parsedPivotIndex === null}
+									disabled={
+										loading ||
+										parsedPivotIndex === null ||
+										!selectableIndices.includes(parsedPivotIndex)
+									}
 									title={t("只保留这一轮", "Keep only this turn")}
 									onClick={onlyPivot}
 								>

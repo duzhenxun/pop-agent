@@ -26,6 +26,7 @@ import {
 	setAppState,
 	setDraft,
 	setNewSessionEphemeral,
+	setNewSessionModel,
 	setNewSessionWorkspace,
 	startBotChat,
 	startBotGroupChat,
@@ -709,6 +710,7 @@ export function App() {
 	}, [hasSnapshot, serverUiLanguage, language]);
 	const creating = useAppSelector((state) => state.creating);
 	const newSession = useAppSelector((state) => state.newSession);
+	const optimisticNewChat = useAppSelector((state) => state.optimisticNewChat);
 	const pendingActive = useAppSelector((state) => state.pendingActive);
 	const [botEditor, setBotEditor] = useState<{ profile: SubagentProfileView; isNew: boolean } | null>(null);
 	const [botGroupEditor, setBotGroupEditor] = useState<{ group: BotGroupSpec; isNew: boolean } | null>(null);
@@ -1660,8 +1662,11 @@ export function App() {
 	 * 「新会话第一次发文字的时候，屏幕上会闪现出来一些别的文字，好像串台」）。
 	 * 没 新会话屏 的建会话入口（斜杠 `/new`、新建项目对话框）也走这一位，效果一样：空对话。
 	 */
-	const messages =
-		newSession || pendingNewChat ? EMPTY_MESSAGES : (preview?.messages ?? snapshot?.active.messages ?? EMPTY_MESSAGES);
+	const messages = optimisticNewChat
+		? [optimisticNewChat.userMessage, optimisticNewChat.assistantMessage]
+		: newSession || pendingNewChat
+			? EMPTY_MESSAGES
+			: (preview?.messages ?? snapshot?.active.messages ?? EMPTY_MESSAGES);
 	// 给「点消息里的文件链接」用（声明在它上面的那个 callback 通过 ref 取最新一份）
 	messagesRef.current = messages;
 	/**
@@ -1681,6 +1686,14 @@ export function App() {
 		// 新会话界面：标题写「新对话」，项目名跟着这条新会话的项目走（选下拉框时立刻跟着变）
 		// 建会话在飞的那段（`pendingNewChat`，如 `/new`）也归这一档：那一刻 active 还是上一条，
 		// 照画就是别人的标题挂在这块空屏上。
+		if (optimisticNewChat) {
+			const workspace = optimisticNewChat.workspace ?? snapshot?.files?.root ?? null;
+			return {
+				project: workspace ? basename(workspace) : "",
+				title: optimisticNewChat.title,
+				unnamed: false,
+			};
+		}
 		if (newSession || pendingNewChat) {
 			const workspace = newSession ? newSession.workspace : (snapshot?.files?.root ?? null);
 			return {
@@ -2380,11 +2393,19 @@ export function App() {
 	 * 当前会话这一轮的真实进度（预览缓存里的旧快照不算）：
 	 * 只在它不为 null 时才给消息区挂实时数字与「正在运行 / 等待」提示。
 	 */
-	const liveRunning =
-		preview === null &&
-		snapshot !== null &&
-		snapshot.running.status !== "idle" &&
-		snapshot.running.conversationId === snapshot.active.conversationId
+	const liveRunning = optimisticNewChat
+		? {
+				status: "streaming" as const,
+				conversationId: snapshot?.active.conversationId ?? "",
+				turnStartedAt: optimisticNewChat.startedAt,
+				streamingText: "",
+				activeTool: null,
+				retrying: null,
+			}
+		: preview === null &&
+			  snapshot !== null &&
+			  snapshot.running.status !== "idle" &&
+			  snapshot.running.conversationId === snapshot.active.conversationId
 			? snapshot.running
 			: null;
 	// 声音提示 + 语音播报：只盯「回合状态跳变」，一轮只响一次（见 use-voice-cues.ts）
@@ -3548,23 +3569,38 @@ export function App() {
 			) : null}
 
 			{selectiveForkTarget && snapshot ? (
-				<SelectiveForkDialog
-					conversationId={selectiveForkTarget.conversationId}
-					title={selectiveForkTarget.title}
-					loading={selectiveForkTarget.conversationId !== snapshot.active.conversationId}
-					messages={selectiveForkTarget.conversationId === snapshot.active.conversationId ? messages : []}
-					running={selectiveForkTarget.conversationId === snapshot.active.conversationId && liveRunning !== null}
-					ephemeral={selectiveForkTarget.conversationId === snapshot.active.conversationId && ephemeralActive}
-					canNativeFork={canFork}
-					currentEngine={snapshot.engine}
-					currentEngineLabel={engineLabel ?? snapshot.engine}
-					forkTargets={forkTargets}
-					focusMessageId={selectiveForkTarget.focusMessageId}
-					onConfirm={(selectedTurns, targetEngine) => {
-						forkSessionSelectedTurns(selectiveForkTarget.conversationId, selectedTurns, targetEngine);
-					}}
-					onClose={() => setSelectiveForkTarget(null)}
-				/>
+				(() => {
+					const isTargetActive = selectiveForkTarget.conversationId === snapshot.active.conversationId;
+					const targetMeta =
+						snapshot.conversations.find((item) => item.id === selectiveForkTarget.conversationId) ?? null;
+					const targetEphemeral = targetMeta?.ephemeral === true;
+					const targetRunningStatus =
+						snapshot.runningByConversation[selectiveForkTarget.conversationId]?.status ??
+						(snapshot.running.conversationId === selectiveForkTarget.conversationId
+							? snapshot.running.status
+							: "idle");
+					const targetCanNativeFork = (snapshot.engineCapabilities.forkChat ?? false) && !targetEphemeral;
+					return (
+						<SelectiveForkDialog
+							key={`${selectiveForkTarget.conversationId}:${selectiveForkTarget.focusMessageId ?? ""}`}
+							conversationId={selectiveForkTarget.conversationId}
+							title={selectiveForkTarget.title}
+							loading={!isTargetActive}
+							messages={isTargetActive ? snapshot.active.messages : EMPTY_MESSAGES}
+							running={targetRunningStatus !== "idle"}
+							ephemeral={targetEphemeral}
+							canNativeFork={targetCanNativeFork}
+							currentEngine={snapshot.engine}
+							currentEngineLabel={engineLabel ?? snapshot.engine}
+							forkTargets={forkTargets}
+							focusMessageId={selectiveForkTarget.focusMessageId}
+							onConfirm={(selectedTurns, targetEngine) => {
+								forkSessionSelectedTurns(selectiveForkTarget.conversationId, selectedTurns, targetEngine);
+							}}
+							onClose={() => setSelectiveForkTarget(null)}
+						/>
+					);
+				})()
 			) : null}
 
 			{closingEphemeral ? (
@@ -3596,7 +3632,8 @@ export function App() {
 				onStartSessionInProject={(cwd) => startNewSession(cwd)}
 				onSwitchEngine={(engineName) => setEngine(engineName)}
 				onSwitchModel={(modelId) => {
-					void setModel(modelId, newSession ? null : (snapshot?.active.conversationId ?? null));
+					if (newSession) setNewSessionModel(modelId);
+					else void setModel(modelId, snapshot?.active.conversationId ?? null);
 				}}
 				onInsertSkill={(skillName) => {
 					recordSkillUsage(skillName);

@@ -137,6 +137,8 @@ export function createConversationFactory(options: {
 	isWorkspaceRunning?: (mainCheckoutPath: string, excludeConversationId?: string) => boolean;
 	/** 运行时日志（worktree 创建/回落日志用） */
 	log?: (message: string, ctx?: Record<string, unknown>) => void;
+	/** 向用户提示告警（如显式指定的模型在新会话上切换失败） */
+	notice?: (text: string, level: "info" | "warn" | "error", conversationId?: string) => void;
 }): ConversationFactory {
 	return {
 		async create(seedText: string, workspaceOverride?: string, seed?: ConversationSeed) {
@@ -278,13 +280,37 @@ export function createConversationFactory(options: {
 				seedText.replace(/\s+/g, " ").trim().slice(0, options.titleChars) ||
 				(botProfile ? `${botProfile.label}` : "新对话");
 
+			// 模型优先级（依次尝试，前一个失效时自动降级到下一个，避免旧默认配置短路直接掉回引擎兜底模型）：
+			//   - 派生会话（fork）：保持原模型不动
+			//   - 常驻 Bot：显式指定模型 > Bot 模板模型
+			//   - 普通 / 临时新会话：新会话页显式选中的模型 > 项目默认模型 > 该项目最近会话模型 > 全局上次模型
+			const rawCandidates: (string | null | undefined)[] = seed?.fork
+				? []
+				: seed?.botId
+					? [seed.model, botProfile?.model]
+					: [
+							seed?.model,
+							...(options.modelCandidatesFor
+								? options.modelCandidatesFor(workspace)
+								: [options.defaultModelFor?.(workspace)]),
+							state.model,
+						];
+			const candidates: string[] = [];
+			for (const item of rawCandidates) {
+				const trimmed = item?.trim();
+				if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+			}
+			const preferredInitialModel = candidates[0];
+
 			const {
 				sessionPath,
 				engineSessionId,
 				sessionId: engineAssignedId,
+				appliedModel: preAppliedModel,
 			} = await options.engine.createSession({
 				sessionId: planned,
 				workspace,
+				...(preferredInitialModel ? { model: preferredInitialModel } : {}),
 				...(ephemeral ? { ephemeral: true } : {}),
 				...(seed?.botId ? { botId: seed.botId } : {}),
 				...(seed?.fork
@@ -308,33 +334,27 @@ export function createConversationFactory(options: {
 					// 元数据更新失败不阻断会话创建
 				}
 			}
-			// 模型优先级（依次尝试，前一个失效时自动降级到下一个，避免旧默认配置短路直接掉回引擎兜底模型）：
-			//   - 派生会话（fork）：保持原模型不动
-			//   - 常驻 Bot：显式指定模型 > Bot 模板模型
-			//   - 普通 / 临时新会话：新会话页显式选中的模型 > 项目默认模型 > 该项目最近会话模型 > 全局上次模型
-			const rawCandidates: (string | null | undefined)[] = seed?.fork
-				? []
-				: seed?.botId
-					? [seed.model, botProfile?.model]
-					: [
-							seed?.model,
-							...(options.modelCandidatesFor
-								? options.modelCandidatesFor(workspace)
-								: [options.defaultModelFor?.(workspace)]),
-							state.model,
-						];
-			const candidates: string[] = [];
-			for (const item of rawCandidates) {
-				const trimmed = item?.trim();
-				if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
-			}
 
 			let appliedModel: string | null = null;
-			for (const candidate of candidates) {
-				const switched = (await options.engine.switchModel?.(id, candidate)) ?? false;
-				if (switched) {
-					appliedModel = candidate;
-					break;
+			if (preAppliedModel && preferredInitialModel && preAppliedModel === preferredInitialModel) {
+				appliedModel = preAppliedModel;
+			} else {
+				for (const candidate of candidates) {
+					const switched = (await options.engine.switchModel?.(id, candidate)) ?? false;
+					if (switched) {
+						appliedModel = candidate;
+						break;
+					}
+				}
+			}
+			if (seed?.model?.trim() && appliedModel !== seed.model.trim()) {
+				const warnMessage = appliedModel
+					? `新会话模型切换为「${seed.model.trim()}」失败，已改用「${appliedModel}」`
+					: `新会话模型切换为「${seed.model.trim()}」失败，请确认当前引擎是否支持该模型`;
+				options.notice?.(warnMessage, "warn", id);
+				if (!options.notice) {
+					if (options.log) options.log(warnMessage, { conversationId: id, wanted: seed.model, appliedModel });
+					else console.warn(warnMessage);
 				}
 			}
 			if (appliedModel === null) {

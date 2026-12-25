@@ -484,6 +484,31 @@ export function createSessionAndSend(
 	options?: { ephemeral?: boolean; model?: string; botId?: string; groupId?: string; setAsPrimary?: boolean },
 ): void {
 	pendingAfterNewChat = { text, attachments, mode };
+	const now = Date.now();
+	const current = getAppState();
+	const targetWorkspace = workspace ?? current.newSession?.workspace ?? current.snapshot?.files?.root ?? null;
+	const optimisticTitle = text.replace(/\s+/g, " ").trim().slice(0, 28) || "新对话";
+	// 发出去就先把用户气泡与助手占位画出来，消除等待 new_chat + send_message 两个往返的空屏卡顿感
+	setAppState({
+		optimisticNewChat: {
+			userMessage: {
+				id: `optimistic-user-${now}`,
+				role: "user",
+				ts: now,
+				blocks: text ? [{ kind: "text", text }] : [],
+			},
+			assistantMessage: {
+				id: `optimistic-assistant-${now}`,
+				role: "assistant",
+				ts: now,
+				blocks: [],
+				...(options?.model ? { model: options.model } : {}),
+			},
+			title: optimisticTitle,
+			workspace: targetWorkspace,
+			startedAt: now,
+		},
+	});
 	newChat(workspace, options);
 }
 
@@ -566,8 +591,12 @@ export function newChat(
 		setAppState({ creating: false });
 		if (newChatInFlight !== inFlight || inFlight === null) return;
 		newChatInFlight = null;
+		const queued = pendingAfterNewChat;
+		pendingAfterNewChat = null;
+		if (queued) setDraft(queued.text);
 		setAppState({
 			pendingNewChat: false,
+			optimisticNewChat: null,
 			...(getAppState().newSession ? { newSession: null } : {}),
 		});
 	}, 8000);
@@ -819,7 +848,7 @@ export function switchConversation(conversationId: string): Promise<{ ok: boolea
 	requestStopManualSpeech();
 	// 先乐观高亮：外网往返几百毫秒，点下去没有反馈会以为没点上
 	// （顺手关掉「新会话」那一屏：人已经明确要看另一条会话了，没填的东西不再算数）
-	setAppState({ pendingActive: conversationId, preview: null, newSession: null });
+	setAppState({ pendingActive: conversationId, preview: null, newSession: null, optimisticNewChat: null });
 	// 地址栏先跟上去；服务端快照随后会校正状态。
 	if (typeof window !== "undefined") {
 		const href = sessionUrlFor(window.location.href, conversationId);
@@ -1544,7 +1573,10 @@ function handle(message: ServerMessage): void {
 			// 建失败不会有「切过去了」那一帧（见下面 snapshot 里的 `newChatLanded`）：
 			// 在这里自己把待建状态撤了。不撤的话 `pendingNewChat` 会一直是 true，
 			// 消息区（App.tsx 的 `messages`）就一直当成「空对话」，怎么都不会再显示了。
-			if (!message.ok) newChatInFlight = null;
+			if (!message.ok) {
+				newChatInFlight = null;
+				setAppState({ optimisticNewChat: null });
+			}
 		}
 		// 派生（fork）出来的也是一条新会话：同样顶到第一位，并确保关掉任何残留的「新会话」欢迎页
 		if (forkRequestId !== null && message.id === forkRequestId) {
@@ -1608,6 +1640,7 @@ function handle(message: ServerMessage): void {
 				...(getAppState().preview ? { preview: null } : {}),
 				// 建会话失败：那一屏「新会话」和草稿都留在原地，人可以再按一次发送
 				...(getAppState().pendingNewChat ? { pendingNewChat: false } : {}),
+				...(newChatInFlight === null && getAppState().optimisticNewChat ? { optimisticNewChat: null } : {}),
 			});
 		}
 		return;
@@ -1678,6 +1711,9 @@ function handle(message: ServerMessage): void {
 			const screenAfter = engineChanged || closesNewSessionScreen ? null : getAppState().newSession;
 			if (!screenAfter) handoffDraft(message.snapshot.active.conversationId ?? null);
 		}
+		const clearOptimisticNewChat =
+			getAppState().optimisticNewChat !== null &&
+			(engineChanged || (newChatInFlight === null && message.snapshot.active.messages.length > 0));
 		setAppState({
 			snapshot: nextSnapshot,
 			lastError: null,
@@ -1686,6 +1722,7 @@ function handle(message: ServerMessage): void {
 			...(bootEmptyScreen ? { newSession: { workspace: message.snapshot.files?.root ?? null, ephemeral: false } } : {}),
 			// 新会话真切过来了：那一屏「新会话」到这里才结束（见 `newChat`）
 			...(newChatLanded ? { pendingNewChat: false } : {}),
+			...(clearOptimisticNewChat ? { optimisticNewChat: null } : {}),
 			...(engineChanged || closesNewSessionScreen ? { newSession: null } : {}),
 			// 切引擎或服务端已经切过去了 → 乐观值可以退休
 			...(engineChanged || (pending && message.snapshot.active.conversationId === pending)

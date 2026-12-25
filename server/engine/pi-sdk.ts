@@ -269,6 +269,21 @@ function isUserMessageEntry(entry: unknown): boolean {
 	return record.type === "message" && asRecord(record.message).role === "user";
 }
 
+/** 判断 user entry 是否包含非空内容（与 `groupMessagesIntoTurns` / `resolveSelectedTurnUserIds` 的空消息过滤口径一致） */
+function hasNonEmptyUserContent(entry: unknown): boolean {
+	const content = asRecord(asRecord(entry).message).content;
+	if (typeof content === "string") return content.trim().length > 0;
+	if (Array.isArray(content)) {
+		return content.some((part) => {
+			if (typeof part === "string") return part.trim().length > 0;
+			const block = asRecord(part);
+			if (block.type === "text") return typeof block.text === "string" && block.text.trim().length > 0;
+			return block.type === "image";
+		});
+	}
+	return false;
+}
+
 /**
  * 「从某条消息开始」的分叉：只把 **[起点 → 终点]** 这一段写成一条新会话文件。
  *
@@ -359,12 +374,15 @@ export function writeSelectedTurnsSessionFile(
 		if (entryType === "label" || entryType === "compaction" || entryType === "session_info") continue;
 
 		if (isUserMessageEntry(record)) {
+			const entryId = String(record.id ?? "");
+			// 空 user entry 不会进入 UiMessage 轮次切分；仅当它确实被选中或含非空内容时才作为新段边界，避免误吞后续回复
+			if (!selectedSet.has(entryId) && !hasNonEmptyUserContent(record)) continue;
 			seenFirstUser = true;
-			keepCurrentSegment = selectedSet.has(String(record.id ?? ""));
+			keepCurrentSegment = selectedSet.has(entryId);
 			if (keepCurrentSegment) {
 				keptUsers += 1;
 				keptRaw.push(record);
-				keptIds.add(String(record.id));
+				keptIds.add(entryId);
 			}
 			continue;
 		}

@@ -517,6 +517,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			if (!ephemeral) void piRefresher.refresh(true);
 		},
 		...(options.log ? { log: options.log } : {}),
+		notice: (text, level, conversationId) => notice(text, level, undefined, conversationId),
 	});
 	const models = createModelController({
 		engine,
@@ -629,6 +630,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 				0,
 			),
 		interruptReasonOf: (conversationId) => (steerInterrupts.has(conversationId) ? "steer" : null),
+		clearInterruptReason: (conversationId) => steerInterrupts.delete(conversationId),
 		cancelPending: (conversationId, cancelOptions) => approval.cancelPending(conversationId, cancelOptions),
 		onTurnFinished: (info) => {
 			// 先推进画布（同步、幂等），再把事件交给宿主（推送通知等）
@@ -1141,6 +1143,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 			if (!target) {
 				return { ok: false, error: { code: "session.idle", message: "当前没有在跑的回合" } };
 			}
+			// 用户手动点击停止：清除可能残留的插队打断标记，保证正常播报「任务已停止」
+			steerInterrupts.delete(target);
 			await engine.interrupt(target);
 			return { ok: true };
 		},

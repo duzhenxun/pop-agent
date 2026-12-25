@@ -25,6 +25,7 @@ import type {
 import {
 	currentModelId,
 	currentThinkingLevel,
+	formatAgyModelId,
 	friendlyAgyError,
 	isAgyMetaTool,
 	isFinalToolStatus,
@@ -512,19 +513,29 @@ export function createAgyEngine(options: AgyEngineOptions = {}): AgyEngine {
 				}
 			}
 
-			const wanted = options.model?.trim();
+			const wanted = sessionOptions.model?.trim() || options.model?.trim();
+			let appliedModel: string | undefined;
 			if (wanted) {
 				const value = modelValueFor(binding.config, wanted);
-				if (value && currentModelId(binding.config) !== `${parseAgyModelId(value)?.provider}/${value}`) {
-					await setOption(engineSessionId, "model", value);
-				} else if (!value) {
+				const formattedWanted = value ? formatAgyModelId(value) : "";
+				if (value && currentModelId(binding.config) !== formattedWanted) {
+					const ok = await setOption(engineSessionId, "model", value);
+					if (ok) appliedModel = currentModelId(binding.config) ?? formattedWanted;
+				} else if (value) {
+					appliedModel = currentModelId(binding.config) ?? formattedWanted;
+				} else if (!sessionOptions.model) {
 					options.log?.(`agy：默认模型不在可选列表里，已忽略：${wanted}`);
 				}
 			}
 			if (!binding.ephemeral) {
 				await syncProject(engineSessionId, engineSessionId, sessionOptions.workspace, false);
 			}
-			return { sessionPath: null, engineSessionId, sessionId: engineSessionId };
+			return {
+				sessionPath: null,
+				engineSessionId,
+				sessionId: engineSessionId,
+				...(appliedModel ? { appliedModel } : {}),
+			};
 		},
 
 		async openSession(openOptions: EngineOpenOptions) {
